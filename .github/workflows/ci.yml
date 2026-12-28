@@ -55,8 +55,7 @@ jobs:
   python:
     name: python (${{ matrix.package }})
     runs-on: ubuntu-latest
-    # goalie の Linux 全テストが 30 分の上限で 2 回打ち切られたため、余裕を見て 45 分にする。
-    timeout-minutes: 45
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -127,9 +126,6 @@ jobs:
           # 保持期間と、dags/ の例を Dagu と同じ順で流したときの動きを見る（Dagu 本体は入れない）。
           - package: change-watch
             suites: tools/change-watch/test
-          # goalie の目標管理と受け箱を検証する。アプリ・GitLab・Dagu は呼ばない。
-          - package: goalie
-            suites: tools/goalie/test
           # hookpack の作法フック。フックの入力 JSON を与えて、注入・台帳・finish の検証を見る（アプリは呼ばない）。
           - package: hookpack
             suites: tools/hookpack/test
@@ -279,23 +275,21 @@ jobs:
       - name: unittest
         run: python -m unittest discover -s ${{ matrix.suites }}
 
-  # goalie の Windows 単体テストは、合成 E2E 拡充後に 20 分のジョブ上限で打ち切られる。
-  # Linux でも同じスイートが約 15.5 分かかるうえ、Windows はファイル同期（os.fsync）が遅く、
-  # 1 ジョブに全部載せると今後も上限に当たる。ファイル単位で 5 分割すると、重い
-  # test_setup_wizard / test_personal_ops が同じジョブに固まり、件数の多い shard でも
-  # 所要時間は予測できない（v1 の shard 1 は約 21 分）。そこで discover した全テストを
-  # テスト ID の順に平坦化し、順番にラウンドロビンで 5 ジョブへ振り分ける。同じファイルの
-  # 重いテストも各ジョブへ均等に散り、将来追加されるテストも ID の位置でどれか 1 ジョブに
-  # 入る。列挙や接頭辞に頼らないので、漏れも重複もない。
-  goalie-windows:
-    name: python (goalie-${{ matrix.shard }}, windows)
-    runs-on: windows-latest
-    # テスト単位の分割後は各ジョブ数分の見込み。shard 1 で続けて回す合成 E2E（上限 10 分）と
-    # Windows の遅さの余裕を見て 20 分にする。
+  # goalie の目標管理と受け箱を検証する。アプリ・GitLab・Dagu は呼ばない。
+  # 全テストを 1 ジョブに載せると、Linux では 45 分、ファイル同期（os.fsync）の遅い Windows では 20 分の
+  # 上限で打ち切られた。ファイル単位の分割は、重い test_setup_wizard / test_personal_ops が同じジョブに
+  # 固まって所要時間を予測できない。そこで discover した全テストをテスト ID の順に平坦化し、順番に
+  # ラウンドロビンで 5 ジョブへ振り分ける。同じファイルの重いテストも各ジョブへ均等に散り、将来追加される
+  # テストも ID の位置でどれか 1 ジョブに入る。列挙や接頭辞に頼らないので、漏れも重複もない。
+  goalie:
+    name: python (goalie-${{ matrix.shard }}${{ matrix.os == 'windows-latest' && ', windows' || '' }})
+    runs-on: ${{ matrix.os }}
+    # shard 1 の Windows で続けて回す合成 E2E（上限 10 分）と、遅いランナーの余裕を見て 20 分にする。
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest]
         shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -304,6 +298,10 @@ jobs:
           python-version: "3.11"
       - name: 依存（YAML の設定の読み込み）
         run: python -m pip install pyyaml
+      - name: git の実行者情報（テストが作るリポジトリのコミットに要る）
+        run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
       # 分割すると、先行テストが stdout を UTF-8 に付け替えていた副作用が消え、Windows 既定の
       # cp1252 で日本語を print したテストが UnicodeEncodeError になる（v1 の shard 3/4）。
       # 単体テストの stdout/stderr だけ UTF-8 にする（PYTHONUTF8=1）。合成 E2E には付けない——
@@ -335,18 +333,18 @@ jobs:
           # 全ジョブが同じ並びに同じ振り分けになる。
           discovered.sort(key=lambda t: t.id())
           selected = [t for i, t in enumerate(discovered) if i % SHARDS == shard - 1]
-          print("goalie windows shard %s: %s / %s tests" % (shard, len(selected), len(discovered)))
+          print("goalie shard %s: %s / %s tests" % (shard, len(selected), len(discovered)))
           if not selected:
               print("goalie shard %s にテストが 1 件も無い" % shard, file=sys.stderr)
               sys.exit(1)
           suite = unittest.TestSuite(selected)
           result = unittest.TextTestRunner(verbosity=1).run(suite)
-          print("goalie windows shard %s: ran %s tests" % (shard, result.testsRun))
+          print("goalie shard %s: ran %s tests" % (shard, result.testsRun))
           sys.exit(0 if result.wasSuccessful() else 1)
       # ジャンクション・大文字小文字を区別しないパス・コンソールのコードページは Windows でだけ確かめる。
       # 利用者と同じ呼び方で合成 E2E を動かす（PYTHONIOENCODING を付けない Windows の既定の環境で、出力も確かめる）。
       - name: goalie の合成 E2E（利用者と同じ呼び方）
-        if: matrix.shard == 1
+        if: matrix.shard == 1 && matrix.os == 'windows-latest'
         timeout-minutes: 10
         run: python tools/goalie/goalie.py system e2e
 

@@ -457,19 +457,20 @@ def describe(result: dict) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="goalie posts mark", description="集約マークダウンの未処理の投稿に Copilot で担当・期限・返信待ちの印を付ける（印は台帳に持つ）")
-    parser.add_argument("--dir", required=True, help="ハブのフォルダ")
     commands = parser.add_subparsers(dest="command", required=True)
     go = commands.add_parser("run", help="結果を取り込み、未処理があれば次のバッチを置く")
     go.add_argument("--me", action="append", default=[], help="本人の呼び名（表示名・メンション名など。複数可）")
     go.add_argument("--max-items", type=int, default=MAX_ITEMS, help=f"1 バッチの件数（既定 {MAX_ITEMS}）")
-    go.add_argument("--json", action="store_true", help="結果を JSON で表示")
+    go.add_argument("--json", action="store_true", help="JSON で表示")
     preview = commands.add_parser("preview", help="次に判定へ出す項目を表示する（何も書かない）")
-    preview.add_argument("--max-items", type=int, default=MAX_ITEMS)
+    preview.add_argument("--max-items", type=int, default=MAX_ITEMS, help=f"表示する件数（既定 {MAX_ITEMS}）")
+    for command in (go, preview):
+        command.add_argument("--dir", required=True, help="ハブのフォルダ")
     args = parser.parse_args(argv)
+    if not 1 <= args.max_items <= 50:
+        parser.error("--max-items は 1〜50 で指定してください")
     hub = Path(args.dir)
     try:
-        if not 1 <= args.max_items <= 50:
-            raise ValueError("--max-items は 1〜50 で指定してください")
         if args.command == "preview":
             ledger = load_ledger(hub)
             items = candidates(posts.model_items(hub), ledger, args.max_items)
@@ -482,8 +483,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, ensure_ascii=False, indent=2) if args.json else describe(result))
         return EXIT_OK
     except Locked as exc:
-        print(exc, file=sys.stderr)
+        print(f"posts mark: {exc}", file=sys.stderr)
         return EXIT_LOCKED
     except (OSError, ValueError) as exc:
-        print(exc, file=sys.stderr)
+        print(f"posts mark: {exc}", file=sys.stderr)
         return EXIT_ERROR

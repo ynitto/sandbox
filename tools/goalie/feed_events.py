@@ -1519,12 +1519,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--days", type=int, default=STATS_DAYS, help=f"集計する日数（既定 {STATS_DAYS}）")
     parser.add_argument("--json", action="store_true", help="JSON で表示")
     args = parser.parse_args(argv)
+    if not 1 <= args.days <= 90:
+        parser.error("--days は 1〜90 で指定してください")
     try:
-        if not 1 <= args.days <= 90:
-            raise ValueError("--days は 1〜90 で指定してください")
         data = stats(Path(args.dir), days=args.days)
         print(json.dumps(data, ensure_ascii=False, indent=2) if args.json else describe_stats(data))
         return 0
     except (OSError, ValueError) as exc:
-        print(exc, file=sys.stderr)
+        print(f"posts stats: {exc}", file=sys.stderr)
         return 1

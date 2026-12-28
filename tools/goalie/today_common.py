@@ -11,7 +11,7 @@ def bounded_text(path, limit=MAX_BYTES):
     with Path(path).open("rb") as stream:
         data = stream.read(limit + 1)
     if len(data) > limit:
-        raise ValueError("Today text exceeds size limit")
+        raise ValueError("文章が「今日」の上限を超えています")
     return data.decode("utf-8")
 
 
@@ -35,7 +35,7 @@ def reject_link(path):
     """
     path = Path(path)
     if ".." in path.parts:
-        raise ValueError(f"{path.name} must not be a symlink")
+        raise ValueError(f"{path.name} にシンボリックリンクは使えません")
     for part in (path, *path.parents):
         if part.is_symlink() or (hasattr(part, "is_junction") and part.is_junction()):
-            raise ValueError(f"{path.name} must not be a symlink")
+            raise ValueError(f"{path.name} にシンボリックリンクは使えません")

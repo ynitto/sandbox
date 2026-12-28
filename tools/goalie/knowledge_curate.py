@@ -1547,7 +1547,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime, audit
         try:
             scanned[phase] = scan(wiki, found)
         except (OSError, ValueError) as exc:
-            print(f"knowledge_curate: {phase} を読めません ({type(exc).__name__})", file=sys.stderr)
+            print(f"knowledge curate: {phase} を読めません ({type(exc).__name__})", file=sys.stderr)
             found.append(("failed", phase))
             result["failed"].append(phase)
     pages, memories = scanned.get("wiki", {}), scanned.get("ltm", {})
@@ -1580,7 +1580,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, now: dt.datetime, audit
             try:
                 step()
             except (OSError, ValueError, KeyError, TypeError) as exc:
-                print(f"knowledge_curate: {phase} の処理に失敗しました ({type(exc).__name__})", file=sys.stderr)
+                print(f"knowledge curate: {phase} の処理に失敗しました ({type(exc).__name__})", file=sys.stderr)
                 found.append(("failed", phase))
                 result["failed"].append(phase)
         # 1 日の上限で新しい整理・昇華を止めても、回答の読み取り・退避・監査・まとめの更新は続ける。
@@ -2823,7 +2823,7 @@ def undo(hub, key):
                 writer.rollback()
                 raise
     except (ValueError, OSError):
-        print("取り消せません。台帳、反映先、反映後の編集を確認してください。", file=sys.stderr)
+        print("knowledge undo: 取り消せません。台帳、反映先、反映後の編集を確認してください。", file=sys.stderr)
         return EXIT_ERROR
     print("取り消しました。")
     return EXIT_OK
@@ -3502,39 +3502,41 @@ def failed(result: dict) -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="goalie knowledge", description="Wiki の整理と記憶の昇華の候補を確認・反映する")
-    parser.add_argument("--dir", help="ハブのフォルダ")
     commands = parser.add_subparsers(dest="command", required=True)
-    go = commands.add_parser("run", prog="goalie knowledge curate", help="未処理のページと記憶を上限まで見て、提案ノートを書く")
+    go = commands.add_parser("curate", help="未処理のページと記憶を上限まで見て、提案ノートを書く")
     go.add_argument("--max-pages", type=int, help=f"1 回に見る Wiki のページ数（既定 {MAX_PAGES}。"
                                                   f"1 日の上限 既定 {MAX_PAGES_PER_DAY} は手動の実行でも効く）")
     go.add_argument("--max-memories", type=int, help=f"1 回に見る昇華候補の記憶の数（既定 {MAX_MEMORIES}。"
                                                      f"1 日の上限 既定 {MAX_MEMORIES_PER_DAY} は手動の実行でも効く）")
-    go.add_argument("--audit-only", action="store_true", help="共有境界の監査と回答処理だけを行う")
-    go.add_argument("--json", action="store_true")
+    audit = commands.add_parser("audit", help="共有境界の監査と回答処理だけを行う")
     undo_cmd = commands.add_parser("undo", help="反映を取り消す")
-    undo_cmd.add_argument("id")
-    undo_cmd.add_argument("--dir", default=argparse.SUPPRESS, help="ハブのフォルダ")
-    commands.add_parser("selfcheck", help="自動反映への昇格を判定する仕組みを失敗見本で確かめる（Vault は読まない）")
+    undo_cmd.add_argument("id", metavar="ID", help="反映の ID")
+    for command in (go, audit):
+        command.add_argument("--json", action="store_true", help="JSON で表示")
+    for command in (go, audit, undo_cmd):
+        command.add_argument("--dir", required=True, help="ハブのフォルダ")
+    check = commands.add_parser("selfcheck", help="自動反映への昇格を判定する仕組みを失敗見本で確かめる（Vault は読まない）")
+    check.add_argument("--dir", help="ハブのフォルダ（省略可。読まない）")
     args = parser.parse_args(argv)
     if args.command == "selfcheck":
         ok, line = selfcheck_line()
         print(line)
         return EXIT_OK if ok else EXIT_ERROR
     if args.command == "undo":
-        return undo(Path(args.dir or "."), args.id)
-    if not args.dir:
-        parser.error("run には --dir が必要です")
+        return undo(Path(args.dir), args.id)
+    limits = {}
+    if args.command == "curate":
+        limits = {"max_pages": args.max_pages, "max_memories": args.max_memories}
+    for name, value in limits.items():
+        _, low, high = LIMITS[name]
+        if value is not None and not low <= value <= high:
+            parser.error(f"--{name.replace('_', '-')} は {low}〜{high} で指定してください")
     try:
-        for name, value in (("max_pages", args.max_pages), ("max_memories", args.max_memories)):
-            _, low, high = LIMITS[name]
-            if value is not None and not low <= value <= high:
-                raise ValueError(f"--{name.replace('_', '-')} は {low}〜{high} で指定してください")
-        result = run(Path(args.dir), max_pages=args.max_pages, max_memories=args.max_memories,
-                     audit_only=args.audit_only)
+        result = run(Path(args.dir), **limits, audit_only=args.command == "audit")
         print(json.dumps(result, ensure_ascii=False, indent=2) if args.json else describe(result))
         if result["state"] == "locked":
             return EXIT_LOCKED
         return EXIT_ERROR if failed(result) else EXIT_OK
     except (OSError, ValueError) as exc:
-        print(f"knowledge_curate: 実行できません ({type(exc).__name__})", file=sys.stderr)
+        print(f"knowledge {args.command}: 実行できません ({type(exc).__name__})", file=sys.stderr)
         return EXIT_ERROR

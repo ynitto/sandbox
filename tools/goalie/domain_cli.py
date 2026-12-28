@@ -79,19 +79,18 @@ def main(argv, dispatch):
         if not path:
             path, rest = _split_dir(rest)
         if not rest:
-            return fail(command, "an action is required")
+            return fail(command, "操作を指定してください")
         action, *rest = rest
         if action not in actions:
-            return fail(command, f"unknown action: {action}")
+            return fail(command, f"知らない操作です: {action}")
         command = f"{command} {action}"
         actions = GROUPS.get(command)
     if domain == "knowledge":
         if action == "digest":
             import knowledge_digest
-            return knowledge_digest.main([*path, "run", *rest])
+            return knowledge_digest.main([*path, *rest])
         import knowledge_curate
-        operation = {"curate": ["run"], "audit": ["run", "--audit-only"]}.get(action, [action])
-        return knowledge_curate.main([*path, *operation, *rest])
+        return knowledge_curate.main([action, *path, *rest])
     if command == "system derivatives":
         import derivatives
         if usage(command, ("run", "status"), rest):
@@ -101,13 +100,13 @@ def main(argv, dispatch):
         import posts_mark
         if usage(command, ("preview", "run"), rest):
             return 0
-        return posts_mark.main([*path, *rest])
+        return posts_mark.main([rest[0], *path, *rest[1:]])
     if command == "posts stats":
         import feed_events
         return feed_events.main([*path, *rest])
     if command in ("posts list", "posts check"):
         import posts
-        return posts.main([*path, action, *rest])
+        return posts.main([action, *path, *rest])
     return dispatch(command, [*path, *rest])
 
 
@@ -119,8 +118,8 @@ def fail(domain, error):
 
 def proposal(argv, dispatch):
     if usage("proposal", ("list", "show", "check-source", "approve", "reject", "export", "import-decisions"), argv):
-        print("  --kind discovery|today|pattern; references may use KIND:ID")
-        print("  Today diagnosis (--kind today): prepare | model-prompt | collect REPORT | discard BATCH")
+        print("  --kind discovery|today|pattern。ID は 種類:ID とも書けます")
+        print("  「今日」の診断（--kind today）: prepare | model-prompt | collect 報告 | discard バッチID")
         return 0
     path, argv = _split_dir(argv)
     p = argparse.ArgumentParser(prog="goalie proposal", add_help=False)
@@ -129,36 +128,35 @@ def proposal(argv, dispatch):
     debug = {"prepare", "model-prompt", "collect", "discard"}
     if rest and rest[0] in debug:
         if cfg.kind != "today":
-            return fail("proposal", "diagnostic operations require --kind today")
+            return fail("proposal", "診断の操作には --kind today が必要です")
         return today_proposal(rest[0], [*path, *rest[1:]])
     if not rest or rest[0] not in ("list", "show", "check-source", "approve", "reject", "export", "import-decisions"):
-        return fail("proposal", "unknown action")
+        return fail("proposal", f"知らない操作です: {rest[0]}" if rest else "操作を指定してください")
     action, *args = rest
     kind = cfg.kind
-    # Canonical syntax requires the reference immediately after its action.
-    # Do not guess a store after any lookup or authorization check fails.
+    # ID は操作の直後に書く。照合や権限の確認に失敗しても、別の保存先を探しにいかない。
     if action in {"export", "import-decisions"}:
         if kind and kind != "discovery":
-            return fail("proposal", "proposal transport only supports Discovery")
+            return fail("proposal", "書き出しと取り込みは --kind discovery だけで使えます")
         return dispatch(f"proposal {action}", [*path, *args])
     if action != "list" and args and args[0].startswith("-") and args[0] not in {"-h", "--help"}:
-        return fail("proposal", "place the reference immediately after the action")
+        return fail("proposal", "ID は操作の直後に書いてください")
     if action != "list" and args and not args[0].startswith("-"):
         ref = args[0]
         if ":" in ref:
             prefix, ref = ref.split(":", 1)
             if prefix not in KINDS or not ref or (kind and kind != prefix):
-                return fail("proposal", "reference and --kind disagree")
+                return fail("proposal", "ID の種類と --kind が一致しません")
             kind = prefix
             args[0] = ref
         if ref.startswith("today-"):
             if kind and kind != "today":
-                return fail("proposal", "Today candidate cannot be routed to this store")
+                return fail("proposal", "「今日」の候補は --kind today で扱います")
             kind = "today"
     kind = kind or "discovery"
     if kind != "today":
         if action == "check-source":
-            return fail("proposal", "only Today candidates expose source verification")
+            return fail("proposal", "元の投稿を確認できるのは「今日」の候補（--kind today）だけです")
         return dispatch(f"proposal {action}" + (" --kind pattern" if kind == "pattern" else ""), [*path, *args])
     return today_proposal(action, [*path, *args])
 
@@ -167,19 +165,20 @@ def today_proposal(action, argv):
     from today_pilot import Pilot, bounded_text
 
     parser = argparse.ArgumentParser(prog=f"goalie proposal {action} --kind today")
-    parser.add_argument("--dir", required=True, type=Path)
+    parser.add_argument("--dir", required=True, type=Path, help="ハブのフォルダ")
     if action in {"show", "approve", "reject", "check-source"}:
-        parser.add_argument("ref")
+        parser.add_argument("ref", metavar="ID", help="候補 ID")
     if action == "collect":
-        parser.add_argument("report", type=Path)
+        parser.add_argument("report", type=Path, metavar="報告", help="報告のファイル")
     elif action == "discard":
-        parser.add_argument("batch_id")
+        parser.add_argument("batch_id", metavar="バッチID", help="捨てるバッチの ID")
     if action in {"approve", "reject", "check-source"}:
-        parser.add_argument("version")
+        parser.add_argument("version", metavar="版", help="表示で確かめた版")
     if action == "check-source":
-        parser.add_argument("--outcome", required=True, choices=("open", "replied", "done"))
+        parser.add_argument("--outcome", required=True, choices=("open", "replied", "done"),
+                            help="確認の結果（open: 未対応 / replied: 返信済み / done: 完了）")
     if action in {"list", "show"}:
-        parser.add_argument("--json", action="store_true", help="JSON output (default)")
+        parser.add_argument("--json", action="store_true", help="JSON で表示（既定）")
     args = parser.parse_args(argv)
     try:
         pilot = Pilot(args.dir)
@@ -207,4 +206,5 @@ def today_proposal(action, argv):
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
-        return fail("proposal", error)
+        print(f"proposal: {error}", file=sys.stderr)
+        return 1

@@ -49,7 +49,7 @@ class PostsMarkTests(unittest.TestCase):
             posts_mark.load_ledger(self.hub)
         err = io.StringIO()
         with redirect_stdout(io.StringIO()), redirect_stderr(err):
-            self.assertNotEqual(posts_mark.main(["--dir", str(self.hub), "preview"]), 0)
+            self.assertNotEqual(posts_mark.main(["preview", "--dir", str(self.hub)]), 0)
         self.assertIn("新旧の印台帳", err.getvalue())
         self.assertFalse(list((box / "pending").glob("*.md")))
         for prior, current in (("private", "public"), ("public", "private")):
@@ -446,21 +446,21 @@ class PostsMarkTests(unittest.TestCase):
         self.post(body="本文")
         out = io.StringIO()
         with redirect_stdout(out):
-            self.assertEqual(posts_mark.main(["--dir", str(self.hub), "preview"]), 0)
+            self.assertEqual(posts_mark.main(["preview", "--dir", str(self.hub)]), 0)
         self.assertIn("teams:general:m-1", out.getvalue())
         (self.hub / posts_mark.LOCK).parent.mkdir(parents=True, exist_ok=True)
         (self.hub / posts_mark.LOCK).write_text("1", encoding="utf-8")
         with redirect_stdout(io.StringIO()):
-            self.assertEqual(posts_mark.main(["--dir", str(self.hub), "run"]), posts_mark.EXIT_LOCKED)
+            self.assertEqual(posts_mark.main(["run", "--dir", str(self.hub)]), posts_mark.EXIT_LOCKED)
         (self.hub / posts_mark.LOCK).unlink()
         out = io.StringIO()
         with redirect_stdout(out):
-            self.assertEqual(posts_mark.main(["--dir", str(self.hub), "run", "--me", "山田"]), 0)
+            self.assertEqual(posts_mark.main(["run", "--dir", str(self.hub), "--me", "山田"]), 0)
         self.assertIn("1 件を判定に出しました", out.getvalue())
         self.assertFalse((self.hub / posts_mark.LOCK).exists())
         missing = self.base / "nohub"
         with redirect_stdout(io.StringIO()):
-            self.assertEqual(posts_mark.main(["--dir", str(missing), "run"]), posts_mark.EXIT_ERROR)
+            self.assertEqual(posts_mark.main(["run", "--dir", str(missing)]), posts_mark.EXIT_ERROR)
 
     def test_posts_stage_runs_the_batch_on_the_hub(self):
         # 印付けは goalie batch の印付けの段（marking）が呼ぶ。終了コード 3 は「再試行」として次の番に回る。
@@ -469,7 +469,7 @@ class PostsMarkTests(unittest.TestCase):
         config = {"posts": {"public": [str(self.root)], "me": ["山田"]}}
         specs = stages.slow_stages(self.hub, config)
         self.assertEqual(specs[0][0], "marking")
-        self.assertEqual(specs[0][2], [["posts_mark", "--dir", str(self.hub), "run", "--me", "山田"]])
+        self.assertEqual(specs[0][2], [["posts_mark", "run", "--dir", str(self.hub), "--me", "山田"]])
         without_places = stages.slow_stages(self.hub, {"posts": {"me": ["山田"]}})
         self.assertEqual([spec for spec in without_places if spec[0] == "marking"], [])   # 置き場所が無ければ動かさない
         self.assertEqual(stages.outcome_of(posts_mark.EXIT_LOCKED), stages.outcome_of(3))

@@ -709,8 +709,8 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(help_proc.returncode, 0, help_proc.stderr)
         self.assertIn("check-source", help_proc.stdout)
         off = subprocess.run(cmd + ["prepare", "--kind", "today", "--dir", str(self.hub)], encoding="utf-8", capture_output=True, env=env)
-        self.assertEqual(off.returncode, 2)
-        self.assertIn("disabled", off.stderr)
+        self.assertEqual(off.returncode, 1)
+        self.assertIn("停止中", off.stderr)
         self.assertFalse((self.hub / ".goalie/today-pilot").exists())
         config["today_pilot"] = {"enabled": True, "private_hub": True, "sources": ["teams"]}
         original = json.dumps(config, ensure_ascii=False, indent=2)

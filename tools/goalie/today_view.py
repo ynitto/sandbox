@@ -228,9 +228,9 @@ def render_note(service, snapshot, requests):
     text = merge_home(snapshot.bom, snapshot.header, snapshot.body, snapshot.linebreak,
                       snapshot.region, render(service, requests))
     if len(text.encode()) > MAX_BYTES:
-        raise ValueError("rendered note exceeds Today size limit")
+        raise ValueError("書き出すノートが「今日」の上限を超えています")
     if (bounded_text(path) if path.exists() else None) != before:
-        raise ValueError("The note changed while reading; retry on the next cycle")
+        raise ValueError("読んでいる間にノートが変わりました。次の回にやり直します")
     if text != before:
         posts._atomic_write(path, text.encode("utf-8"))
     ob.redirect_stock_home(snapshot.base)
@@ -272,7 +272,7 @@ def read_home(text):
         return bom, "", body, linebreak
     end = re.search(r"(?m)^---[ \t]*(?:\r?\n|\Z)", body[first.end():])
     if not end:
-        raise ValueError("unterminated frontmatter in today.md")
+        raise ValueError("today.md の frontmatter が閉じていません")
     return bom, body[first.end():first.end() + end.start()], body[first.end() + end.end():], linebreak
 
 
@@ -282,7 +282,7 @@ def managed_region(body):
     if not opens and not closes:
         return None
     if len(opens) != 1 or len(closes) != 1 or opens[0].end() >= closes[0].start():
-        raise ValueError("damaged managed section in today.md; nothing overwritten")
+        raise ValueError("today.md の管理範囲が壊れています。何も上書きしていません")
     return opens[0].start(), closes[0].end() - (1 if closes[0][0].endswith("\r") else 0)
 
 
@@ -346,14 +346,14 @@ def parse_request_controls(header):
             slug, version, issued, outcome = match.groups()
             ref = "today-" + slug
             if ref in checks:
-                raise ValueError("duplicate source confirmation control")
+                raise ValueError("元の投稿の確認欄が重複しています")
             checks[ref] = (version, int(issued), outcome)
         if match := CANCEL_CONTROL.fullmatch(line):
             key, value = match.groups()
             if key != value:
                 continue
             if key in cancels:
-                raise ValueError("duplicate cancellation control")
+                raise ValueError("取り消しの欄が重複しています")
             cancels.add(key)
     return checks, cancels
 
@@ -378,6 +378,6 @@ def parse_controls(header):
         if match := CONTROL.fullmatch(line):
             ref = "today-" + match[1]
             if ref in values:
-                raise ValueError("duplicate candidate control")
+                raise ValueError("候補の操作欄が重複しています")
             values[ref] = match[2]
     return values

@@ -84,7 +84,7 @@ change-watch と goalie は、いつも設定ルートの配下（`tools/change-
 ウィザードは受け箱と振り先の索引を作り、指定した同期先のサブフォルダと成果物フォルダを用意します。
 Dagu YAML と Copilot 自動実行用のプロンプトを生成します。業務係の雛形は、「業務係／業務係を使う」でワークスペースを選ぶと作成します。ダミー依頼は、「Teamsとの受け渡し／試しの依頼を1件置く」で「置く」を選ぶと同期 inbox に置きます。
 Dagu YAML は `tools/goalie/dags/` の `agent-cycle.example.yaml`（毎分の受付と [`goalie run`](../../../tools/goalie/README.md#毎分まとめて動かすgoalie-run)）と `agent-batch.example.yaml`（毎分の `goalie batch`）から生成する 2 本です。印付け・候補収集（harvest、既定は 6・13・20 時）は、ウィザードがハブの `.goalie/config/goalie.json` に書き、`goalie batch` が番を決めて 1 件ずつ動かします。以前のウィザードが作った `goalie-harvest.yaml`・`intake-adapters.yaml`・`intake-mark.yaml`・`intake-archive.yaml`・`intake-teams.yaml`・`intake-crawler.yaml` が残っている場合、通常設定では消さず、開始メニューの「旧設定・旧経路の点検と削除」へ案内します。
-change-watch と個人用スキルはリポジトリ内の各ツールからコピーします。権限と作法のフックは Goalie の配布物に含まれます。見つからない場合は、必要なファイルの場所と対処を表示して該当の手順を「要確認」にします。
+change-watch と個人用スキルはリポジトリ内の各ツールからコピーします。権限と作法のフックは goalie の配布物に含まれます。見つからない場合は、必要なファイルの場所と対処を表示して該当の手順を「要確認」にします。
 
 検出した DAG フォルダに YAML を置くのは、確認画面で確定し、同期先が決まり、change-watch 設定に未確認の差分がない場合だけです。それ以外は `<設定ルート>/dagu` に保存します。
 確認画面で指定した同期先がまだ存在しない場合、フォルダは作りません。OneDrive で同期してから再実行します。
@@ -204,7 +204,7 @@ Wiki（wiki-use の `atom/`・`topic/`）の整理と、長期記憶（ltm-use �
 [Obsidian 時系列図](obsidian-swimlane.png)の（11）、[Obsidian 配線図](obsidian-wiring.png)の「ナレッジ整理」を参照。[設計](../../plans/2026-12-26-goalie-knowledge-curate-design.md)
 
 
-**Goalieを外から呼ぶ入口**（構成図の大きい箱）
+**goalieを外から呼ぶ入口**（構成図の大きい箱）
 
 - Dagu: `agent-cycle` は `goalie run`、`agent-batch` は `goalie batch` を起動します。
 - `run → work cycle`: 継続する仕事を巡回し、起床条件を満たす仕事や Discovery 評価を `job run` に依頼します。Discovery の候補と採否は提案台帳を介して `proposal` と共有し、採択済みの提案を仕事に登録します（「今日」の単発依頼は `proposal → request → job`）。
@@ -214,7 +214,7 @@ Wiki（wiki-use の `atom/`・`topic/`）の整理と、長期記憶（ltm-use �
 - ウィザード・本人: `goal` と `system` は設定・保守用の入口なので運用時の構成図には箱を設けません（`run`・`batch` から毎分・毎日呼ばれる `system derivatives` の出典照合だけは箱にしています）。`goal init --workspace` が作る `.goalie/workspace.json`・仕事の台帳と `policy.json` は、`run → work cycle` の巡回、提案同期、`batch → 候補収集`（CLI は `goalie posts harvest`） に使われます。ウィザードが生成する `.goalie/config/goalie.json` は `run`・`batch` の設定です。`system hooks` は Copilot の `policy hook` 用の設定を生成し、`system doctor/e2e/drift/backup/restore` は診断・保守に使います。CLI とウィザードは設定・保守のために残し、運用図では省略します。設定と台帳はハブに集約しています。`policy.json` はハブ（または対象の目標）の直下、実行時の設定・状態台帳は `.goalie/` に分けて描いています。
 - Copilot の権限制御・作法: フックを設定した Copilot セッションは開始時・ツール実行前後に同じ `goalie policy hook` を呼びます。権限判定はツール実行前に行います。対応するワークスペースまたは目標の `policy.json` と実行状態（ワークスペースでは `.copilot-jobs/running/` の依頼も）を読み、拒否時は理由付きの JSON を返します。判定は `hook.jsonl` へ記録します。フック未設定のセッションや目標外ではこの経路で制御しません。
 - スキル: ハブまたは他フォルダで起動した作業先の Copilot セッションが、導入・設定済みのナレッジ系（persona-use / ltm-use / wiki-use）、定型業務（statemachine-use）、業務・補助スキル（gitlab-idd、drawio 等）を依頼に応じて使います。persona-use / ltm-use / wiki-use は Obsidian backend が設定されていれば同じ llm-wiki を読み書きします。ペルソナと個人記憶は非共有です。振り先の `steps` 有効時は検索・記録の一部を goalie job がスクリプトで実行します。定期実行セッションはこれらの作業を行いません。担当の継続業務が特定されていないハブ作業先では、開始とセッションの紐付けを確認できた場合に限り、導入済みナレッジの読み取り専用検索を許可します。ナレッジの更新や外部送信、任意のシェル操作はこの許可に含みません。
-- 作法確認: 同じ `policy hook` でナレッジ検索・記録やステート遷移の観測、完了報告の確認をします。作法の job 印・台帳は Goalie の利用者別状態領域（既存の設定先があれば保持）に置きます。既定の quiet は記録のみ、active は不足を一定回数止めます。権限判定は判定不能なら拒否し、作法判定の障害は権限を追加せず通します。スキルを代わりに実行する機構ではありません。
+- 作法確認: 同じ `policy hook` でナレッジ検索・記録やステート遷移の観測、完了報告の確認をします。作法の job 印・台帳は goalie の利用者別状態領域（既存の設定先があれば保持）に置きます。既定の quiet は記録のみ、active は不足を一定回数止めます。権限判定は判定不能なら拒否し、作法判定の障害は権限を追加せず通します。スキルを代わりに実行する機構ではありません。
 - 本人: 「今日」のノートから元の会話を確認し、依頼を取り消せます。Obsidian のボタンが使えないときは `goalie proposal check-source` / `goalie request cancel` が代わりになります。
 
 ### 今日
@@ -358,7 +358,7 @@ DAG 例は毎分の受付・回収を意図し、`run` のタイムアウトは 
 
 既定は Copilot app（GPT-6 Luna）。定期実行・依頼取得、確定できる振り分け、定型業務、返信案・資料の下書きを担当する。Kiro CLI（Claude Opus 5.5）は、曖昧な振り分け、ステートマシンの作成・改善設計、Discovery 提案評価、難しい調査・原因分析に使う。入力は候補一覧、要約、ログの抜粋などに絞る。
 
-[実行先切替の設計と設定例](../../plans/2026-12-09-engine-allocation-design.md#パーソナルエージェントの実行先)では、ハブの `.copilot-jobs/targets.json` に `targets.<宛先>.engine` と、宛先の `stage_engines` またはハブの `engine_switch.stage_engines` を定義する。工程別設定は宛先、ハブの順に優先し、該当する指定がなければ宛先の `engine`、それもなければ Copilot を使う。`engine_switch.force_copilot: true` で全工程を手動で Copilot に固定できる。
+[実行先切替の設計と設定例](../../plans/2026-12-09-engine-allocation-design.md#パーソナルエージェントの実行先実装済み)では、ハブの `.copilot-jobs/targets.json` に `targets.<宛先>.engine` と、宛先の `stage_engines` またはハブの `engine_switch.stage_engines` を定義する。工程別設定は宛先、ハブの順に優先し、該当する指定がなければ宛先の `engine`、それもなければ Copilot を使う。`engine_switch.force_copilot: true` で全工程を手動で Copilot に固定できる。
 
 Kiro を選んだ場合、goalie がモデル起動前の zero-token ゲートで依頼形式・権限・承認・必要入力・重複を確認する。通過した依頼だけを予算判定に進める。`engine_switch.kiro` に日次クレジット上限、残量しきい値、1 実行あたりのクレジット上限を設定する。日次上限到達、残量不足、Kiro の失敗時は、同じ依頼を `goalie job` の待ち行列に戻し、Copilot の定期実行が取得する。
 
@@ -502,7 +502,7 @@ python -B tools/goalie/goalie.py system doctor --dir "<ハブ>" --trace-test-eve
 
 Copilot アプリの自動実行の登録・有効化・実行履歴、Dagu のスケジューラの稼働、OneDrive の保持設定はこの PC のファイルから読めないため、「未確認」として確かめる内容を表示する。依頼本文・報告本文は表示せず、エラー文中のトークンらしき値は伏せる。ファイルは変更しない。終了コードは outbox まで届いていれば 0、途中で止まっていれば 1。
 
-`e2e` は change-watch の検出・提出・確定、Goalie の取得・振り分け・模擬完了、結果 JSON と成果物の回収、再出力の抑止をローカルで確認する。さらに、合成の出来事から振り分け、提案の方向性と下書き、見送り後の再発判定、本人の固定、学習記録、集約マークダウンの読み取りと再実行、ナレッジのまとめの生成と非共有の隔離（非共有の本文が共有のまとめに出ないこと）を確認する。Windows で壊れやすい条件として、空白と日本語を含むフォルダ（`テスト 環境`）、メモ帳で保存した形（UTF-8 BOM 付き・CRLF）の依頼・設定・ノート、大文字小文字だけ違う名前、開いたままのファイルの上で動かす。失敗時は段階名と理由を表示する。Windows のコンソールでもそのまま読める。出力をファイルへ保存すると UTF-8 になる。ウィザードのハブを指定するとインストール済みツールを使用する。リポジトリで `--dir` を省略すると同梱のツールを使用する。ハブの代わりに専用の一時フォルダを使い、成功・失敗ともに終了時に削除する。終了コードは合格が 0、失敗が 1。
+`e2e` は change-watch の検出・提出・確定、goalie の取得・振り分け・模擬完了、結果 JSON と成果物の回収、再出力の抑止をローカルで確認する。さらに、合成の出来事から振り分け、提案の方向性と下書き、見送り後の再発判定、本人の固定、学習記録、集約マークダウンの読み取りと再実行、ナレッジのまとめの生成と非共有の隔離（非共有の本文が共有のまとめに出ないこと）を確認する。Windows で壊れやすい条件として、空白と日本語を含むフォルダ（`テスト 環境`）、メモ帳で保存した形（UTF-8 BOM 付き・CRLF）の依頼・設定・ノート、大文字小文字だけ違う名前、開いたままのファイルの上で動かす。失敗時は段階名と理由を表示する。Windows のコンソールでもそのまま読める。出力をファイルへ保存すると UTF-8 になる。ウィザードのハブを指定するとインストール済みツールを使用する。リポジトリで `--dir` を省略すると同梱のツールを使用する。ハブの代わりに専用の一時フォルダを使い、成功・失敗ともに終了時に削除する。終了コードは合格が 0、失敗が 1。
 
 既存のウィザード環境を更新する場合は `goalie.py`、`runner.py`、`personal_ops.py` を同じ版にそろえ、ウィザードを再実行する。`agent-cycle.yaml.new` が生成された場合は、その変更を稼働中の DAG に反映する。
 
@@ -577,7 +577,7 @@ python -B tools/goalie/goalie.py system status-page --dir "<ハブ>"
 
 成果物には依頼 ID、処理状況、クレジット消費が含まれる。運用者だけがアクセスできる Dagu で使い、成果物置き場を共有・同期しない。軽い受け箱一覧だけなら [Markdown の例](../../../tools/goalie/dags/goalie-job-status.example.yaml) を使う。
 
-**仕事側の inbox/outbox も見る:** 状態ページに `--workspace "<Goalie ワークスペース>"` を足す。Dagu の例では `args` に `--workspace` とパスを別々の行で追加する。未アーカイブの `.goalie/works/wN/` にある `inbox` と `outbox` の直下の JSON 件数と、最も古いファイルの更新からの経過をそれぞれ集計する。本文、ファイル名、仕事の名前は出さない。読めないフォルダがある場合は 0 件でなく「未確認」と表示する。Teams/SharePoint の同期 inbox/outbox やアーカイブは対象外。
+**仕事側の inbox/outbox も見る:** 状態ページに `--workspace "<goalie ワークスペース>"` を足す。Dagu の例では `args` に `--workspace` とパスを別々の行で追加する。未アーカイブの `.goalie/works/wN/` にある `inbox` と `outbox` の直下の JSON 件数と、最も古いファイルの更新からの経過をそれぞれ集計する。本文、ファイル名、仕事の名前は出さない。読めないフォルダがある場合は 0 件でなく「未確認」と表示する。Teams/SharePoint の同期 inbox/outbox やアーカイブは対象外。
 
 ### 実環境での疎通確認
 

@@ -30,7 +30,7 @@ class DomainCliTests(unittest.TestCase):
         for command in ("intake", "derivatives", "obsidian", "e2e", "harvest", "proposals", "cycle"):
             result = run(command, "--help")
             self.assertEqual(result.returncode, 2)
-            self.assertIn("unknown command", result.stderr)
+            self.assertIn("知らないコマンドです", result.stderr)
         self.okay("knowledge", "selfcheck")
         with tempfile.TemporaryDirectory() as hub:
             self.okay("posts", "mark", "preview", "--dir", hub)
@@ -59,6 +59,37 @@ class DomainCliTests(unittest.TestCase):
                   for group, actions in table.items() for action in actions}
         self.assertEqual({name for name in commands if not name.startswith("proposal ")} - public,
                          {"run", "batch", "vault"})
+
+    def test_every_command_documents_its_arguments(self):
+        # どのコマンドのヘルプにも --dir が出て、引数にはどれも説明がある。
+        import argparse
+        import domain_cli
+        import goalie
+        from unittest.mock import patch
+        nested = {"posts mark": ("preview", "run"), "system derivatives": ("run", "status"), **domain_cli.GROUPS}
+        commands = [f"{group} {action}" for group, actions in domain_cli.ACTIONS.items() for action in actions]
+        commands = [f"{name} {last}" for name in commands for last in nested.get(name, ("",))]
+        commands += [f"proposal {name}" for name in ("list", "show", "approve", "reject", "export", "import-decisions")]
+        commands += [f"proposal {name} --kind today" for name in (
+            "list", "show", "check-source", "approve", "reject", "prepare", "model-prompt", "collect", "discard")]
+        commands += [f"proposal {name} --kind pattern" for name in ("list", "show", "approve", "reject")]
+        commands += [f"request {name}" for name in ("list", "show", "cancel", "done", "start", "finish")]
+        commands += ["job next", "vault", "run", "batch"]
+        seen = []
+
+        def formatted(parser, *args, **kwargs):
+            seen.append(parser)
+
+        for name in commands:
+            seen.clear()
+            with self.subTest(command=name), patch.object(argparse.ArgumentParser, "print_help", formatted):
+                with self.assertRaises(SystemExit):
+                    goalie.main([*name.split(), "--help"])
+                [parser] = seen
+                self.assertEqual(parser.prog, f"goalie {name}".strip())
+                if name.strip() != "policy ack":
+                    self.assertIn("--dir", parser.format_help())
+                self.assertEqual([action.dest for action in parser._actions if not action.help], [])
 
     def test_modules_are_not_run_directly(self):
         # 手で動かす入口は goalie。直接動かすのは受け箱の runner と、初期設定・夜間メニュー・フックの入口だけ。
@@ -100,19 +131,20 @@ class DomainCliTests(unittest.TestCase):
         from unittest.mock import patch
         for module, args, expected in (
             ("knowledge_curate", ["knowledge", "curate", "--max-pages", "4", "--max-memories", "2"],
-             ["run", "--max-pages", "4", "--max-memories", "2"]),
+             ["--max-pages", "4", "--max-memories", "2"]),
             ("knowledge_digest", ["knowledge", "digest", "--max-topics", "2", "--max-posts", "5"],
-             ["run", "--max-topics", "2", "--max-posts", "5"]),
-            ("knowledge_curate", ["knowledge", "audit"], ["run", "--audit-only"]),
-            ("knowledge_curate", ["knowledge", "undo", "abc"], ["undo", "abc"]),
-            ("posts_mark", ["posts", "mark", "run"], ["run"]),
+             ["--max-topics", "2", "--max-posts", "5"]),
+            ("knowledge_curate", ["knowledge", "audit"], []),
+            ("knowledge_curate", ["knowledge", "undo", "abc"], ["abc"]),
+            ("posts_mark", ["posts", "mark", "run"], []),
         ):
             flags = [] if "undo" in args else ["--json"]
             for index in (1, len(args)):
                 with patch(module + ".main", return_value=0) as main:
                     path = ["--dir", "hub"]
                     domain_cli.main(args[:index] + path + args[index:] + flags, None)
-                    main.assert_called_once_with(path + expected + flags)
+                    first = [] if module == "knowledge_digest" else [args[-1] if module == "posts_mark" else args[1]]
+                    main.assert_called_once_with(first + path + expected + flags)
 
     def test_today_approval_replay_uses_the_same_request(self):
         fixture = test_today_pilot.TodayPilot()
@@ -137,7 +169,7 @@ class DomainCliTests(unittest.TestCase):
         self.assertEqual(request["prompt"], row["prompt"])
         self.assertNotIn("result", request)
         self.assertNotIn("job_id", request)
-        self.assertEqual(run("request", "done", job_id, "--dir", hub).returncode, 2)
+        self.assertEqual(run("request", "done", job_id, "--dir", hub).returncode, 1)
         self.assertIn("今日", self.okay("vault", "today", "--dir", hub))
         self.assertEqual(json.loads(self.okay("request", "start", job_id, "--dir", hub))["prompt"], row["prompt"])
         result = fixture.root / "result.txt"

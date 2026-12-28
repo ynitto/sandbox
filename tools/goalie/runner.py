@@ -135,7 +135,7 @@ def norm(folder: "str | Path") -> str:
 def load_targets(box: Path) -> dict:
     """振り先の表（受け箱の targets.json）。{"targets": {名前: {"dir": …, "description": …, ほかの項目}}}。
 
-    Goalie が使わない項目（Teams ブリッジの gitlab_project など）は書き換えずに残す。
+    goalie が使わない項目（Teams ブリッジの gitlab_project など）は書き換えずに残す。
     """
     try:
         data = json.loads((box / TARGETS).read_text(encoding="utf-8-sig"))
@@ -634,7 +634,7 @@ def export_job_result(box: Path, outbox: Path, request_id: str, job_id: str,
     except FileNotFoundError:
         result = None
     except UnicodeDecodeError:
-        print(f"export-results: 報告が UTF-8 ではありません: {request_id}", file=sys.stderr)
+        print(f"job export-results: 報告が UTF-8 ではありません: {request_id}", file=sys.stderr)
         summary["conflicts"].append(request_id)
         return
     if result is None:
@@ -699,7 +699,7 @@ def export_job_result(box: Path, outbox: Path, request_id: str, job_id: str,
                 repaired |= copied
             payload["artifacts"] = artifacts
     except (ValueError, IsADirectoryError, RecursionError) as error:
-        print(f"export-results: {request_id}: {error}", file=sys.stderr)
+        print(f"job export-results: {request_id}: {error}", file=sys.stderr)
         summary["conflicts"].append(request_id)
         return
 
@@ -707,7 +707,7 @@ def export_job_result(box: Path, outbox: Path, request_id: str, job_id: str,
         try:
             write_export_json(path, {**payload, "exported_at": exported_at}, create=True)
         except FileExistsError:
-            print(f"export-results: 出力中に結果 JSON が作られました: {path}", file=sys.stderr)
+            print(f"job export-results: 出力中に結果 JSON が作られました: {path}", file=sys.stderr)
             summary["conflicts"].append(request_id)
             return
     else:
@@ -735,7 +735,7 @@ def cmd_export_results(args: argparse.Namespace) -> int:
             artifact_stat(root, stat.S_ISDIR)
             artifact_root = root.resolve(strict=True)
         except (OSError, ValueError, RuntimeError) as error:
-            print(f"export-results: --artifact-root: {error}", file=sys.stderr)
+            print(f"job export-results: --artifact-root: {error}", file=sys.stderr)
             print(json.dumps(summary, ensure_ascii=False))
             return EXIT_USAGE
     try:
@@ -759,7 +759,7 @@ def cmd_export_results(args: argparse.Namespace) -> int:
                 if any(not isinstance(entry, dict) for entry in ledger.values()):
                     raise ValueError(f"不正な出力台帳: {ledger_path}")
             except (ValueError, RecursionError) as error:
-                print(f"export-results: 台帳を検証できません: {error}", file=sys.stderr)
+                print(f"job export-results: 台帳を検証できません: {error}", file=sys.stderr)
                 code = EXIT_USAGE
             else:
                 updated = ledger.copy()
@@ -770,7 +770,7 @@ def cmd_export_results(args: argparse.Namespace) -> int:
                 if summary["conflicts"]:
                     code = EXIT_FAILED
     except (OSError, ValueError) as error:
-        print(f"export-results: ロックまたは入出力の処理に失敗しました: {error}", file=sys.stderr)
+        print(f"job export-results: ロックまたは入出力の処理に失敗しました: {error}", file=sys.stderr)
         code = EXIT_FAILED
     print(json.dumps(summary, ensure_ascii=False))
     return code
@@ -3419,10 +3419,10 @@ def cmd_done(args: argparse.Namespace) -> int:
     try:
         completed = finish(box, args.id, args.status, report, token=args.token, artifacts=args.artifact)
     except FinishLockError as error:
-        print(f"done: {error}", file=sys.stderr)
+        print(f"job done: {error}", file=sys.stderr)
         return EXIT_FAILED
     except ValueError as error:
-        print(f"done: {error}", file=sys.stderr)
+        print(f"job done: {error}", file=sys.stderr)
         return EXIT_USAGE
     if not completed:
         if "scope" in job_meta(box, "running", args.id):
@@ -3678,7 +3678,7 @@ def cmd_dispatched(args: argparse.Namespace) -> int:
                 elif not target.exists() and not result.exists():
                     return missing()
         except OSError as error:
-            print(f"dispatched: {error}", file=sys.stderr)
+            print(f"job dispatched: {error}", file=sys.stderr)
             return EXIT_FAILED
     print_next(args, work_dir, box)
     return EXIT_OK
@@ -3723,10 +3723,10 @@ def cmd_finish(args: argparse.Namespace) -> int:
             completed = finish(box, args.id, args.status, report if generated else report or "（報告なし）", state=state,
                                token=args.token, artifacts=args.artifact)
         except FinishLockError as error:
-            print(f"finish: {error}", file=sys.stderr)
+            print(f"job finish: {error}", file=sys.stderr)
             return EXIT_FAILED
         except ValueError as error:
-            print(f"finish: {error}", file=sys.stderr)
+            print(f"job finish: {error}", file=sys.stderr)
             return EXIT_USAGE
         if completed:
             if generated:
@@ -4222,7 +4222,7 @@ def cmd_report(args: argparse.Namespace) -> int:
             print(refused.message, file=sys.stderr)
         return EXIT_USAGE
     except OSError as error:
-        print(f"report: {error}", file=sys.stderr)
+        print(f"job report: {error}", file=sys.stderr)
         return EXIT_FAILED
     if receipt["replay"]:
         # 送り直しは照会だけ。次の依頼を取らず、目印も出さない。次の操作は別の行で示す。
@@ -4317,7 +4317,7 @@ def _report_step(args: argparse.Namespace, work_dir: Path, box: Path, record: di
                 print(refused.message, file=sys.stderr)
             return EXIT_USAGE
         except OSError as error:
-            print(f"report: 報告の処理が途中で止まりました（{error}）。答えのファイルを変えずに、同じコマンドを実行します。",
+            print(f"job report: 報告の処理が途中で止まりました（{error}）。答えのファイルを変えずに、同じコマンドを実行します。",
                   file=sys.stderr)
             return EXIT_FAILED
         if receipt["replay"]:
@@ -4477,10 +4477,10 @@ def cmd_route_sync(args: argparse.Namespace) -> int:
         import tool_directives
         tool_directives.catalog(box, load_targets(box)["targets"], tool_directives.load(box / route_sync.INDEX_NAME))
     except ValueError as error:
-        print(f"route-sync: {error}", file=sys.stderr)
+        print(f"job route-sync: {error}", file=sys.stderr)
         return EXIT_USAGE
     except OSError as error:
-        print(f"route-sync: {error}", file=sys.stderr)
+        print(f"job route-sync: {error}", file=sys.stderr)
         return EXIT_FAILED
     print(json.dumps(summary, ensure_ascii=False))
     return EXIT_OK
@@ -4708,7 +4708,7 @@ def queue_snapshot(box: Path, limit: int) -> dict:
 
 def snapshot_markdown(report: dict) -> str:
     lines = [
-        "# Goalie: 受け箱の状況", "",
+        "# goalie: 受け箱の状況", "",
         "| 状態 | ファイル数 |", "| --- | ---: |",
     ]
     states = report["states"]
@@ -4821,8 +4821,8 @@ def build_parser(prog: "str | None" = None) -> argparse.ArgumentParser:
     done = sub.add_parser("done", help="結果を書いて、次の依頼を出す（アプリ側が呼ぶ）")
     common(done)
     waiting(done)
-    done.add_argument("--id", required=True)
-    done.add_argument("--status", required=True, choices=["ok", "failed"])
+    done.add_argument("--id", required=True, help="依頼 ID")
+    done.add_argument("--status", required=True, choices=["ok", "failed"], help="結果（ok: できた / failed: できなかった）")
     done.add_argument("--report-file", help="報告を書いたファイル（既定は next が示した場所）")
     done.add_argument("--token", default="", help="依頼文にある短命トークン")
     done.add_argument("--artifact", action="append", help="成果物ファイル（ファイルごとに指定）")
@@ -4831,7 +4831,7 @@ def build_parser(prog: "str | None" = None) -> argparse.ArgumentParser:
     handed = sub.add_parser("dispatched", help="振り先でセッションを起こしたと記録して、次の依頼を出す（アプリ側が呼ぶ）")
     common(handed)
     waiting(handed)
-    handed.add_argument("--id", required=True)
+    handed.add_argument("--id", required=True, help="依頼 ID")
     handed.add_argument("--failed", help="起こせなかった理由（起こせなかったときだけ）")
     handed.add_argument("--token", default="", help="依頼文にある短命トークン")
     handed.set_defaults(func=cmd_dispatched)
@@ -4839,7 +4839,7 @@ def build_parser(prog: "str | None" = None) -> argparse.ArgumentParser:
     rt = sub.add_parser("route", help="振り先を選ぶ依頼に、選んだ候補を書いて待ち行列に戻す（アプリ側が呼ぶ）")
     common(rt)
     waiting(rt)
-    rt.add_argument("--id", required=True)
+    rt.add_argument("--id", required=True, help="依頼 ID")
     selection = rt.add_mutually_exclusive_group(required=True)
     selection.add_argument("--to", help="選んだ候補の名前")
     selection.add_argument("--reject", action="store_true", help="ハブ設定で既定が無く、どの候補にも合わないため振らない")
@@ -4856,15 +4856,15 @@ def build_parser(prog: "str | None" = None) -> argparse.ArgumentParser:
 
     start = sub.add_parser("start", help="作業先がハブ自身のセッション開始を確認する")
     common(start)
-    start.add_argument("--id", required=True)
+    start.add_argument("--id", required=True, help="依頼 ID")
     start.add_argument("--token", default="", help="依頼文にある短命トークン")
     start.add_argument("--confirm", action="store_true", help="必須ツールの作法フック紐付けを確認する")
     start.set_defaults(func=cmd_start)
 
     fin = sub.add_parser("finish", help="振られたセッションが、終わったことを記録する")
     common(fin)
-    fin.add_argument("--id", required=True)
-    fin.add_argument("--status", required=True, choices=["ok", "failed"])
+    fin.add_argument("--id", required=True, help="依頼 ID")
+    fin.add_argument("--status", required=True, choices=["ok", "failed"], help="結果（ok: できた / failed: できなかった）")
     fin.add_argument("--note", help="報告（書いた MR や issue の URL など）")
     fin.add_argument("--report-file", help="報告を書いたファイル")
     fin.add_argument("--token", default="", help="依頼文にある短命トークン")
@@ -4873,7 +4873,7 @@ def build_parser(prog: "str | None" = None) -> argparse.ArgumentParser:
 
     step = sub.add_parser("step", help="1 手ずつ渡す依頼の、次の手を出す（振られたセッションが呼ぶ）")
     common(step)
-    step.add_argument("--id", required=True)
+    step.add_argument("--id", required=True, help="依頼 ID")
     step.add_argument("--at", type=int, help="いま終えた手の番号")
     step.add_argument("--part", type=int, help="長い依頼文の続きを読む（2 から）")
     step.add_argument("--words", default="", help="1 手目: 検索語（空白区切り）")
@@ -4891,8 +4891,8 @@ def build_parser(prog: "str | None" = None) -> argparse.ArgumentParser:
 
     feedback = sub.add_parser("route-feedback", help="完了済み依頼の正しい振り先を学習台帳に記録する")
     common(feedback)
-    feedback.add_argument("--id", required=True)
-    feedback.add_argument("--to", required=True)
+    feedback.add_argument("--id", required=True, help="依頼 ID")
+    feedback.add_argument("--to", required=True, help="正しい振り先の名前")
     feedback.set_defaults(func=cmd_route_feedback)
 
     sync = sub.add_parser("route-sync", help="振り先とステートマシンの索引を更新する")
@@ -4901,7 +4901,7 @@ def build_parser(prog: "str | None" = None) -> argparse.ArgumentParser:
 
     target = sub.add_parser("target", help="振り先（受け箱の targets.json）を足す・外す・並べる")
     common(target)
-    target.add_argument("action", choices=["add", "remove", "list"])
+    target.add_argument("action", choices=["add", "remove", "list"], help="操作（add: 足す / remove: 外す / list: 並べる）")
     target.add_argument("--to", help="フォルダ（add で必須。remove では --name の代わりに使える）")
     target.add_argument("--name", help="振り先の名前（add で省くとフォルダ名）")
     target.add_argument("--description", help="振り先が受け持つこと（--to auto で選ぶときの材料）")

@@ -1754,13 +1754,14 @@ def inventory_summary(report: dict) -> str:
     return "集約マークダウンの棚卸し：" + "・".join(parts) + "（内訳は goalie posts check）"
 
 
-def main(argv: list[str] | None = None, *, prog="goalie posts") -> int:
-    parser = argparse.ArgumentParser(prog=prog, description="集約マークダウンの投稿を一覧・検査する（読むだけ）")
-    parser.add_argument("--dir", required=True, help="ハブのフォルダ")
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="goalie posts", description="集約マークダウンの投稿を一覧・検査する（読むだけ）")
     commands = parser.add_subparsers(dest="command", required=True)
     listing = commands.add_parser("list", help="共有投稿を JSON で表示")
     listing.add_argument("--include-private", action="store_true", help="非共有投稿も本文を含めて表示")
-    commands.add_parser("check", help="設定や集約マークダウンの警告を一覧する")
+    check = commands.add_parser("check", help="設定や集約マークダウンの警告を一覧する")
+    for command in (listing, check):
+        command.add_argument("--dir", required=True, help="ハブのフォルダ")
     args = parser.parse_args(argv)
     try:
         settings = _read_settings(Path(args.dir))
@@ -1790,5 +1791,5 @@ def main(argv: list[str] | None = None, *, prog="goalie posts") -> int:
                 print(line)
         return 1 if legacy or warnings or unknown else 0
     except (OSError, ValueError) as exc:
-        print(exc, file=sys.stderr)
+        print(f"posts {args.command}: {exc}", file=sys.stderr)
         return 1

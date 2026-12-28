@@ -269,7 +269,7 @@ def discipline_hook_commands(hooks, state):
     for event in HOOK_EVENTS:
         handlers = hooks.get(event)
         require(isinstance(handlers, list) and len(handlers) == 1 and isinstance(handlers[0], dict),
-                f"Goalie フック {event} は1つだけ登録してください")
+                f"goalie フック {event} は1つだけ登録してください")
         handler = handlers[0]
         command = handler.get("bash")
         try:
@@ -278,10 +278,10 @@ def discipline_hook_commands(hooks, state):
             parts = []
         require(len(parts) == 8 and parts[2:7] == ["policy", "hook", "--event", event, "--state"]
                 and Path(parts[7]) == state and Path(parts[1]).name == "goalie.py",
-                f"Goalie フック {event} のコマンドまたは状態フォルダが不正です")
+                f"goalie フック {event} のコマンドまたは状態フォルダが不正です")
         python, hook = map(Path, parts[:2])
         require(handler.get("powershell") == hook_command(hook, str(python), "powershell", event, state),
-                f"Goalie フック {event} の PowerShell 設定が不正です")
+                f"goalie フック {event} の PowerShell 設定が不正です")
         access(python, os.R_OK | os.X_OK)
         access(hook, os.R_OK)
         access(hook.parent / "discipline.py", os.R_OK)
@@ -2495,7 +2495,7 @@ def work_mailboxes(workspace):
     meta = workspace / WORK
     if not (plain_stat(workspace.lstat(), stat.S_ISDIR) and plain_stat(meta.lstat(), stat.S_ISDIR)
             and plain_stat((meta / "workspace.json").lstat(), stat.S_ISREG)):
-        raise ValueError("--workspace には Goalie のワークスペースを指定してください")
+        raise ValueError("--workspace には goalie のワークスペースを指定してください")
     counts = {"inbox": (0, None), "outbox": (0, None)}
     works = meta / "works"
     try:

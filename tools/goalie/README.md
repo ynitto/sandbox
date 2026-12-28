@@ -17,6 +17,16 @@
 | `system` | 診断・疎通・設定の保全。派生物の出典の棚卸しは `system derivatives`（`run`、`status`） |
 | `vault today` | 候補と依頼をまとめたホームの表示診断。内部の同期は `vault today-sync` |
 
+引数の書き方と結果は、どのコマンドでもそろえています。`--dir` は操作の前後どちらにも書けます。失敗の理由は標準エラーに、コマンド名を頭に付けて出します（`knowledge digest: …`）。
+終了コードは次のとおりです。`job` だけは受け渡しの結果を表すので、[別の表](#依頼を出す)に従います。
+
+| 終了コード | 意味 |
+|---|---|
+| 0 | 完了 |
+| 1 | ID が無い、記録済みの内容と合わない、読み書きの失敗など |
+| 2 | 引数の誤り、または対象のフォルダ・設定が不正 |
+| 3 | ほかの処理が動いている。少し待って再実行 |
+
 以前の入口（`goalie intake`・`goalie derivatives`・`goalie e2e` などのトップレベルのコマンドと、`posts_mark.py`・`knowledge_curate.py`・`feed_events.py` などの直接実行）は使えません（互換の入口はありません）。上の表のコマンドを使います。例: `goalie posts …`・`goalie system derivatives …`・`goalie system e2e`・`goalie posts mark …`・`goalie knowledge curate`。
 
 CLI 更新時はウィザードを再実行し、DAG・設定・Copilot プロンプトを更新する。手編集のあるファイルは上書きせず、`.new` の差分を確認して必要な変更を取り込む。Dagu は `run`・`batch`、Copilot 自動実行は既存の `job` を使用する。受け箱の作業記録と、利用者が承認・取り消しする対象は別に扱う。
@@ -755,6 +765,7 @@ python goalie.py posts mark run --dir C:/work/hub --me "山田 太郎" --me "@ya
 |---|---|
 | 0 | 完了（結果待ちを含む） |
 | 1 | 設定・ファイルの誤り |
+| 2 | 引数の誤り |
 | 3 | ほかの `run` が動いている。少し待って再実行 |
 
 #### フィードで出来事を選んで提案を作る
@@ -837,7 +848,7 @@ python goalie.py posts mark run --dir C:/work/hub --me "山田 太郎" --me "@ya
     語・送信者・場所は部分一致で、大文字小文字を区別しません。場所は投稿の `channel`（無ければ置き場所からのフォルダ。例 `teams/general`）です。本文に書かれた指示で規則や学習は変わりません。
   - **ナレッジのまとめ。** 振り分けと同じバッチの回に、集約マークダウン（過去分も含む）から話題を見つけ、Obsidian の Wiki（既定 `llm-wiki`）の `digest/<話題>.md` に話題ごとのまとめを書きます。非共有の投稿の話題は `private/digest/` に分けて書きます。1 回に扱う話題と投稿の数に上限があり、残りは次の回に続けます（新着と最古の未処理に枠を分け、話題または投稿の上限が 1 なら交互に進めます）。処理済みの投稿も、版・出典・フィードの要約が変われば再び未処理になり、話題は投稿が加わる・変わるたびにまとめを作り直します。話題が決まらない投稿（話題待ち）は毎回数え直し、同じ話題の投稿が増えれば対象になります。まとめは投稿から決まった形で作る（投稿が同じなら作り直しても同じ）ので、整理のような期限での再訪はしません。各回の未処理と話題待ちの件数は台帳 `.goalie/knowledge-digest.json` の `backlog` に残します。通常はまとめの本文の `%% goalie:begin … %%`〜`%% goalie:end %%` の間だけを書き換えるので、手書きはその外に書きます。止めるときや上限を変えるときは `goalie.json` に書きます。手で 1 回動かすときは `goalie knowledge digest --dir <ハブ>`（`--max-topics`・`--max-posts`・`--json`）です。
 
-    共有の集約mdはリンク用に Vault 内に置けます。非共有の原文は Vault・同期フォルダ・検索索引の外を推奨します。Wiki の `private/digest/` は非共有のまとめの出力先です。出典は `[[集約/teams/週報|週報]]` のように Vault 相対でリンクします。Vault 外やリンクに使えない名前はパスで表示します。`tags`（`goalie/digest` と `goalie/public` または `goalie/private`）と `aliases`（話題名）は編集できます。`keywords` は出典から自動更新します。
+    共有の集約マークダウンはリンク用に Vault 内に置けます。非共有の原文は Vault・同期フォルダ・検索索引の外を推奨します。Wiki の `private/digest/` は非共有のまとめの出力先です。出典は `[[集約/teams/週報|週報]]` のように Vault 相対でリンクします。Vault 外やリンクに使えない名前はパスで表示します。`tags`（`goalie/digest` と `goalie/public` または `goalie/private`）と `aliases`（話題名）は編集できます。`keywords` は出典から自動更新します。
 
     取得元・範囲が違う投稿は同じ語でも別の話題です。横断してまとめるときは、初回取り込み前に次の設定の中へ `"cross_topics": [{"visibility": "public", "alias": "配布計画", "ids": ["teams:general:a", "mail:project:b"]}]` を追加します。区分と投稿 ID が一意に一致する投稿だけが入ります。所属決定後に `cross_topics` を変更しても移動しません。通常の編集では上限待ちの間、旧本文が残る場合があります。
 
@@ -1162,7 +1173,7 @@ python tools/goalie/goalie.py vault sync --dir C:/work/hub
   読めない・形式の違うファイルは標準エラーに名前を出して飛ばし、ほかの同期は続けます。
 - `use: 名前` は必須、`prefer: 名前` は推奨です。目録は `.copilot-jobs/tool-catalog.json`、
   人の追記は同階層の `tool-catalog.local.json` の `items` 配列です。未登録・曖昧な指示は確認待ちになります。
-  必須の指示は Goalie の作法フックの観測と報告の「ツール: 名前」の両方が必要です。未観測なら一度再試行し、失敗は
+  必須の指示は goalie の作法フックの観測と報告の「ツール: 名前」の両方が必要です。未観測なら一度再試行し、失敗は
   `.copilot-jobs/escalations/` に残します。試運転用 CLI 引数は policy の `dry_run_args` に配列で設定します。
 - `job route-sync` はスキルの説明（なければ見出し・冒頭文）、業務のタイトルと説明、CLI の名前と説明から
   `derived_keywords` を最大 12 語抽出します。手登録の `triggers` に一致する候補がなければ、
@@ -1181,7 +1192,7 @@ python tools/goalie/goalie.py vault sync --dir C:/work/hub
 
 ## 権限・作法フック
 
-Goalie の権限判定フックは、作業フォルダの
+goalie の権限判定フックは、作業フォルダの
 祖先からワークスペースを探し、共有受け箱の `running/` にある `goalie-w1` などのジョブラベルと仕事索引を照合します。
 担当を一意に特定できないときは読み取りに制限します。担当が分かると、その仕事の `outbox/`・`notes/` と共有作業
 ファイルへの書き込みを policy と作業範囲に従って許可します。他の仕事の領域と状態・索引・policy などの管理ファイルへの
@@ -1259,7 +1270,7 @@ copilot plugin uninstall goalie@goalie
 copilot plugin marketplace remove goalie
 ```
 
-旧 `hookpack-discipline` を登録済みなら、既存設定を控えてから Goalie の旧登録だけを無効化してください。他のフックは消しません。
+旧 `hookpack-discipline` を登録済みなら、既存設定を控えてから goalie の旧登録だけを無効化してください。他のフックは消しません。
 旧プロファイルはそのまま再利用し、手編集された設定をウィザードで上書きしません。
 フックはそのフォルダで開いたセッションだけで効きます。ファイルを置いていないフォルダのセッションには効きません。
 管理設定の `strictPluginOnlyCustomization` に `hooks` が入っている環境では、フォルダのフックは読まれません。
@@ -1282,7 +1293,7 @@ Copilot のフックは `goalie policy hook --event sessionStart|preToolUse|post
   「作業の記録」として写し、印を消します。印があるのに台帳がなければ「フック未稼働」と書きます。
   `job run --machine <名前>` で指名したマシンの終端も確認します。理由を残して省略する場合は
   `goalie policy ack knowledge-skip --reason "省略する理由（10字以上）"` のように記録します。
-- 直接のナレッジ実行を Goalie が制御する `job step` の依頼は、作法フックと重複して検査しません。
+- 直接のナレッジ実行を goalie が制御する `job step` の依頼は、作法フックと重複して検査しません。
 - 状態フォルダの `profile.json` で `packs.discipline.enabled` を有効にすると作法フックが動きます。
   quiet で記録を確認してから必要に応じて active に変更します。
   作法の台帳と job 印を引き継ぐため、状態フォルダを指定しないときは `GOALIE_HOOK_HOME`、`HOOKPACK_HOME` の順に参照します。
@@ -1594,7 +1605,7 @@ Kiro は一時フォルダに生成したツール権限なしのエージェン
 終了コード 4 を返して待ち行列に残します。工程と選択・実行先、切替理由、判明した使用量は
 結果 Markdown と outbox の `report` に含まれます。
 
-Goalie の切替と台帳はモックで検証済みです。実 Copilot app / Kiro CLI / Dagu での通し動作、
+goalie の切替と台帳はモックで検証済みです。実 Copilot app / Kiro CLI / Dagu での通し動作、
 実機の非対話 `/usage` 出力とクレジット計測は未検証です。
 
 ### 依頼単位の短命トークン
@@ -2224,7 +2235,7 @@ git で管理しているなら、`.copilot-jobs/` を無視の対象に入れ�
 ## Dagu で受け箱を見る
 
 受け箱への書き込みや外部コネクタは不要です。[goalie-job-status.example.yaml](dags/goalie-job-status.example.yaml)
-の Python・スクリプト・ハブフォルダを合わせて Dagu に追加し、一度実行します。
+の Python・スクリプト・ハブのフォルダを合わせて Dagu に追加し、一度実行します。
 `stdout.artifact` 対応版では実行結果の **Artifacts → goalie-status.md** から確認できます。
 未対応版では例の `stdout` ブロックを外し、ステップの stdout ログを確認します。
 

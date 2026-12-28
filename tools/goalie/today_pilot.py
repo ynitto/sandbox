@@ -52,21 +52,21 @@ def read_json(path: Path, default=None):
     with path.open("rb") as stream:
         data = stream.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
-        raise ValueError(f"{path.name} exceeds Today size limit")
+        raise ValueError(f"{path.name} が「今日」の上限を超えています")
     try:
         record = runner.parse_json_object(data.decode("utf-8-sig"), path.name)
         # Escaped lone surrogates decode successfully but cannot be written as UTF-8.
         json.dumps(record, ensure_ascii=False).encode()
         return record
     except RecursionError as error:
-        raise ValueError(f"{path.name} nested too deeply") from error
+        raise ValueError(f"{path.name} の入れ子が深すぎます") from error
 
 
 def write_json(path, value):
     reject_link(path.absolute())
     data = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
     if len(data) > MAX_BYTES:
-        raise ValueError(f"{path.name} exceeds Today size limit")
+        raise ValueError(f"{path.name} が「今日」の上限を超えています")
     posts._atomic_write(path, data)
 
 
@@ -114,7 +114,7 @@ class Pilot:
         self.cfg = self._config()
         self.path = layout.place(self.hub, "today-pilot")
         if not self.path.resolve().is_relative_to(self.hub) or self.path.resolve() != self.path:
-            raise ValueError("Today directory must not be a symlink")
+            raise ValueError("「今日」のフォルダにシンボリックリンクは使えません")
         self.catalog = self.path / "catalog.json"
         self.pending = self.path / "pending.json"
         self.evidence = self.path / "source-check.json"
@@ -125,7 +125,7 @@ class Pilot:
     def _config(self):
         cfg = stages.read_config(self.hub).get("today_pilot")
         if not isinstance(cfg, dict) or cfg.get("enabled") is not True or cfg.get("private_hub") is not True:
-            raise ValueError("today disabled; an explicit local/private hub is required")
+            raise ValueError("「今日」は停止中です。使うにはハブが非共有であることを設定で明示してください")
         return cfg
 
     def list_jobs(self):
@@ -142,11 +142,11 @@ class Pilot:
         cat = read_json(self.catalog, {"rows": {}, "revisions": {}, "window": "", "count": 0})
         if (not isinstance(cat.get("rows"), dict) or not isinstance(cat.get("revisions"), dict)
                 or type(cat.get("count")) is not int or cat["count"] < 0):
-            raise ValueError("invalid catalog")
+            raise ValueError("候補の台帳の形式が不正です")
         for ref, row in cat["rows"].items():
             if (not isinstance(row, dict) or row.get("candidate_id") != ref
                     or row.get("version") != prompt_version(row)):
-                raise ValueError("invalid candidate version")
+                raise ValueError("候補の版が不正です")
         return cat
 
     def _items(self, excerpts=False, *, snapshot=None):
@@ -154,7 +154,7 @@ class Pilot:
             return []
         allowed = self.cfg.get("sources")
         if not isinstance(allowed, list) or not all(isinstance(x, str) for x in allowed):
-            raise ValueError("today_pilot.sources must be an explicit list")
+            raise ValueError("today_pilot.sources は一覧で指定してください")
         rows = []
         if snapshot is None:
             snapshot = posts.guard_snapshot(self.hub)
@@ -190,7 +190,7 @@ class Pilot:
     def _offer_limit(self):
         limit = self.cfg.get("max_unacted_offers", OFFER_LIMIT)
         if type(limit) is not int or not 0 <= limit <= MAX_LIVE:
-            raise ValueError(f"max_unacted_offers must be between 0 and {MAX_LIVE}")
+            raise ValueError(f"max_unacted_offers は 0〜{MAX_LIVE} で指定してください")
         return limit
 
     def _prepare(self):
@@ -217,7 +217,7 @@ class Pilot:
         count = cat["count"] if cat["window"] == today else 0
         cap = self.cfg.get("max_batches_per_day", 8)
         if type(cap) is not int or not 1 <= cap <= 48:
-            raise ValueError("max_batches_per_day must be between 1 and 48")
+            raise ValueError("max_batches_per_day は 1〜48 で指定してください")
         limit = self._offer_limit()
         if limit and cat["rows"]:
             offers, *_ = self._review_rows(cat, self._current())
@@ -243,7 +243,7 @@ class Pilot:
     def discard(self, batch_id):
         data = read_json(self.pending)
         if not data or data["batch_id"] != batch_id:
-            raise ValueError("pending batch ID does not match")
+            raise ValueError("待っているバッチの ID が一致しません")
         self._withdraw("today-cand-" + batch_id.removeprefix("today-batch-"))
         self.pending.unlink()
         return {"state": "discarded", "batch_id": batch_id}
@@ -254,16 +254,16 @@ class Pilot:
 
     def _model_prompt(self):
         if self.cfg.get("prepare_candidates") is not True:
-            raise ValueError("candidate preparation disabled")
+            raise ValueError("候補の作成は停止中です")
         data = read_json(self.pending)
         if not data:
-            raise ValueError("no pending batch")
+            raise ValueError("待っているバッチはありません")
         if not fresh_timestamp(data.get("prepared_at"), self.now, BATCH_TTL):
-            raise ValueError("pending batch expired; prepare a new batch")
+            raise ValueError("待っているバッチは期限切れです。作り直してください")
         if not self._matches(candidates.revisions(data["snapshot"]), self._current()):
-            raise ValueError("pending batch no longer matches intake")
+            raise ValueError("待っているバッチが今の投稿と一致しません")
         if self._catalog().get("collected_batch") == data["batch_id"]:
-            raise ValueError("pending batch already collected")
+            raise ValueError("このバッチは取り込み済みです")
         return candidates.build_prompt(data["batch_id"], data["snapshot"])
 
     @staticmethod
@@ -282,20 +282,20 @@ class Pilot:
 
     def _collect(self, report):
         if self.cfg.get("prepare_candidates") is not True:
-            raise ValueError("candidate preparation disabled")
+            raise ValueError("候補の作成は停止中です")
         data = read_json(self.pending)
         if not data:
-            raise ValueError("no pending batch")
+            raise ValueError("待っているバッチはありません")
         if not fresh_timestamp(data.get("prepared_at"), self.now, BATCH_TTL):
-            raise ValueError("pending batch expired; prepare a new batch")
+            raise ValueError("待っているバッチは期限切れです。作り直してください")
         cat = self._catalog()
         if cat.get("collected_batch") == data["batch_id"]:
-            raise ValueError("pending batch already collected")
+            raise ValueError("このバッチは取り込み済みです")
         checked = candidates.validate_proposals(report, data["snapshot"], work_id=data["batch_id"])
         current = self._current()
         revision = candidates.revisions(data["snapshot"])
         if not self._matches(revision, current):
-            raise ValueError("pending report no longer matches intake")
+            raise ValueError("待っている報告が今の投稿と一致しません")
         state = self.state()
         resolved = state.dismissed() | {(j.candidate_id, j.version) for j in state.jobs() if j.status in TERMINAL}
         before = {}
@@ -314,7 +314,7 @@ class Pilot:
                                                "visibility": posts.visibility(*(current[k] for k in row["source_ids"]))}
                 added += 1
         if len(before) > MAX_LIVE:
-            raise ValueError("too many live candidates; stop instead of dropping unseen items")
+            raise ValueError("未処理の候補が多すぎます。見ていない候補を捨てないよう止めました")
         seen = {ref: version for ref, version in cat["revisions"].items() if ref in current}
         write_json(self.catalog, {"rows": before, "revisions": {**seen, **revision},
                                   "window": data["day"], "count": data["count"],
@@ -326,11 +326,11 @@ class Pilot:
         record = read_json(self.evidence, {})
         proofs = record.get("candidates", {})
         if not isinstance(proofs, dict):
-            raise ValueError("invalid evidence")
+            raise ValueError("確認の記録の形式が不正です")
         for ref, proof in proofs.items():
             if SAFE_REF.fullmatch(ref) and (not isinstance(proof, dict) or any(
                     type(proof[key]) is not bool for key in ("done", "replied") if key in proof)):
-                raise ValueError("invalid candidate proof")
+                raise ValueError("候補の確認の記録が不正です")
         return record
 
     def _read_evidence(self):
@@ -369,7 +369,7 @@ class Pilot:
         state.observe(row["candidate_id"], active_version, source.fresh,
                       source.match and source.verified, source.withdrawn)
         if approving and source.retired(row["kind"]):
-            raise CancelledApprovalError("source changed or no longer actionable")
+            raise CancelledApprovalError("元の投稿が変わったか、対応が不要になりました")
         return source.eligible(row["kind"])
 
     @locked
@@ -388,7 +388,7 @@ class Pilot:
 
     def _row(self, ref):
         if not SAFE_REF.fullmatch(ref) or ref not in self._catalog()["rows"]:
-            raise ValueError("unknown candidate")
+            raise ValueError("候補 ID がありません")
         return self._catalog()["rows"][ref]
 
     @locked
@@ -398,17 +398,17 @@ class Pilot:
     def _approve(self, ref, version):
         row = self._row(ref)
         if row["version"] != version:
-            raise ValueError("displayed version changed; approve again")
+            raise ValueError("表示した版が変わりました。確認して承認し直してください")
         state = self.state()
         if not self._refresh(state, row, approving=True):
-            raise ValueError("source is stale, changed, or no longer actionable")
+            raise ValueError("元の投稿の確認が古いか、内容が変わったか、対応が不要になりました")
         return state.approve(ref, version, row["kind"], row["prompt"])
 
     @locked
     def dismiss(self, ref, version):
         row = self._row(ref)
         if row["version"] != version:
-            raise ValueError("displayed version changed; check it again")
+            raise ValueError("表示した版が変わりました。確認し直してください")
         self.state().dismiss(ref, version)
         return {"state": "dismissed", "candidate_id": ref}
 
@@ -418,11 +418,11 @@ class Pilot:
         job = state.get(job_id)
         row = self._row(job.candidate_id)
         if not self._refresh(state, row):
-            raise ValueError("source is stale, changed, or no longer actionable")
+            raise ValueError("元の投稿の確認が古いか、内容が変わったか、対応が不要になりました")
         ledger = self._ledger()
         entry = ledger["jobs"].get(job_id)
         if entry and self._in_box(entry["job_id"]):
-            raise ValueError("job already submitted")
+            raise ValueError("依頼は提出済みです")
         started = state.start(job_id)
         # A person takes this run over, so sync must not submit or collect it.
         if ledger["jobs"].pop(job_id, None):
@@ -432,11 +432,11 @@ class Pilot:
     @locked
     def finish(self, job_id, result):
         if len(result.encode()) > MAX_RESULT:
-            raise ValueError("result exceeds Today limit")
+            raise ValueError("結果が「今日」の上限を超えています")
         state = self.state()
         job = state.get(job_id)
         if not self._refresh(state, self._row(job.candidate_id)):
-            raise ValueError("source is stale, changed, or no longer actionable")
+            raise ValueError("元の投稿の確認が古いか、内容が変わったか、対応が不要になりました")
         return state.publish(job_id, result)
 
     @locked
@@ -451,11 +451,11 @@ class Pilot:
     def _check_source(self, ref, version, outcome, checked_at):
         row = self._row(ref)
         if row["version"] != version or not self._matches(row["source_revisions"], self._current()):
-            raise ValueError("source or displayed version changed")
+            raise ValueError("元の投稿か表示した版が変わりました")
         record = self._evidence_record()
         proofs = record.setdefault("candidates", {})
         if outcome not in ("open", "replied", "done"):
-            raise ValueError("invalid source outcome")
+            raise ValueError("元の投稿の確認結果が不正です")
         before = proofs.get(ref, {})
         if before.get("version") == version:
             try:
@@ -463,10 +463,10 @@ class Pilot:
             except (TypeError, KeyError, ValueError):
                 earlier = None
             if earlier and earlier.tzinfo is not None and earlier > checked_at:
-                raise ValueError("newer source evidence already exists")
+                raise ValueError("より新しい確認の記録があります")
             if (before.get("done") is True and outcome != "done"
                     or before.get("replied") is True and outcome == "open"):
-                raise ValueError("cannot reopen already handled evidence at the same version")
+                raise ValueError("同じ版で対応済みの記録は未対応に戻せません")
         proofs[ref] = {"version": version, "kind": row["kind"], "checked_at": checked_at.isoformat(),
                        "coverage_complete": True, "done": outcome == "done", "replied": outcome == "replied"}
         write_json(self.evidence, record)
@@ -542,18 +542,18 @@ class Pilot:
         data = read_json(self.dispatch, {"batch": None, "jobs": {}})
         if ("batch" not in data or not isinstance(data.get("jobs"), dict)
                 or not isinstance(data.get("batch"), (dict, type(None)))):
-            raise ValueError(f"{self.dispatch.name} is malformed")
+            raise ValueError(f"{self.dispatch.name} の形式が不正です")
         batch = data["batch"]
         if batch and (not isinstance(batch.get("batch_id"), str)
                       or not re.fullmatch("today-batch-[0-9a-f]{32}", batch["batch_id"])
                       or batch.get("job_id") != "today-cand-" + batch["batch_id"][12:]):
-            raise ValueError("invalid candidate dispatch")
+            raise ValueError("候補作成の依頼の記録が不正です")
         for key, entry in data["jobs"].items():
             attempts = entry.get("attempts") if isinstance(entry, dict) else None
             if (not re.fullmatch("[0-9a-f]{32}", key) or type(attempts) is not int
                     or not 0 <= attempts <= MAX_ATTEMPTS
                     or entry.get("job_id") != box_job_id(key, min(attempts, MAX_ATTEMPTS - 1))):
-                raise ValueError("invalid job dispatch")
+                raise ValueError("依頼の記録が不正です")
         return data
 
     def _in_box(self, box_id):
@@ -651,14 +651,14 @@ class Pilot:
             return prepared
         batch_id = data["batch_id"]
         if not re.fullmatch("today-batch-[0-9a-f]{32}", batch_id):
-            raise ValueError("invalid batch ID")
+            raise ValueError("バッチ ID が不正です")
         entry = ledger["batch"]
         expected = "today-cand-" + batch_id.removeprefix("today-batch-")
         if not entry or entry.get("batch_id") != batch_id or entry.get("job_id") != expected:
             entry = ledger["batch"] = {"batch_id": batch_id, "job_id": expected}
         try:
             if (entry.get("submitted") is True or entry.get("sending") is True) and not self._in_box(entry["job_id"]):
-                raise ValueError("candidate job missing; discarded without replaying it")
+                raise ValueError("候補作成の依頼が見つかりません。やり直さずに破棄しました")
             sent = self._hand_over(ledger, entry, self._model_prompt, "today-candidates", "candidate_generation",
                                    [row["source_id"] for row in data.get("snapshot", [])
                                     if isinstance(row, dict) and row.get("source_id")])
@@ -666,7 +666,7 @@ class Pilot:
             if answer is None:
                 return {"state": "submitted" if sent else "waiting", "batch_id": batch_id, "job_id": entry["job_id"]}
             if answer[0] != "ok":
-                raise ValueError("candidate job failed")
+                raise ValueError("候補作成の依頼が失敗しました")
             outcome = self._collect(answer[1])
         except ValueError as error:
             # Failed, malformed, or built from changed sources. Its budget stays spent.
@@ -792,7 +792,7 @@ class Pilot:
     def write_note(self):
         """Local projection helper without exchanging jobs (used by tests)."""
         if self.cfg.get("write_vault") is not True:
-            raise ValueError("Vault projection is disabled")
+            raise ValueError("Vault への書き出しは停止中です")
         snapshot = today_view.open_note(self)
         return today_view.render_note(self, snapshot, today_view.apply_note_actions(self, snapshot))
 

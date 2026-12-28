@@ -1158,7 +1158,7 @@ class Wizard:
             if vault is None:
                 print(f"Obsidian の vault を {item('obsidian')} で選んでください。")
             for root, hook in self.existing_goalie_hooks():
-                print(f'  既存フック: {hook.as_posix()}。Goalie が置いたものは新しい内容に更新し、'
+                print(f'  既存フック: {hook.as_posix()}。goalie が置いたものは新しい内容に更新し、'
                       f'手編集したものは上書きせず .new に保存します。実行を再開する前に内容を確認します。')
             if self.dagu == self.dagu_dags and not self.read_only:
                 print(f"  Dagu が動いている場合、{item('dagu')} に置いた DAG はすぐに定期実行されます。")
@@ -1221,7 +1221,7 @@ class Wizard:
         if key == "root_dir":
             self.pick("root_dir", "ルートフォルダ")
         elif key == "hub":
-            self.pick("hub", "ハブフォルダ")
+            self.pick("hub", "ハブのフォルダ")
         elif key == "sync":
             self.pick("sync", "SharePoint の同期先", self.sync_candidates, "未定にする")
         elif key == "dagu":
@@ -2298,7 +2298,7 @@ class Wizard:
         prompt = self.hub / "copilot-automation-prompt.txt"
         self.note(f"1 回の起動で待ち行列を連続処理します。異なる宛先は並列、同じ宛先は順番に実行し、次の依頼や宛先が空くのを起動から最大 {stay} 分まで待ちます。")
         self.show_steps("Copilot", (
-            f"アプリでハブフォルダ {self.hub.as_posix()} をプロジェクトとして開きます。",
+            f"アプリでハブのフォルダ {self.hub.as_posix()} をプロジェクトとして開きます。",
             "ローカル Automation を 1 つ作り、カスタム CRON でまず 15 分間隔（*/15 * * * *）を試します。分単位の指定が通るかは実機未確認です。",
             f"15 分間隔では待たない（0 分）、分単位の指定が通らなければ最短の 1 時間間隔で居座り（50 分）にします。今回の設定は {stay} 分です。違う場合はウィザードを再実行し、確認画面の {item('stay')} で間隔に合う待機を選びます。生成された {prompt.as_posix()} の内容をプロンプトに貼り付けます。",
             f"探索ルート {', '.join(self.roots)} 配下の宛先フォルダは、Git 管理外も含めてそれぞれ一度プロジェクトとして開きます。",
@@ -2737,7 +2737,7 @@ class Wizard:
         self.note("フックを置く前に、対象フォルダの Copilot セッションを閉じ、ほかの人や別のツールによる同時の編集と"
                   "Git の操作（pull・checkout・merge など）を止めてください。置き換える直前にも確かめますが、"
                   "その直後のごくわずかな間の変更までは防げず、OS のアクセス権の代わりにもなりません。", alert=True)
-        self.show_steps("Goalie フック", (
+        self.show_steps("goalie フック", (
             "置いただけでは効いているか分かりません（配置済みと稼働済みは別です）。各フォルダで Copilot アプリのセッションを開き、"
             "禁止したダミー操作が断られて deny が記録されることを確かめます。",
             "すべてのフォルダで deny を確かめてから、以前入れた goalie プラグインを copilot plugin uninstall goalie@goalie で外し、"
@@ -2951,7 +2951,7 @@ class Wizard:
                 self.settings[key] = str(path)
                 # 以前の「既存を使う」の記録は使わない。
                 self.settings.pop(f"{key}_mode", None)
-        self.step("4. ハブフォルダ", self.hub_setup)
+        self.step("4. ハブのフォルダ", self.hub_setup)
         if not self.read_only and self.completed.get("hub") == str(self.hub):
             try:
                 remember_hub(self.home, self.hub)

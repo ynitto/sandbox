@@ -16,7 +16,7 @@
 |---|---|---|
 | `goalie intake event/harvest/list/check` | `goalie posts event/harvest/list/check` | 扱う対象は集約マークダウンの投稿。コレクタ名 `posts` と揃う |
 | `intake_mark.py preview/run`（直接実行） | `goalie posts mark preview/run` | 印付けも投稿のドメインの仕事 |
-| `knowledge_curate.py run` 等 | `goalie knowledge curate` / `goalie knowledge digest` / `goalie knowledge audit`、`goalie knowledge undo <id>` / `goalie knowledge selfcheck` | ナレッジは独立したドメイン。`audit` は `curate --audit-only` と同じ。段名（knowledge_curate 等）は内部のまま |
+| `knowledge_curate.py run` 等 | `goalie knowledge curate` / `goalie knowledge digest` / `goalie knowledge audit`、`goalie knowledge undo <id>` / `goalie knowledge selfcheck` | ナレッジは独立したドメイン。`audit` は共有境界の監査と回答処理だけを行う（`curate --audit-only` という 2 つ目の書き方は廃止）。段名（knowledge_curate 等）は内部のまま |
 | `feed_events.py stats`（直接実行） | `goalie posts stats` | 出来事の計測も投稿のドメインの仕事 |
 | `goalie derivatives run/status` | `goalie system derivatives run/status` | 診断・保守として system 配下 |
 | その他 | 変更なし | proposal/request/goal/work/policy/vault/job/run/batch はドメイン概念で切れている |
@@ -24,6 +24,7 @@
 - 旧サブコマンドの互換層は残さない。`goalie intake`・`goalie derivatives` は unknown になる。ウィザード・DAG例・ドキュメント・構成図・テストの全表面を追随させた。
 - ドメイン別 CLI より前のトップレベルの名前も残さない。短縮形として残っていた `goalie e2e` は `goalie system e2e` に一本化し、呼べなくなっていた内部の `obsidian` パーサーは消した。
 - 内部の引数定義も、`goal init`・`policy report`・`proposal list` のように打つとおりの名前で持つ。旧名（`proposals`・`patterns`・`approval-report`・`policy-ack` など）への読み替えはしない。
+- ヘルプ・エラーは日本語にそろえ、エラーの頭には打ったコマンド名（`policy criteria: …`・`job finish: …`）を付ける。終了コードは 0 完了・1 失敗・2 引数か対象の誤り・3 競合とし、受け渡しの結果を返す `job` だけは別に持つ。
 - `posts.py`・`posts_mark.py`・`knowledge_curate.py`・`knowledge_digest.py`・`derivatives.py`・`feed_events.py`・`feed_triage.py` はモジュールとして使い、直接実行の入口は持たない。手で動かすときは上の表のコマンドを使う。
 - `--dir` はほかのドメインと同じく、アクションの前後どちらに書いてもよい。
 - 段（stages）のコマンドは `["goalie","posts","harvest",…]`・`["goalie","system","derivatives","run",…]`・`["goalie","knowledge","curate"|"digest"|"audit",…]` に寄せた。印付けの段は内部モジュール呼び出し（`posts_mark`）のまま。
