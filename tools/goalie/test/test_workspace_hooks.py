@@ -428,6 +428,44 @@ class WorkspaceHooksTest(unittest.TestCase):
             self.assertEqual(machine_steps.call(box, outside, "--states")[0], 0)
         self.assertTrue(Path(str(script) + ".ran").exists())
 
+    def test_skill_gets_the_obsidian_cli_outside_writable_folders(self):
+        """PATH を絞ったまま Obsidian CLI の場所だけを渡す。作業先・ハブの中の同名のファイルは使わない。"""
+        box = self.ws / goalie.JOB_BOX
+        home = self.ws.parent / "agent-home-cli"
+        script = home / "skills" / "wiki-use" / "scripts" / "wiki_query.py"
+        script.parent.mkdir(parents=True)
+        script.write_text("import os\nprint(os.environ.get('OBSIDIAN_CLI', '-'), os.environ['PATH'])\n", encoding="utf-8")
+        planted, installed = self.ws / "planted-cli", self.ws.parent / "installed-cli"
+        name = "obsidian.com" if os.name == "nt" else "obsidian"
+        for folder in (planted, installed):
+            folder.mkdir()
+            (folder / name).write_text("", encoding="utf-8")
+            (folder / name).chmod(0o755)
+
+        def search(*folders, **extra):
+            env = {"PATH": os.pathsep.join(map(str, folders)), "OBSIDIAN_CLI": "", **extra}
+            with patch.object(runner, "skill_home", lambda b: home), patch.dict(os.environ, env):
+                ok, output = runner.run_skill(box, "wiki-use/scripts/wiki_query.py", [])
+            self.assertTrue(ok, output)
+            return output
+
+        output = search(planted, ".", installed)
+        self.assertTrue(output.startswith(str(installed / name) + " "), output)
+        self.assertNotIn(str(installed), output.split(" ", 1)[1])
+        self.assertTrue(search(planted).startswith("- "))
+        self.assertTrue(search(planted, OBSIDIAN_CLI=str(planted / name)).startswith("- "))
+        self.assertTrue(search(OBSIDIAN_CLI=str(installed / name)).startswith(str(installed / name)))
+
+    def test_search_report_says_when_obsidian_was_not_used(self):
+        for output, how in (("検索結果", "検索完了"),
+                            (f"[INFO] {runner.OBSIDIAN_FALLBACK}、…\n検索結果", "検索完了（Obsidian は使えず文字列一致）")):
+            with patch.object(runner, "run_skill", lambda *a: (True, output)):
+                text, searches = runner.search_knowledge(self.ws / goalie.JOB_BOX, ["x"])
+            self.assertEqual(searches["wiki-use"], how)
+            self.assertNotIn("検索できなかった源", text)
+        source = (Path(runner.__file__).parents[2] / ".github/skills/wiki-use/scripts/wiki_query.py").read_text(encoding="utf-8")
+        self.assertIn(f'FALLBACK_NOTICE = "{runner.OBSIDIAN_FALLBACK}', source)
+
     def test_hub_search_does_not_run_a_skill_through_a_link(self):
         box = self.ws / goalie.JOB_BOX
         home = self.ws.parent / "agent-home"

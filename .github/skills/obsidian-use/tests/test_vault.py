@@ -6,6 +6,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -22,6 +23,12 @@ with open(log, "a", encoding="utf-8") as f:
 mode = os.environ.get("FAKE_MODE", "ok")
 if mode == "down":
     print("Error: unable to connect to Obsidian"); sys.exit(0)
+if mode == "missing":
+    print("The CLI is unable to find Obsidian. Please make sure Obsidian is running and try again."); sys.exit(0)
+if mode == "empty":
+    sys.exit(0)
+if mode == "none":
+    print("No matches found."); sys.exit(0)
 if args[1] == "search":
     if mode == "old" and any(a.startswith("path=") for a in args):
         print("Error: unknown parameter path"); sys.exit(1)
@@ -158,6 +165,36 @@ class SearchTest(VaultTestBase):
         res = vault.search(self.cfg, "transformer 仕組み")
         self.assertEqual(res["via"], "fallback")
         self.assertEqual(res["paths"], ["llm-wiki/knowledge/注意機構.md"])
+
+    def test_unusable_answers_are_not_read_as_no_hits(self):
+        vault.write_note(self.cfg, "knowledge", "注意機構", "Transformer の仕組み。")
+        for mode in ("missing", "empty"):
+            with self.subTest(mode=mode):
+                os.environ["FAKE_MODE"] = mode
+                res = vault.search(self.cfg, "zzz OR transformer")
+                self.assertEqual((res["via"], res["paths"]), ("fallback", ["llm-wiki/knowledge/注意機構.md"]))
+        os.environ["FAKE_MODE"] = "none"
+        res = vault.search(self.cfg, "transformer")
+        self.assertEqual((res["via"], res["paths"]), ("obsidian", []))
+
+    def test_unusable_cli_is_not_asked_twice(self):
+        with mock.patch.object(vault, "obsidian", return_value=(127, "timed out after 8 seconds")) as call:
+            self.assertEqual(vault.search(self.cfg, "x")["via"], "fallback")
+        self.assertEqual(call.call_count, 1)
+
+    def test_cli_is_found_without_path(self):
+        home = Path(self.tmp.name) / "user"
+        cli = home / ".local/bin/obsidian"
+        cli.parent.mkdir(parents=True)
+        cli.write_text("", encoding="utf-8")
+        exe = home / "Obsidian.exe"
+        console = home / "Obsidian.com"
+        console.write_text("", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"OBSIDIAN_CLI": str(exe)}):
+            self.assertEqual(vault.find_cli(), str(console))
+        if sys.platform.startswith("linux"):
+            with mock.patch.dict(os.environ, {"OBSIDIAN_CLI": "", "HOME": str(home), "PATH": ""}):
+                self.assertEqual(vault.find_cli(), str(cli))
 
 
 class NoteTest(VaultTestBase):

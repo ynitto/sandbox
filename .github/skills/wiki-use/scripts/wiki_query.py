@@ -32,12 +32,14 @@ import shutil
 import subprocess
 import sys
 import unicodedata
+from contextlib import redirect_stderr
 from datetime import date, datetime
+from io import StringIO
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import wiki_utils
-from knowledge_store import render_note
+from knowledge_store import read_note, render_note
 from wiki_utils import resolve_wiki_root
 
 # goalie は検索スクリプトだけを更新し、既存の wiki_utils.py は保持する。
@@ -350,12 +352,44 @@ def display_path(path: Path, root: Path | None) -> Path:
     return path.relative_to(root) if root is not None and path.is_relative_to(root) else path
 
 
-def store_fields(config: dict, note: dict) -> dict:
-    data = store_call(config, "get", note_selector(note))
+# Obsidian バックエンドなのに、Obsidian の検索を使えなかったときの知らせ（goalie もこの文で見分ける）
+FALLBACK_NOTICE = "Obsidian の検索を使えないため、ファイルを直接読んで文字列一致で探しました"
+SEARCH_LIMIT = 10000
+
+
+def store_fields(note: dict) -> dict:
+    """検索で当たったノートの中身。場所は分かっているので、ノートごとに保存先の CLI を起動せず直接読む。"""
+    data = read_note(Path(note["path"]))
     meta = data["frontmatter"]
     return {"title": meta.get("title") or note["title"], "summary": meta.get("summary") or "",
             "tags": _as_list(meta.get("tags")), "aliases": _as_list(meta.get("aliases")),
             "body": data["body"]}
+
+
+def search_obsidian(config, category, query_tokens):
+    """どれかのトークンを含むノートを Obsidian に 1 回で探させ、一致率と順位は当たったノートを読んで決める。"""
+    scored, fields_by_path = [], {}
+    messages = StringIO()
+    with redirect_stderr(messages):
+        for cat in [category] if category else WIKI_KINDS:
+            for note in store_call(config, "search", "--query=" + " OR ".join(sorted(query_tokens)),
+                                   "--kind", WIKI_KINDS[cat], "--limit", str(SEARCH_LIMIT)):
+                path = Path(note["path"])
+                fields = store_fields(note)
+                score, _ = score_page(fields, query_tokens)
+                # Obsidian と同じく、題・本文だけでなくファイル名と frontmatter 全体の部分一致も当たりとする。
+                text = unicodedata.normalize("NFKC", path.stem + "\n" + path.read_text(encoding="utf-8-sig")).lower()
+                matched = {token for token in query_tokens if token in text}
+                if matched:
+                    fields_by_path[path] = fields
+                    scored.append((score, len(matched) / len(query_tokens), cat, path, matched))
+    scored.sort(key=lambda row: (row[1], row[0]), reverse=True)
+    return scored, fields_by_path, "文字列一致" in messages.getvalue()
+
+
+def store_neighbors(pages: list) -> list:
+    categories = {kind: category for category, kind in WIKI_KINDS.items()}
+    return sorted((note["title"], categories[note["kind"]], Path(note["path"])) for note in pages)[:NEIGHBOR_LIMIT]
 
 
 def search_store(config, category, query_tokens):
@@ -377,17 +411,14 @@ def search_store(config, category, query_tokens):
                     continue
                 path = Path(note["path"])
                 scores = matches.setdefault(path, {})
-                # Obsidian はスコアを返さないが、ヒット自体は有効。
                 scores[token] = max(scores.get(token, 0), score or 0)
                 if path not in fields_by_path:
-                    fields_by_path[path] = store_fields(config, note)
+                    fields_by_path[path] = store_fields(note)
         for path, scores in matches.items():
             coverage = len(scores) / len(query_tokens)
             scored.append((sum(scores.values()), coverage, cat, path, set(scores)))
     scored.sort(key=lambda row: (row[1], row[0]), reverse=True)
-    categories_by_kind = {kind: category for category, kind in WIKI_KINDS.items()}
-    neighbors = sorted((note["title"], categories_by_kind[note["kind"]], Path(note["path"])) for note in pages)
-    return scored, fields_by_path, neighbors[:NEIGHBOR_LIMIT]
+    return scored, fields_by_path, store_neighbors(pages)
 
 
 def _page_ref(page_path: Path, wiki_root: Path) -> dict:
@@ -423,9 +454,16 @@ def cmd_search(args, wiki_root: Path, config=None) -> None:
         return
 
     stored_fields = None
+    fell_back = False
     if config is not None:
-        scored, stored_fields, neighbors = search_store(
-            config, getattr(args, "category", None), query_tokens)
+        category = getattr(args, "category", None)
+        if wiki_utils.resolve_backend(config, load_registry()) == "obsidian":
+            scored, stored_fields, fell_back = search_obsidian(config, category, query_tokens)
+            neighbors = [] if scored else store_neighbors(store_pages(config, category))
+        else:
+            scored, stored_fields, neighbors = search_store(config, category, query_tokens)
+        if fell_back:
+            print(f"[INFO] {FALLBACK_NOTICE}", file=sys.stderr if as_json else sys.stdout)
         full = [r for r in scored if r[1] >= 1.0]
         partial = [r for r in scored if PARTIAL_COVERAGE_MIN <= r[1] < 1.0]
         primary = full if full else partial
@@ -704,7 +742,7 @@ def cmd_store_list(args, root: Path | None, config: dict) -> None:
             print(f"\n## {category}")
         for note in group:
             print(f"  [[{note['title']}]]")
-            snippet = _snippet(store_fields(config, note)["body"], 60)
+            snippet = _snippet(store_fields(note)["body"], 60)
             if snippet:
                 print(f"    {snippet}")
     print(f"\n合計: {len(pages)} ページ")
