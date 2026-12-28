@@ -730,6 +730,7 @@ class Options:
     feed: str | None = None
     today: str | None = None
     external_skills: tuple[str, ...] = EXTERNAL_SKILLS
+    pin_source: bool = True   # 無人の自動更新だけが False にする（更新元の記録は人の操作でしか変えない）
 
 
 def setup_home() -> Path:
@@ -2241,6 +2242,21 @@ class Wizard:
             status = self.configured("dagu", str(directory), matches and submitted.is_file(), create)
         return status
 
+    def pin_update_source(self) -> None:
+        """自動更新の出所を記録する。できなくても、自動更新を使わない設定は続ける。"""
+        import auto_update
+
+        if self.failed:
+            self.note("設定が途中で失敗したため、自動更新の更新元を記録していません。直してから再実行してください。", alert=True)
+            return
+        try:
+            auto_update.record_source(self.hub, self.settings)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            self.note("更新元を記録できないため、Git からの自動更新は使えません（ほかの設定は続けます）。"
+                      f"使う場合は、追跡先のある clone からウィザードを再実行してください: {error}", alert=True)
+        else:
+            self.note(f"自動更新の更新元を {self.hub / auto_update.SOURCE} に記録しました。")
+
     def old_dags(self, directory: Path) -> list[Path]:
         """前は別の DAG だった取り込み・印付け・原文の保管・harvest。通常設定では消さず、専用メニューへ案内する。"""
         found = []
@@ -3019,6 +3035,9 @@ class Wizard:
 
         self.step("8. change-watch 設定", watch_config)
         self.step("9. Dagu 設定", self.dag_setup)
+        # DAG の実際の置き場所はここで確定する。
+        if not self.read_only and self.args.pin_source:
+            self.pin_update_source()
         self.step("10. Copilot 自動実行", self.copilot)
         self.step("11. Power Automate", self.power_automate)
         self.step("12. スキルのインストール・更新", self.install_skills)
