@@ -243,11 +243,11 @@ def walk(root):
 
 
 
-def ignored_files(root, files):
+def ignored_files(root, paths):
     git = posts.git_for(root)
-    if not git or not files:
+    if not git or not paths:
         return set()
-    raw = b"".join(os.fsencode(str(relative)) + b"\0" for _, relative in files)
+    raw = b"".join(os.fsencode(str(relative)) + b"\0" for relative in paths)
     result = subprocess.run([git, "-C", str(root), "check-ignore", "-z", "--stdin"],
                             input=raw, capture_output=True, check=False)
     if result.returncode not in (0, 1):
@@ -275,20 +275,11 @@ def helpers():
 
 
 def source_location(relative, text, *, share):
-    """Known legacy chat locations must never be re-published in a shared tree."""
-    parts = relative.parts
-    if parts[0] != "sources":
+    """原文は明示された区分に従い、取得元やファイル名から Git の共有範囲を推測しない。"""
+    if relative.parts[0] != "sources":
         return relative
-    low = [p.casefold() for p in parts]
     fields = posts.parse_frontmatter(text)[0] if text is not None else {}
-    source = str(fields.get("source", ""))
-    channel = str(fields.get("channel", ""))
-    thread = str(fields.get("external_id", fields.get("thread_id", "")))
-    private = (not share or fields.get("type") == "teams-chat" or posts.private_chat(source, channel)
-               or (source.casefold() == "teams" and thread.startswith("chat-"))
-               or ("teams" in low and any(p == "chat" or p.startswith("teams_chat") for p in low)))
-    # 廃止した原文の保管（goalie が写した写し）は、共有の判定に使った設定が無くなったので非共有に倒す。
-    private = private or (fields.get("archived_by") == "goalie" and bool(source))
+    private = not share or fields.get("visibility", "").lower() == "private"
     return Path("private") / relative if private else relative
 
 
@@ -339,7 +330,7 @@ def build(ctx, target, stage, *, share):
     must_ignore = set()
     for source in ctx.roots:
         files = list(walk(source))
-        ignored = ignored_files(source, files)
+        ignored = ignored_files(source, [relative for _, relative in files])
         for file, relative in files:
             role = next(((kind, file.relative_to(path)) for path, kind in ctx.personal.items()
                          if file.is_relative_to(path)), None)
@@ -485,9 +476,8 @@ def build(ctx, target, stage, *, share):
     # Preserve handwritten ignore rules, then add goalie's private boundary.
     posts.ensure_gitignore(stage, posts.WIKI_IGNORE)
     posts.ensure_gitignore(stage / "private", posts.INBOX_IGNORE)
-    posts.ensure_gitignore(stage / "memory", posts.INBOX_IGNORE)
     posts.ensure_gitignore(stage / "private/persona", posts.INBOX_IGNORE)
-    for p in (Path(".gitignore"), Path("private/.gitignore"), Path("memory/.gitignore"), Path("private/persona/.gitignore")):
+    for p in (Path(".gitignore"), Path("private/.gitignore"), Path("private/persona/.gitignore")):
         entries[p] = file_hash(stage / p)
     base = Path("index.base")
     new = target.relative_to(ctx.vault).as_posix()
@@ -610,6 +600,28 @@ def snapshot(root):
     return {p.as_posix(): file_hash(f) for f, p in walk(root)}
 
 
+def prepare_backup(backup, target, mapping, share):
+    """旧配置のまま退避するため、private/ に移す原文は旧名でも除外する。"""
+    parent = backup.parent
+    if not share:
+        posts.ensure_gitignore(parent, posts.INBOX_IGNORE)
+        posts.verify_private_git_path(backup)
+        return
+    rules = ["/*/private/"]  # 復元時の partial-* にも適用する
+    check = {Path("old/private/probe")}
+    for (source, old), new in mapping.items():
+        if source != target or old.parts[0] == "private" or new.parts[0] != "private":
+            continue
+        name = old.as_posix()
+        if "\n" in name or "\r" in name:
+            raise ValueError("非共有の控えのファイル名に改行があります")
+        rules.append("/old/" + re.sub(r"([\\\[\]*? ])", r"\\\1", name))
+        check.add(Path("old") / old)
+    posts.ensure_gitignore(parent, tuple(rules))
+    if posts.git_for(parent) and ignored_files(parent, check) != check:
+        raise ValueError("非共有の控えの Git 除外を確認できません")
+
+
 def restore_destination(state):
     """Recover an existing destination without deleting a partial new Wiki."""
     if not state.get("backup"):
@@ -625,7 +637,6 @@ def restore_destination(state):
         if target.is_dir() and snapshot(target) == state["old_destination"]:
             return  # journal was written, but rename had not occurred (or it was restored)
         raise ValueError("旧移行先の控えがありません。移行台帳を残します")
-    posts.verify_private_git_path(backup)
     if snapshot(backup) != state["old_destination"]:
         raise ValueError("旧移行先の控えが変化しています")
     if target.exists():
@@ -634,7 +645,6 @@ def restore_destination(state):
                for p, value in seen.items()):
             raise ValueError("移行先に新たな変更があります。両方を残して停止します")
         failed = backup.parent / ("partial-" + uuid.uuid4().hex)
-        posts.verify_private_git_path(failed)
         target.rename(failed)
     if target.exists():
         raise ValueError("復元先が既に存在します")
@@ -672,7 +682,7 @@ def publish(target, stage, entries, *, share=True, must_ignore=()):
     for relative in ordered:
         out = safe(target / relative, stat.S_ISREG)
         out.parent.mkdir(parents=True, exist_ok=True)
-        private = not share or relative.parts[0] in {"private", "memory", "persona"} or relative in must_ignore
+        private = not share or relative.parts[0] == "private" or relative in must_ignore
         if private and relative.name != ".gitignore":
             posts.verify_private_git_path(out)
         if out.exists():
@@ -733,15 +743,13 @@ def migrate(ctx, target, *, dry_run=False, share=True):
             for name in ("batch.lock",):
                 lock = safe(ctx.hub / ".goalie" / name, stat.S_ISREG)
                 locks.enter_context(runner.result_export_lock(lock))
-            posts.ensure_gitignore(ctx.hub, posts.MIXED_HUB_IGNORE)
-            posts.verify_private_git_path(marker(ctx.hub))
             backup = None
             if replacing:
                 backup_root = safe(ctx.vault / ".goalie-wiki-backups", stat.S_ISDIR)
-                posts.ensure_gitignore(backup_root, posts.INBOX_IGNORE)
+                backup_root.mkdir(parents=True, exist_ok=True)
                 parent = Path(tempfile.mkdtemp(prefix="migration-", dir=backup_root))
                 backup = parent / "old"
-                posts.verify_private_git_path(backup)
+                prepare_backup(backup, target, mapping, share)
             state = {"version": 1, "vault": str(ctx.vault), "target": str(target),
                      "backup": str(backup) if backup else None, "old_destination": old_destination,
                      "new_destination": new_destination, "settings": [
@@ -779,7 +787,6 @@ def migrate(ctx, target, *, dry_run=False, share=True):
             receipt = ctx.hub / ".goalie/backups" / ("wiki-migration-" + uuid.uuid4().hex + ".json")
             safe(receipt, stat.S_ISREG)
             receipt.parent.mkdir(parents=True, exist_ok=True)
-            posts.verify_private_git_path(receipt)
             runner.write_export_json(receipt, state, create=True)
             marker(ctx.hub).unlink()
     return count

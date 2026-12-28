@@ -3686,9 +3686,9 @@ def register_discovery(plan: dict, proposal: dict, ts: float) -> dict:
                 condition = ("1 回分の成果物または検証結果を示す" if proposal["suggested_route"] == "one-shot"
                              else "提案の目的を満たした成果物と、その確認結果を示す")
                 (target / "goal.md").write_text(f"# {text}\n\n## 完了の条件\n\n- {condition}\n", encoding="utf-8")
-                if hook_file_problem(hook_path(target), fix=True) is None:
+                if hook_file_problem(hook_path(target)) is None:
                     write_json(hook_path(target), folder_hooks(sys.executable))
-                # 書けない（Git で追跡済み・リンクなど）ときはフックを置かずに目標の登録を続ける
+                # 書けない（リンクなど）ときはフックを置かずに目標の登録を続ける
                 write_json(target / "policy.json", {**DEFAULT_POLICY, "actions": {"hub.comment": "deny", "run": "deny"},
                                                    "tools": {"shell": "allowlist"}})
                 init_goal(target, pid, ts, discovery_links={pid: details}, discovery_active=[pid])
@@ -5277,38 +5277,6 @@ def _is_link(path: Path) -> bool:
     return _is_link_info(info)
 
 
-def _git_work_tree(folder: Path) -> "tuple[Path, Path] | None":
-    """folder を含む Git 作業ツリーの (根, info/exclude)。Git の外なら None。"""
-    for root in (folder, *folder.parents):
-        dot = root / ".git"
-        if dot.is_dir():
-            git_dir = dot
-        elif dot.is_file():
-            text = dot.read_text(encoding="utf-8", errors="replace").strip()
-            if not text.startswith("gitdir:"):
-                raise ValueError(f"{dot} の形式を読めません")
-            git_dir = Path(text[len("gitdir:"):].strip())
-            git_dir = git_dir if git_dir.is_absolute() else (root / git_dir).resolve()
-        else:
-            continue
-        common = git_dir / "commondir"          # git worktree は共通の .git に exclude を持つ
-        if common.is_file():
-            shared = Path(common.read_text(encoding="utf-8", errors="replace").strip())
-            git_dir = shared if shared.is_absolute() else (git_dir / shared).resolve()
-        return root, git_dir / "info" / "exclude"
-    return None
-
-
-def _git(root: Path, *args: str, stdin: "str | None" = None) -> "subprocess.CompletedProcess":
-    import shutil
-    git = shutil.which("git")
-    if git is None:
-        raise ValueError("git コマンドが見つかりません")
-    return subprocess.run([git, "-C", str(root), *args], input=stdin, capture_output=True, encoding="utf-8",
-                          errors="replace", timeout=30)
-
-
-HOOK_SPARE_SUFFIXES = (".new", ".2.new")          # ウィザードが手編集を残すときの退避先（代表）
 HOOK_SPARE_LIMIT = 5                              # 退避先は .new … .5.new まで。埋まっていたら書かずに止める
 
 
@@ -5326,73 +5294,9 @@ def _hook_links_problem(path: Path) -> "str | None":
     return None
 
 
-def _hook_git_problem(path: Path, names: "list[Path]", fix: bool) -> "str | None":
-    """names（path と同じフォルダのファイル）が Git で追跡されておらず、除外が実際に効くか。
-
-    出力は -z（NUL 区切り）で受け、引用・八進表記に変わる日本語名なども実パスのまま比べる。
-    check-ignore は -z に --stdin が要るため、パスを NUL 区切りで標準入力から渡す。
-    ls-files は --literal-pathspecs で渡し、フォルダ名の [ * ? や先頭の : をワイルドカード・指定子として読ませない。
-    check-ignore は pathspec の指定子に対応しておらず（--literal-pathspecs を付けると fatal）、--stdin のパスは
-    pathspec ではなくそのままのパスとして扱われるので付けない。
-    check-ignore は --no-index で除外だけを見る（付けないと index のワイルドカード一致で [x]/… が x/… の追跡扱いになり返らない）。
-    """
-    folder = path.parent.parent.parent
-    try:
-        found = _git_work_tree(folder)
-    except (OSError, ValueError) as error:
-        return f"Git の作業ツリーを確かめられないため書きません（{error}）"
-    if found is None:
-        return None
-    root, exclude = found
-    try:
-        relative = path.relative_to(root.absolute()).as_posix()
-        others = [name.relative_to(root.absolute()).as_posix() for name in names]
-    except ValueError:
-        return f"{path} の Git 作業ツリー {root} の中での位置を決められないため書きません"
-    try:
-        tracked = _git(root, "--literal-pathspecs", "ls-files", "-z", "--", *others)
-        if tracked.returncode != 0:
-            return f"Git で追跡状態を確かめられないため書きません（{tracked.stderr.strip()}）"
-        listed = [name for name in tracked.stdout.split("\0") if name]
-        if listed:
-            return (f"{root / listed[0]} は Git で追跡されているため、機械ごとのパスが入るフックを書きません。"
-                    "git rm --cached で追跡を外してから再実行してください")
-        if fix:
-            pattern = "/" + re.sub(r"([\\\[\]*?!# ])", r"\\\1", relative) + "*"
-            text = exclude.read_text(encoding="utf-8", errors="replace") if exclude.is_file() else ""
-            if pattern not in text.splitlines():
-                exclude.parent.mkdir(parents=True, exist_ok=True)
-                with exclude.open("a", encoding="utf-8", newline="\n") as output:
-                    output.write(("" if not text or text.endswith("\n") else "\n") + pattern + "\n")
-        # check-ignore の -z は --stdin と組でしか使えない（引数で渡すと fatal）。パスも NUL 区切りで標準入力から渡す
-        ignored = _git(root, "check-ignore", "--no-index", "-z", "--stdin", stdin="".join(name + "\0" for name in others))
-    except (OSError, subprocess.SubprocessError, ValueError) as error:
-        return f"Git の追跡と除外を確かめられないため書きません（{error}）"
-    if ignored.returncode not in (0, 1):
-        return f"Git の除外を確かめられないため書きません（{ignored.stderr.strip()}）"
-    listed = set(name for name in ignored.stdout.split("\0") if name)
-    missing = [name for name in others if name not in listed]
-    if missing:
-        return (f"{root / missing[0]} が Git の除外設定で除外されません（.gitignore の否定規則など）。"
-                "コミットされないよう除外を直してから再実行してください")
-    return None
-
-
-def hook_file_problem(path: Path, fix: bool = False) -> "str | None":
-    """フックのファイル（と .new などの退避先）を書いてよいか。書けないときは理由を返す。
-
-    .github・hooks フォルダとファイルがリンク（ジャンクションを含む）なら止める。Git 作業ツリーの中なら、
-    fix のときは info/exclude に足し、追跡されていないことと除外が実際に効くことを Git 自身で確かめる。
-    追跡済み・否定規則などで除外が効かない・確かめられないときは止める（追跡の解除は人が行う）。
-    実際に書く退避先は place_folder_hook が書く直前に名前ごとに確かめ直す。
-    """
-    path = Path(path).absolute()
-    problem = _hook_links_problem(path)
-    if problem:
-        return problem
-    names = [path] + [path.with_name(path.name + suffix) for suffix in HOOK_SPARE_SUFFIXES]
-    names += [name for name in hook_spare_names(path)[len(HOOK_SPARE_SUFFIXES):] if os.path.lexists(name)]
-    return _hook_git_problem(path, names, fix)
+def hook_file_problem(path: Path) -> "str | None":
+    """フックは Git の追跡・除外設定に関係なく設置できる。リンクはたどらない。"""
+    return _hook_links_problem(Path(path).absolute())
 
 
 def _read_regular_snapshot(path: Path) -> "tuple[bytes, os.stat_result] | None":
@@ -5503,8 +5407,6 @@ def _replace_hook_file(path: Path, content: str, original: "tuple[bytes, os.stat
 
     original は置き換えると判断したときに読んだ本体の (中身, stat)。省くとここで読む。os.replace の直前に
     本体が同じ実体・同じ中身のままかを照合し、一時ファイルを作る間に人が手編集していたら上書きせず止める。
-    一時ファイルは名前を決めたら作る前に、その実名で Git の追跡・除外を確かめる（否定規則で除外されない名前で
-    作ると git status に出て、途中で止まれば機械ごとのパス入りのまま残るため）。通らなければ別の名前を探さず止める。
     止めたときは HookWriteStopped を送出する。
     """
     if original is None:
@@ -5513,7 +5415,7 @@ def _replace_hook_file(path: Path, content: str, original: "tuple[bytes, os.stat
             raise HookWriteStopped(f"{path} を通常のファイルとして読めないため書きません")
     for _ in range(20):
         temporary = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:16]}.tmp")
-        problem = _hook_links_problem(temporary) or _hook_git_problem(path, [temporary], fix=False)
+        problem = _hook_links_problem(temporary)
         if problem:                                 # 検査を通らない名前が出たら、名前を変えて迂回せず止める
             raise HookWriteStopped(problem)
         try:
@@ -5545,11 +5447,11 @@ def place_folder_hook(path: Path, content: str, replace=None) -> "tuple[Path | N
 
     無ければ作り、同じ内容ならそのまま、replace(現在の本文) が真なら置き換える。それ以外は手編集として残し、
     .new・.2.new … .5.new のうち同じ内容のものを使うか、まだ無いものに書く（手編集の .new も上書きしない）。
-    書く名前ごとに直前でリンク・追跡・除外を確かめ、通らない名前があれば別の名前を探さず止める。
+    書く名前ごとに直前でリンクを確かめ、通らない名前があれば別の名前を探さず止める。
     戻り値は (書いた・使ったファイル, 止めた理由)。止めたときファイルは None。
     """
     path = Path(path).absolute()
-    problem = hook_file_problem(path, fix=True)
+    problem = hook_file_problem(path)
     if problem:
         return None, problem
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -5586,7 +5488,7 @@ def place_folder_hook(path: Path, content: str, replace=None) -> "tuple[Path | N
             return None, str(stopped)
         return path, None
     for spare in hook_spare_names(path):
-        problem = _hook_links_problem(spare) or _hook_git_problem(path, [spare], fix=False)
+        problem = _hook_links_problem(spare)
         if problem:
             return None, problem
         if os.path.lexists(spare) and not spare.is_file():

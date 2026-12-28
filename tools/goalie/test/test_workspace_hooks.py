@@ -748,42 +748,37 @@ class WorkspaceHooksTest(unittest.TestCase):
             code = goalie.main(["system", "hooks", "--dir", str(folder), "--state", str(self.ws.parent / "st"), *extra])
         return code, out.getvalue() + err.getvalue()
 
-    def test_hook_file_is_excluded_from_git_and_checked_by_git(self):
+    def test_hooks_leave_git_exclusions_unchanged(self):
         repo = self.git_repo()
+        exclude = (repo / ".git/info/exclude").read_text(encoding="utf-8")
         folder = repo / "target folder"
         code, output = self.hooks_cli(folder)
         self.assertEqual(code, 0, output)
-        exclude = (repo / ".git/info/exclude").read_text(encoding="utf-8")
-        self.assertIn("/target\\ folder/.github/hooks/goalie.json*", exclude)
         ignored = subprocess.run(["git", "-C", str(repo), "check-ignore", "--",
                                   "target folder/.github/hooks/goalie.json", "target folder/.github/hooks/goalie.json.new"],
                                  capture_output=True)
-        self.assertEqual(ignored.returncode, 0)
+        self.assertEqual(ignored.returncode, 1)
         self.assertEqual(self.hooks_cli(folder)[0], 0)
-        self.assertEqual((repo / ".git/info/exclude").read_text(encoding="utf-8"), exclude)   # 二度目は足さない
-        self.assertIsNone(goalie.hook_file_problem(self.ws.parent / "outside/.github/hooks/goalie.json", fix=True))
+        self.assertEqual((repo / ".git/info/exclude").read_text(encoding="utf-8"), exclude)
+        self.assertIsNone(goalie.hook_file_problem(self.ws.parent / "outside/.github/hooks/goalie.json"))
 
-    def test_tracked_hook_file_is_not_written(self):
+    def test_tracked_custom_hook_gets_spare(self):
         repo = self.git_repo()
         hook = repo / ".github/hooks/goalie.json"
         hook.parent.mkdir(parents=True)
         hook.write_text("{}\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(repo), "add", "-f", ".github/hooks/goalie.json"], check=True)
-        problem = goalie.hook_file_problem(hook, fix=True)
-        self.assertIn("Git で追跡されている", problem)
-        self.assertIn("git rm --cached", problem)
         code, output = self.hooks_cli(repo)
         self.assertEqual(code, 1)
         self.assertEqual(hook.read_text(encoding="utf-8"), "{}\n")
-        self.assertFalse(hook.with_name("goalie.json.new").exists())
+        self.assertTrue(hook.with_name("goalie.json.new").is_file())
+        self.assertIn("手編集", output)
 
-    def test_negated_gitignore_stops_before_writing(self):
+    def test_tracked_generated_hook_is_accepted(self):
         repo = self.git_repo()
-        (repo / ".gitignore").write_text("!.github/hooks/goalie.json*\n", encoding="utf-8")
-        code, output = self.hooks_cli(repo)
-        self.assertEqual(code, 1)
-        self.assertIn("除外されません", output)
-        self.assertFalse((repo / ".github/hooks/goalie.json").exists())
+        self.assertEqual(self.hooks_cli(repo)[0], 0)
+        subprocess.run(["git", "-C", str(repo), "add", ".github/hooks/goalie.json"], check=True)
+        self.assertEqual(self.hooks_cli(repo)[0], 0)
 
     def test_linked_github_folder_is_refused(self):
         folder = self.ws.parent / "linked"
@@ -794,7 +789,7 @@ class WorkspaceHooksTest(unittest.TestCase):
             (folder / ".github").symlink_to(elsewhere, target_is_directory=True)
         except OSError:
             self.skipTest("シンボリックリンクを作れません")
-        self.assertIn("リンク", goalie.hook_file_problem(folder / ".github/hooks/goalie.json", fix=True))
+        self.assertIn("リンク", goalie.hook_file_problem(folder / ".github/hooks/goalie.json"))
         code, output = self.hooks_cli(folder)
         self.assertEqual(code, 1)
         self.assertEqual(list(elsewhere.iterdir()), [])
@@ -840,7 +835,7 @@ class WorkspaceHooksTest(unittest.TestCase):
         self.assertIn("これ以上は書きません", output)
         self.assertFalse((hooks / f"goalie.json.{goalie.HOOK_SPARE_LIMIT + 1}.new").exists())
 
-    def test_negated_rule_for_a_later_spare_name_stops_before_writing(self):
+    def test_negated_rule_for_a_later_spare_name_allows_writing(self):
         repo = self.git_repo()
         hooks = repo / ".github/hooks"
         hooks.mkdir(parents=True)
@@ -849,14 +844,13 @@ class WorkspaceHooksTest(unittest.TestCase):
         (repo / ".gitignore").write_text("!/.github/hooks/goalie.json.3.new\n", encoding="utf-8")
         code, output = self.hooks_cli(repo)
         self.assertEqual(code, 1)
-        self.assertIn("goalie.json.3.new が Git の除外設定で除外されません", output)
-        self.assertFalse((hooks / "goalie.json.3.new").exists())
+        self.assertTrue((hooks / "goalie.json.3.new").exists())
         self.assertFalse((hooks / "goalie.json.4.new").exists())      # 別の名前を探して迂回しない
         for name in ("goalie.json", "goalie.json.new", "goalie.json.2.new"):
             self.assertEqual(json.loads((hooks / name).read_text(encoding="utf-8")), {"custom": name})
         status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
                                 capture_output=True, encoding="utf-8", check=True).stdout
-        self.assertNotIn(".github/hooks", status)
+        self.assertIn(".github/hooks", status)
 
     def test_temporary_name_link_does_not_redirect_the_write(self):
         folder = self.ws.parent / "tmp-link"
@@ -981,7 +975,7 @@ class WorkspaceHooksTest(unittest.TestCase):
         self.assertEqual(self.hooks_cli(folder)[0], 0)
         self.assertEqual(set(json.loads(hook.read_text(encoding="utf-8"))["hooks"]), set(goalie.COPILOT_HOOK_EVENTS))
 
-    def test_temporary_name_not_excluded_by_git_stops_before_it_is_made(self):
+    def test_update_without_git_exclusion_leaves_no_temporary_file(self):
         repo = self.git_repo()
         hooks = repo / ".github/hooks"
         hooks.mkdir(parents=True)
@@ -989,28 +983,17 @@ class WorkspaceHooksTest(unittest.TestCase):
         old = json.dumps(goalie.hooks_json("C:/Python/python.exe"))        # 置き換えると判断される旧生成物
         hook.write_text(old, encoding="utf-8")
         (repo / ".gitignore").write_text("!/.github/hooks/goalie.json.*.tmp\n", encoding="utf-8")
-        real = goalie._write_new_exclusive
-        made = []
-
-        def record(path, text):
-            made.append(Path(path).name)
-            return real(path, text)
-
-        with patch.object(goalie, "_write_new_exclusive", side_effect=record):
-            code, output = self.hooks_cli(repo)
-        self.assertEqual(code, 1, output)
-        self.assertIn("が Git の除外設定で除外されません", output)
-        self.assertIn(".tmp", output)
-        self.assertEqual(made, [])                                       # 作る前に止め、別の名前も探さない
-        self.assertEqual(hook.read_text(encoding="utf-8"), old)
+        code, output = self.hooks_cli(repo)
+        self.assertEqual(code, 0, output)
+        self.assertNotEqual(hook.read_text(encoding="utf-8"), old)
         self.assertEqual([p.name for p in hooks.iterdir()], ["goalie.json"])
         status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
                                 capture_output=True, encoding="utf-8", check=True).stdout
-        self.assertNotIn(".github/hooks", status)
+        self.assertIn(".github/hooks", status)
 
-    def test_wildcard_folder_name_is_passed_to_git_literally(self):
+    def test_wildcard_folder_name_does_not_affect_other_tracked_hooks(self):
         repo = self.git_repo()
-        other = repo / "x/.github/hooks/goalie.json"              # [x] をワイルドカードとして読むと当たる別フォルダ
+        other = repo / "x/.github/hooks/goalie.json"
         other.parent.mkdir(parents=True)
         other.write_text("{}\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(repo), "add", "-f", "x/.github/hooks/goalie.json"], check=True)
@@ -1021,9 +1004,9 @@ class WorkspaceHooksTest(unittest.TestCase):
         self.assertIsNone(goalie.hook_file_problem(folder / ".github/hooks/goalie.json"))
         status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
                                 capture_output=True, encoding="utf-8", check=True).stdout
-        self.assertNotIn("[x]/.github", status)
+        self.assertIn("[x]/.github", status)
 
-    def test_japanese_folder_name_in_git_is_checked_by_real_path(self):
+    def test_hook_in_japanese_folder_is_visible_to_git(self):
         repo = self.git_repo()
         folder = repo / "振り先 日本語"
         code, output = self.hooks_cli(folder)
@@ -1033,20 +1016,7 @@ class WorkspaceHooksTest(unittest.TestCase):
         self.assertIsNone(goalie.hook_file_problem(hook))
         status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
                                 capture_output=True, encoding="utf-8", check=True).stdout
-        self.assertNotIn(".github", status)
-        # 否定規則で除外が負けるときは、日本語名でも止める
-        (repo / ".gitignore").write_text("!/振り先 日本語/.github/hooks/goalie.json\n", encoding="utf-8")
-        self.assertIn("除外されません", goalie.hook_file_problem(hook))
-
-    def test_worktree_uses_common_exclude(self):
-        main = self.ws.parent / "main-repo"
-        (main / ".git/worktrees/wt").mkdir(parents=True)
-        (main / ".git/worktrees/wt/commondir").write_text("../..\n", encoding="utf-8")
-        tree = self.ws.parent / "wt"
-        tree.mkdir()
-        (tree / ".git").write_text(f"gitdir: {main / '.git/worktrees/wt'}\n", encoding="utf-8")
-        root, exclude = goalie._git_work_tree(tree)
-        self.assertEqual((root, exclude), (tree, (main / ".git/info/exclude").resolve()))
+        self.assertIn(".github", status)
 
     def test_legacy_folder_hook_is_recognized(self):
         self.assertTrue(goalie.legacy_folder_hook(goalie.hooks_json("C:/Python/python.exe")))

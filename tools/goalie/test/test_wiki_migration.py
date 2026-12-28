@@ -40,7 +40,7 @@ class WikiMigrationTests(unittest.TestCase):
         self.text(self.source, "---\nsource: teams\nchannel: teams/chat/x\nexternal_id: chat-x-2026-12-23\narchived_by: goalie\n---\n秘密の原文\n")
         self.shared = self.archive / "sources/teams/channel/2026-12/thread.md"
         self.text(self.shared, "---\nsource: teams\nchannel: teams/開発/general\nexternal_id: thread\n---\nチャンネル原文\n")
-        # 廃止した原文の保管が写したもの。共有の判定に使った設定が無いので、チャンネルでも非共有に移す。
+        # 過去の写しも明示の指定がなければ配置を変えない。
         self.archived = self.archive / "sources/teams/channel/2026-12/archived.md"
         self.text(self.archived, "---\nsource: teams\nchannel: teams/開発/general\nexternal_id: a\narchived_by: goalie\n---\n写し\n")
         self.private = self.archive / "private/sources/mail/a.txt"
@@ -76,14 +76,11 @@ class WikiMigrationTests(unittest.TestCase):
         self.assertEqual(self.legacy.read_bytes(), before)
         note = (target / "atom/新しい題.md").read_text(encoding="utf-8")
         self.assertIn("実リンク [[他の題]] と `[[wiki/atoms/other]]`", note)
-        self.assertEqual((target / "private/sources/teams/teams_chat_x/old.md").read_bytes(), self.source.read_bytes())
-        self.assertFalse((target / self.source.relative_to(self.archive)).exists())
+        self.assertEqual((target / self.source.relative_to(self.archive)).read_bytes(), self.source.read_bytes())
         self.assertEqual((target / self.shared.relative_to(self.archive)).read_bytes(), self.shared.read_bytes())
         self.assertEqual((target / self.private.relative_to(self.archive)).read_bytes(), self.private.read_bytes())
         self.assertEqual((target / "sources/assets/a.bin").read_bytes(), b"\x00\xff")
-        self.assertEqual((target / "private" / self.archived.relative_to(self.archive)).read_bytes(),
-                         self.archived.read_bytes())
-        self.assertFalse((target / self.archived.relative_to(self.archive)).exists())
+        self.assertEqual((target / self.archived.relative_to(self.archive)).read_bytes(), self.archived.read_bytes())
         self.assertEqual(self.json(self.hub / wm.CONFIG), {"keep": 7})   # goalie.json は書き換えない
         for agent in wm.AGENTS:
             registry = self.json(self.home / agent / "skill-registry.json")
@@ -120,15 +117,22 @@ class WikiMigrationTests(unittest.TestCase):
     def test_git_exclusion_and_shared_policy(self):
         subprocess.run(["git", "init", "-q", str(self.vault)], check=True)
         ctx, target = self.context()
+        subprocess.run(["git", "init", "-q", str(self.hub)], check=True)
+        self.text(self.archive / "sources/explicit.md", "---\nvisibility: private\n---\n本文")
         wm.migrate(ctx, target, share=True)
+        self.assertFalse((self.hub / ".gitignore").exists())
         def ignored(relative):
             return subprocess.run(["git", "-C", str(self.vault), "check-ignore", "-q",
                                    str((target / relative).relative_to(self.vault))]).returncode
-        self.assertEqual(ignored("private/sources/teams/teams_chat_x/old.md"), 0)
+        self.assertTrue((target / "private/sources/explicit.md").is_file())
+        self.assertEqual(ignored("private/sources/explicit.md"), 0)
+        self.assertEqual(ignored(self.source.relative_to(self.archive)), 1)
+        self.assertEqual(ignored(self.archived.relative_to(self.archive)), 1)
+        self.assertEqual(ignored("persona/profile.md"), 1)
         self.assertEqual(ignored(self.shared.relative_to(self.archive)), 1)
 
     @unittest.skipUnless(shutil.which("git"), "Git が必要")
-    def test_default_all_private(self):
+    def test_explicit_all_private(self):
         subprocess.run(["git", "init", "-q", str(self.vault)], check=True)
         ctx, target = self.context()
         wm.migrate(ctx, target, share=False)
@@ -216,9 +220,10 @@ class WikiMigrationTests(unittest.TestCase):
         old = target / "wiki/topics/target.md"
         self.text(old, "---\ntitle: 移行先の旧ノート\nsummary: 概要\n---\n移行先の内容\n")
         self.text(target / "private/sources/local.txt", "既存の非共有")
+        self.text(target / "sources/a[1].md", "---\nvisibility: private\n---\n非共有")
         old_content = old.read_bytes()
         summary = wm.migrate(ctx, target, dry_run=True, share=True)
-        self.assertEqual(summary["destination_existing"], 2)
+        self.assertEqual(summary["destination_existing"], 3)
         self.assertTrue(summary["backup"])
         self.assertEqual(old.read_bytes(), old_content)
         wm.migrate(ctx, target, share=True)
@@ -228,8 +233,12 @@ class WikiMigrationTests(unittest.TestCase):
         self.assertEqual((target / "private/sources/local.txt").read_text(encoding="utf-8"), "既存の非共有")
         backup = next((self.vault / ".goalie-wiki-backups").glob("migration-*/old"))
         self.assertEqual((backup / "wiki/topics/target.md").read_bytes(), old_content)
+        self.assertEqual(wm.ignored_files(backup, [Path("sources/a[1].md"), Path("sources/a1.md")]),
+                         {Path("sources/a[1].md")})
         self.assertEqual(subprocess.run(["git", "-C", str(self.vault), "check-ignore", "-q",
-            str(backup.relative_to(self.vault) / "wiki/topics/target.md")]).returncode, 0)
+            str(backup.relative_to(self.vault) / "wiki/topics/target.md")]).returncode, 1)
+        self.assertEqual(subprocess.run(["git", "-C", str(self.vault), "check-ignore", "-q",
+            str(backup.relative_to(self.vault) / "private/sources/local.txt")]).returncode, 0)
 
     def test_failed_cutover_restores_existing_legacy_destination(self):
         ctx, target = self.context()
@@ -311,7 +320,7 @@ class WikiMigrationTests(unittest.TestCase):
             self.assertNotIn("index_dir", configs["ltm-use"])
         for relative in ("private/persona/profile.md", "memory/操作の記憶.md", "memory/別の記憶.md"):
             self.assertEqual(subprocess.run(["git", "-C", str(self.vault), "check-ignore", "-q",
-                str((target / relative).relative_to(self.vault))]).returncode, 0)
+                str((target / relative).relative_to(self.vault))]).returncode, 0 if relative.startswith("private/") else 1)
 
 
     def test_only_unmodified_compatible_persona_scripts_are_updated(self):
@@ -351,6 +360,7 @@ class WikiMigrationTests(unittest.TestCase):
         registry = self.json(self.registry)
         self.assertEqual(registry["skill_configs"]["wiki-use"]["backend"], "obsidian")
         self.assertEqual(registry["skill_configs"]["obsidian-use"]["wiki_dir"], "new-wiki")
+        self.assertNotIn("/*", (self.vault / "new-wiki/.gitignore").read_text().splitlines())
 
     def test_crash_after_renaming_existing_destination_restores_it(self):
         _, target = self.context()

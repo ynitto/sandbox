@@ -1672,18 +1672,14 @@ class Wizard:
                 if place is not None and path.resolve().is_relative_to(place.resolve()):
                     self.note(f"非共有の置き場所 {path.as_posix()} が{label}の中にあります。同期・検索の索引の外に置いてください。",
                               alert=True)
-        # Git 管理する Vault と Wiki の両方で効くよう、各ルートの相対規則にする。非共有の置き場所は全件を Git から外す。
-        privacy_rules = {path: posts.INBOX_IGNORE for path in private if path.is_dir()}
-        for place, rules in ((self.knowledge_wiki, posts.WIKI_IGNORE),
-                             (self.knowledge_wiki / "private" if self.knowledge_wiki else None, posts.INBOX_IGNORE),
-                             (self.vault, posts.MIXED_VAULT_IGNORE),
-                             (self.hub, posts.MIXED_HUB_IGNORE)):
-            if place is not None:
-                privacy_rules[place] = privacy_rules.get(place, ()) + rules
+        # 設定に反映しない重複指定で、共有フォルダを除外しない。
+        privacy_rules = {path: posts.INBOX_IGNORE for path in self.written_places()[1] if path.is_dir()}
+        if self.knowledge_wiki:
+            privacy_rules.setdefault(self.knowledge_wiki, posts.WIKI_IGNORE)
+            privacy_rules[self.knowledge_wiki / "private"] = posts.INBOX_IGNORE
         privacy_ready = all(before == after for _, before, after in (
             posts.gitignore_content(place, rules) for place, rules in privacy_rules.items()))
-        self.note("Git 除外: 非共有の集約マークダウンは全件を除外します。"
-                  "私的な内容が混ざる agent/・ハブの台帳も除外します。")
+        self.note("Git 除外: posts.private と Wiki の private/ だけを対象にします。")
         self.note("既に Git で追跡・コミットしたデータは自動削除しません。同期前に索引・履歴を確認してください。")
 
         policy = self.hub / "policy.json"
@@ -1735,7 +1731,8 @@ class Wizard:
             tracked = False
             for place, rules in privacy_rules.items():
                 posts.ensure_gitignore(place, rules)
-                if posts.tracked_ignored(place):
+                # Wiki 全体には利用者の除外規則もある。追跡の確認は private/ 内だけで行う。
+                if rules == posts.INBOX_IGNORE and posts.tracked_ignored(place):
                     tracked = True
                     self.note(f"{place} に除外対象で既に Git 追跡中のファイルがあります。"
                               "Git 同期前に索引と履歴を確認してください（自動削除しません）。", alert=True)
@@ -2360,7 +2357,7 @@ class Wizard:
                       "Teams のチャット・会議は登録にかかわらず非共有）。")
         if private:
             self.note("非共有投稿の本文は出来事ノートに、題名・パスはハブの索引や収穫結果に残ります。"
-                      "本人専用の Vault とハブを使い、共有同期・公開・Git の対象から外してください。")
+                      "本人専用の Vault とハブを使い、Git の送信先や同期先のアクセス権を確認してください。")
         if not self.posts_me:
             self.note(f"印付けは、確認画面の {item('posts_me')} で本人の呼び名を指定すると動きます。")
         elif not supports_proposal_sync(self.hub):
@@ -2581,7 +2578,6 @@ class Wizard:
             if not preview:
                 posts.ensure_gitignore(wiki, posts.WIKI_IGNORE)
                 posts.ensure_gitignore(wiki / "private", posts.INBOX_IGNORE)
-                posts.ensure_gitignore(wiki / "memory", posts.INBOX_IGNORE)
                 if persona.get("backend") == "obsidian":
                     posts.ensure_gitignore(wiki / "private/persona", posts.INBOX_IGNORE)
                     posts.verify_private_git_path(wiki / "private/persona/profile.md")
@@ -2901,7 +2897,7 @@ class Wizard:
                     legacy.append(old)
                     return old or self.unedited(path)
 
-                # system hooks --dir と同じ処理で書く（書く名前ごとにリンク・追跡・除外を確かめ、手編集の .new も残す）
+                # system hooks --dir と同じ処理で書く（書く名前ごとにリンクを確かめ、手編集の .new も残す）
                 try:
                     actual, problem = goalie.place_folder_hook(path, content, replace)
                 except OSError as error:
@@ -3190,25 +3186,25 @@ def migrate_wiki(options: Options) -> int:
     if not folder:
         return 130
     target = wiki_migration.destination(ctx, folder)
-    print("1. すべて Git 非共有（既定、原文の共有設定も解除）  2. 従来の共有領域を維持（Teams チャット等は非共有）")
-    share = input("共有の扱い（Enter: 1） > ").strip()
+    print("1. Wiki 全体を Git 非共有にする  2. private/ だけを Git 非共有にする（既定）")
+    share = input("共有の扱い（Enter: 2） > ").strip()
     if share not in ("", "1", "2"):
         return 130
     # Stop all producers before previewing so the source remains stable.
     print("Dagu の agent-cycle・agent-batch、Copilot/Kiro の定期実行と作業セッション、Obsidian を止めてください。")
     if input("処理の停止を確認しましたか？（y: 確認、その他: 中止） > ").strip().lower() != "y":
         return 130
-    summary = wiki_migration.migrate(ctx, target, dry_run=True, share=share == "2")
+    summary = wiki_migration.migrate(ctx, target, dry_run=True, share=share != "1")
     print(f"移行先: {target} / ファイル {summary['files']} 件（非共有領域 {summary['private']} 件）")
     if summary["destination_existing"]:
         print(f"既存の移行先 {summary['destination_existing']} 件も統合します。")
     if summary["backup"]:
-        print("既存の移行先は Vault 内の Git 除外された .goalie-wiki-backups/ に控えとして残します。")
+        print("既存の移行先は Vault 内の .goalie-wiki-backups/ に控えとして残します。")
     print(f"旧配置からの変換 {summary['legacy']} 件 / 更新する設定 {summary['settings']} 件")
     print("移行元は削除しません。異なる内容の同名ファイルは上書きせず、途中停止時は設定を復元できます。")
     if input("コピー・検証して設定を切り替えますか？（y: 実行、その他: 中止） > ").strip().lower() != "y":
         return 130
-    wiki_migration.migrate(ctx, target, share=share == "2")
+    wiki_migration.migrate(ctx, target, share=share != "1")
     print("Wiki の移行と参照先変更が完了しました。旧フォルダは控えとして残りました。")
     print("Dagu と Copilot を再開する前に新しい Wiki で検索と非共有領域を確認してください。")
     return 0
@@ -4134,30 +4130,10 @@ def remove_legacy(hub, selected):
         return
     folder = hub / ".goalie/backups"
     check_unlinked(folder)
-    # 控えは設定全文・実パスを含む。最終的な控え名を先に確定し、その実パスが Git 管理下で
-    # 実効的に除外されていなければ、控えも削除もしない。衝突したら上書きせず中止する。
+    # 控えには設定全文・実パスを含む。衝突したら上書きせず中止する。
     backup = folder / f"legacy-{time.time_ns()}.zip"
     if backup.exists() or backup.is_symlink():
         print("控えの名前が既存ファイルと衝突するため、控えも削除も行いません。再実行してください。")
-        return
-    git = shutil.which("git")
-    repo = subprocess.run([git, "-C", str(hub), "rev-parse", "--is-inside-work-tree"],
-                          capture_output=True) if git else None
-    ancestor_git = any((parent / ".git").exists() for parent in (hub, *hub.parents))
-    if repo is not None and repo.returncode == 0 and repo.stdout.strip() == b"true":
-        ignored = subprocess.run([git, "-C", str(hub), "check-ignore", "-q", "--", str(backup)],
-                                 capture_output=True)
-        tracked = subprocess.run([git, "-C", str(hub), "ls-files", "--", str(backup)],
-                                 capture_output=True)
-        if ignored.returncode != 0 or tracked.returncode != 0 or tracked.stdout.strip():
-            print("控えの置き場所が Git で除外されていないため、控えも削除も行いません。"
-                  ".goalie/ を Git 除外（.gitignore）してから再実行してください。")
-            return
-    elif ancestor_git or (repo is not None and repo.returncode == 0
-                           and repo.stdout.strip() not in (b"true", b"false")):
-        # 祖先に .git があるのに確定できない、Git の出力が不明、のいずれも非Gitと推測しない。
-        # .git がどこにも無く Git 自体も無い場合だけ非Gitとして進める。
-        print("Git の状態を確認できないため、控えも削除も行いません。")
         return
     folder.mkdir(parents=True, exist_ok=True)
     manifest = {}
