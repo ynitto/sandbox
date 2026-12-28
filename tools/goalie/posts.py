@@ -1118,6 +1118,12 @@ def _remove(path: Path) -> None:
         pass
 
 
+def connect_cache(path: Path):
+    connection = sqlite3.connect(str(path), timeout=2)
+    connection.execute("PRAGMA secure_delete = ON")   # 消えた投稿の本文をファイルの空き領域に残さない
+    return connection
+
+
 class _Cache:
     """ファイルごとの読み取り結果（_FileReader.record）の控え。
 
@@ -1135,7 +1141,7 @@ class _Cache:
         if not self.path.is_file():
             return
         try:
-            connection = self._connect()
+            connection = connect_cache(self.path)
             try:
                 if connection.execute("SELECT stamp FROM meta").fetchone() == (self.stamp,):
                     self.rows = {row[0]: row[1:] for row in connection.execute(
@@ -1147,11 +1153,6 @@ class _Cache:
             pass   # 使用中・読めない。この回は控えなしで読む
         except sqlite3.Error:
             _remove(self.path)
-
-    def _connect(self):
-        connection = sqlite3.connect(str(self.path), timeout=2)
-        connection.execute("PRAGMA secure_delete = ON")   # 消えた投稿の本文をファイルの空き領域に残さない
-        return connection
 
     @staticmethod
     def key(place: str, root: Path, path: Path) -> bytes:
@@ -1192,7 +1193,7 @@ class _Cache:
                 self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                 self._sweep()
                 os.close(os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600))
-            connection = self._connect()
+            connection = connect_cache(self.path)
             try:
                 with connection:
                     connection.execute("CREATE TABLE IF NOT EXISTS meta (stamp TEXT)")
