@@ -144,6 +144,22 @@ class CycleTest(unittest.TestCase):
         wake_id = goalie.load_state(first)["inflight"]["wake_id"]
         self.assertEqual(self.budget(), {"count": 1, "ids": [wake_id]})
 
+    def test_hourly_limit_is_per_work_and_reported_in_status(self):
+        first, second = self.add(), self.add()
+        goalie.write_json(self.ws / "policy.json", {"wake_per_hour": 1})
+        now = goalie.now_ts()
+        self.assertTrue(goalie._tick_work(first, now))
+        state = goalie.load_state(first)
+        state["inflight"] = None
+        goalie.put_event(first, state, {"text": "追加"}, now)
+        goalie.save_state(first, state)
+        self.assertFalse(goalie._tick_work(first, now + 1))
+        self.assertTrue(goalie._tick_work(second, now + 1))
+        goalie._act_work(first, now + 1)
+        self.assertIn("1 時間に 1 回起きたので", (first / "hub-comment.txt").read_text(encoding="utf-8"))
+        self.assertEqual(self.cli("system", "status"), 0)
+        self.assertIn("起きた回数: 直近 1 時間 1/1 回、今日 ", self.out.getvalue())
+
     def test_cycle_prioritizes_events_and_runs_act_without_wake(self):
         first, second = self.add(), self.add()
         state = goalie.load_state(second)

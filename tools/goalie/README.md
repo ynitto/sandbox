@@ -158,7 +158,7 @@ python goalie.py system hooks --dir C:/work/estimate
 ```
 
 共通 policy の設定項目は「やってよいことを決める」を参照してください。ワークスペースでは登録済みコマンドと
-完了検査はワークスペースを作業フォルダとして実行します。`wake_per_day` は仕事ごとの上限、
+完了検査はワークスペースを作業フォルダとして実行します。`wake_per_day` と `wake_per_hour` は仕事ごとの上限、
 `workspace_wake_per_day` はワークスペース全体の上限です（0 なら上限なし）。
 
 ### 仕事を登録する
@@ -222,6 +222,8 @@ python goalie.py work bind --dir C:/work/estimate --id w1 --issue https://gitlab
 仕事 ID が分かっている連携は `posts event --dir C:/work/estimate --work w1 --text "<本文>"` で直接届けることもできます。
 
 送信側の連携は、`work cycle` が標準出力に出すコメントファイルのパスから仕事を特定し、結び付いた issue へ投稿します。
+投稿したコメントが受信側から戻ってきても、本文が同じなら仕事は起きません（投稿から 24 時間以内、1 件につき 1 度）。
+本文を書き換えて投稿する連携では見分けられないので、受信側で自分の投稿を除いてください。
 仕事が完了すると、結び付いた issue は索引で `close-requested` になり、実際のクローズは外部連携が行います。
 完了後の遅着コメントは仕事を再開せず、journal と索引の `unhandled` に記録します。
 `work archive --dir C:/work/estimate --id w1` で完了した仕事を保管した後も、結び付けと遅着コメントの記録は残ります。
@@ -409,6 +411,7 @@ python3 tools/goalie/goalie.py work pattern rejudge --dir ./workspace w1 <ケー
   "approval_expire_days": 7,
   "quiet_hours": "22:00-07:00",
   "wake_per_day": 24,
+  "wake_per_hour": 6,
   "delegation": {
     "ask_auto_follow_hours": 0,
     "precedent_limit": 3,
@@ -441,6 +444,10 @@ python3 tools/goalie/goalie.py work pattern rejudge --dir ./workspace w1 <ケー
 - `quiet_hours`：コメントを書かない時間帯（日をまたいでよい）。この間の報告・質問・承認の依頼は溜めておき、明けてから
   まとめて書きます。空ならいつでも書きます。
 - `wake_per_day`：1 日に起きてよい回数。使い切ると、その日は起きません（0 なら上限なし）。
+- `wake_per_hour`：直近 1 時間に起きてよい回数（既定 6、0 なら上限なし）。相手の自動返信とのやりとりが止まらなくなったとき、
+  1 日の回数を使い切る前に止めます。届いた用件は残り、上限が明けた後の回で続きから進みます。
+  どちらの上限でも、待っている用件があるときは止めたことを 1 度だけコメントで知らせます。
+  いまの回数は `goalie.py system status` に出ます。
 - `delegation.ask_auto_follow_hours`：未回答の質問を推奨で進めるまでの時間（既定の 0 は無効）。
   `auto_follow: false` の質問や、受け付け確認・パターン登録・返信送信の確認は対象外です。
   自動追従の後も、同じ質問番号への返信で回答を上書きできます。
@@ -592,7 +599,7 @@ python goalie.py policy criteria overrides jc-3f2a91c07be4 --dir C:/work/hub
 
 - この回は読むだけです。書ける提案はメモ・質問・次に起きる時刻だけで、報告・コマンド・完了は捨てます。
 - フックが、ファイルを作れる先を `notes/` と `outbox/` に絞り、`tools.shell_allow` のコマンドも止めます。
-- `quiet_hours` の間と、決めた時刻がすぐ先にあるときは起こしません。`wake_per_day` の回数にも数えます。
+- `quiet_hours` の間と、決めた時刻がすぐ先にあるときは起こしません。`wake_per_day` と `wake_per_hour` の回数にも数えます。
 
 ## 蓄積から次の仕事を見つける（Discovery）
 
@@ -665,7 +672,7 @@ Phase 2 の意味検索の第1段階では、標準ライブラリのみでロ�
 | `operations` | 無効 | 未指定。`collectors.operations.paths` に受け箱を置いたハブ、または対象の目標・ワークスペースのルートを指定 |
 
 任意のパスが未指定なら、そのソースはスキップします。評価を起こす条件は既存の
-`proactive_per_day`、`proactive_idle_min`、`wake_per_day`、`quiet_hours` です。
+`proactive_per_day`、`proactive_idle_min`、`wake_per_day`、`wake_per_hour`、`quiet_hours` です。
 `proactive_per_day` が既定の 0 なら収集だけが動きます。登録後の仕事には実行先の policy が適用されます。
 
 #### 文書に書く期限
