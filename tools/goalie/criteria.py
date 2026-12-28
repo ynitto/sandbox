@@ -178,6 +178,15 @@ def read(path: Path) -> dict:
         raise ValueError(f"判断基準を UTF-8 として読めません: {path}") from error
 
 
+def overrides(ident: str, entry: dict, judgments: list[dict]) -> list[dict]:
+    """この基準の直近の承認後に覆された推奨。利用停止の判定と見直しで同じ条件を使う。"""
+    if entry.get("status") != "approved":
+        return []
+    since = _time(entry["at"])
+    return [item for item in judgments if ident in item["criteria"] and item["hit"] is False
+            and (at := _time(item["at"])) is not None and at > since]
+
+
 def rows(ws: Path, judgments: list[dict]) -> list[dict]:
     """全カードと、いま使えるか。壊れたカードは error とし、ほかのカードは続ける。"""
     ledger = load_ledger(ws)
@@ -195,9 +204,7 @@ def rows(ws: Path, judgments: list[dict]) -> list[dict]:
         row["status"] = entry["status"]
         if entry["status"] != "approved":
             continue
-        since = _time(entry["at"])
-        row["misses"] = sum(ident in item["criteria"] and item["hit"] is False
-                            and (at := _time(item["at"])) is not None and at > since for item in judgments)
+        row["misses"] = len(overrides(ident, entry, judgments))
         if entry["hash"] != digest(card):
             row.update(status="hypothesis", note="承認した後に内容が変わりました")
         elif row["misses"] >= OVERRIDE_LIMIT:

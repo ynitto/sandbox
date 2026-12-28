@@ -18,7 +18,7 @@ ACTIONS = {
 # さらに操作を選ぶもの
 GROUPS = {
     "work pattern": ("revise", "rejudge"),
-    "policy criteria": ("candidates", "list", "show", "approve", "reject", "import"),
+    "policy criteria": ("candidates", "list", "show", "overrides", "approve", "reject", "import"),
 }
 KINDS = ("discovery", "today", "pattern")
 

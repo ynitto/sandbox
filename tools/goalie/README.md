@@ -499,7 +499,7 @@ Discovery の `proposal approve` / `proposal reject` で人が直接決める経
 
 「どんなときに、どう判断するか」を 1 件 1 枚の Markdown にして、goalie に使わせます。書くのは、条件・例外・根拠・
 未確認の点です。自分で言葉にしにくいときは、`grill-with-docs` スキルに「判断基準を聞き出して」と頼むと、具体例を
-比べる質問から 1 枚を作れます。
+比べる質問から 1 枚を作れます。過去の判断が割れた理由を調べたいときは、下の [履歴から判断基準を作る](#履歴から判断基準を作る) を参照してください。
 
 ```bash
 python goalie.py policy criteria import docs/judgment/返信.md --dir C:/work/hub    # 仮説として取り込む
@@ -515,6 +515,13 @@ python goalie.py policy criteria list --dir C:/work/hub
   社名や非公開の話を除いて `public` にします。
 - `criteria/` は `system backup` の対象外です。残したい基準は、ふだんのバックアップに含めてください。
 
+### 履歴から判断基準を作る
+
+初期設定ウィザードの「リポジトリ内スキル」で `tacit-knowledge` を選びます。既存環境ではウィザードを再実行してスキルを更新します。
+Copilot または Kiro に、対象のワークスペースと判断の場面を伝えます。
+
+> tacit-knowledge で C:/work/hub の社外返信について、判断が割れた組を一つ選んで。違いを一問ずつ聞き、別の例で確かめて goalie 用の判断基準カードを下書きして。
+
 似た状況で判断が割れた組は、次で見られます（読み取りだけで、モデルは使いません）。基準を書く材料になります。
 
 ```bash
@@ -522,6 +529,17 @@ python goalie.py policy criteria candidates --dir C:/work/hub --explain
 ```
 
 比べるのは、同じ種類の承認・選択肢が同じ質問・提案の採否です。選択肢に無い自由記述の回答と、出典を確かめられない判断は除きます。
+
+履歴が無ければ最近の一件から始められます。[カードの例](../../.github/skills/tacit-knowledge/assets/weekly-zero-criterion.md) のように
+条件と例外を分け、確認できた範囲を根拠に残します。内容と公開範囲を確認したら上の手順で取り込み、承認してください。
+基準が止まったら、同じスキルに「この ID の基準が外れた例から、見落とした条件を調べて」と頼めます。
+
+承認後にその基準に従った推奨を人が覆した例は、基準の ID で調べられます。再承認すると、それ以降の分だけが対象です。
+出典を現在確認できない仕事は表示しないため、利用停止の件数より少ない場合があります。
+
+```bash
+python goalie.py policy criteria overrides jc-3f2a91c07be4 --dir C:/work/hub
+```
 
 ## 手の空いた時間に調べる
 

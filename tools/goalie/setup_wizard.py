@@ -53,10 +53,11 @@ EXTERNAL_SKILLS = tuple(EXTERNAL_SKILL_FIELDS)
 SKILL_CLI = {"playwright-cli": "npm で CLI も導入", "graphify": "PyPI から CLI も導入"}
 LOCAL_SKILL_FIELDS = {
     "agentic-search": ("agentic-search", "記憶や Wiki の検索で次に調べる手がかりを出します。"),
-    "grill-with-docs": ("grill-with-docs", "具体例から判断基準を聞き出します。"),
+    "grill-with-docs": ("grill-with-docs", "設計を詰めたり、対話で判断基準を聞き出したりします。"),
     "commit-pr-writer": ("commit-pr-writer", "夜間メニューで変更履歴の下書きを作ります。"),
     "doc-drift-detector": ("doc-drift-detector", "文書とコードの食い違いを調べます。"),
     "codd-gate": ("codd-gate", "文書・コード・テストの整合を検査します。CLI は別途必要です。"),
+    "tacit-knowledge": ("tacit-knowledge", "判断が割れた履歴から違いを聞き出し、別の例で確かめて判断基準カードを作ります。"),
 }
 LOCAL_SKILLS = tuple(LOCAL_SKILL_FIELDS)
 WIKI_DIRS = ("memory", "atom", "topic", "memo", "shared", "meta")

@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -195,6 +196,19 @@ class CardTest(JudgmentBase):
         ident, _ = self.add(sample, approve=False)
         self.assertIn(ident, self.status())
 
+    def test_tacit_knowledge_card_needs_approval_and_a_private_match(self):
+        sample = Path(__file__).resolve().parents[3] / ".github/skills/tacit-knowledge/assets/weekly-zero-criterion.md"
+        ident, _ = self.add(sample.read_text(encoding="utf-8"), approve=False)
+        request = "週報の集計が0件で取込途中のときの記載"
+        private = self.work(request, private=True)
+        self.assertNotIn(ident, self.shown(private)[0])
+        self.approve(ident)
+        self.assertNotIn(ident, self.shown(self.work(request))[0])
+        prompt, _ = self.shown(private)
+        self.assertIn(ident, prompt)
+        self.assertIn("集計待ち", prompt)
+        self.assertIn("訂正", prompt)
+
     def test_bad_cards_are_refused(self):
         for old, new in (("kind: judgment-criterion", "kind: memo"), ("visibility: public\n", ""),
                          ("visibility: public", "visibility: all"), ("decision: 自分で確かめてから送る", "decision:"),
@@ -243,6 +257,26 @@ class CardTest(JudgmentBase):
         self.assertIn("2 件覆された", self.status())
         self.approve(ident, self.ts + 40)
         self.assertIn("## 承認済みの判断基準", self.shown()[0])
+
+    def test_overrides_trace_only_sourced_misses_for_this_approval(self):
+        ident, _ = self.add()
+        folder = self.work()
+        self.judge(folder, "a1", "却下", "承認前", criteria=[ident], ts=self.ts - 5)
+        self.judge(folder, "a2", "却下", "別の基準", ts=self.ts + 5)
+        self.judge(folder, "a3", "承認", "一致", criteria=[ident], ts=self.ts + 6)
+        self.judge(folder, "a4", "却下 未確定", "日付の返信", criteria=[ident], ts=self.ts + 7)
+        hidden = self.work(private=True)  # 元の提案をたどれない
+        self.judge(hidden, "a5", "却下", "非共有の本文", criteria=[ident], ts=self.ts + 8)
+        self.assertIn("2 件覆された", self.status())
+        args = ("overrides", ident, "--dir", str(self.ws))
+        code, text, err = self.cli(*args)
+        self.assertEqual(code, 0, err)
+        self.assertIn("未確定", text)
+        self.assertNotIn("非共有の本文", text)
+        item, = json.loads(self.cli(*args, "--json")[1])
+        self.assertEqual((item["id"], item["decision"], item["reason"]), ("a4", "却下", "未確定"))
+        self.approve(ident, self.ts + 10)
+        self.assertEqual(json.loads(self.cli(*args, "--json")[1]), [])
 
     def test_only_shown_cards_are_recorded_as_followed(self):
         ident, _ = self.add()

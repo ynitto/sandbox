@@ -1408,11 +1408,16 @@ def followed_criteria(state: dict, prop: dict) -> list[str]:
     return [ident for ident in state.get("criteria_shown") or [] if ident in named] if isinstance(named, list) else []
 
 
+def sourced_work_judgments(ws: Path) -> list[dict]:
+    """出典を今も確認できる仕事だけを聞き取りに使う。"""
+    folders = [indexed_work_folder(ws, entry) for entry in indexed_works(load_index(ws))]
+    return collect_judgments(folder for folder in folders
+                             if (state := load_work_state(folder)) and work_source_status(state) == "ok")
+
+
 def comparable_judgments(ws: Path) -> list[dict]:
     """割れた組を探す材料。出典を確かめられない仕事と提案、人が決めていない提案は除く。"""
-    folders = [indexed_work_folder(ws, entry) for entry in indexed_works(load_index(ws))]
-    rows = collect_judgments(folder for folder in folders
-                             if (state := load_work_state(folder)) and work_source_status(state) == "ok")
+    rows = sourced_work_judgments(ws)
     cache = {}
     for row in proposal_queue(ws):
         decision = row.get("decision") or {}
@@ -6744,6 +6749,20 @@ def cmd_criteria(a) -> int:
             return EXIT_OK
         if a.operation == "candidates":
             return show_split_pairs(ws, a, criteria)
+        if a.operation == "overrides":
+            criteria.read(criteria.card_path(ws, a.id))
+            entry = criteria.load_ledger(ws).get(a.id, {})
+            misses = criteria.overrides(a.id, entry, sourced_work_judgments(ws))
+            if a.json:
+                print(json.dumps(misses, ensure_ascii=False, indent=2))
+                return EXIT_OK
+            for item in misses:
+                private = "（非共有）" if item["visibility"] == "private" else ""
+                print(f"[{item['work']} {item['id']}]{private} {one_line(item['text'])}")
+                print(f"  推奨: {one_line(item['recommendation'])} / 人の判断: {one_line(item['decision'])}")
+                print(f"  理由: {item['reason'] or '記録なし'}")
+            print(f"出典を確認できた覆し: {len(misses)} 件")
+            return EXIT_OK
         if a.operation == "show":
             path = criteria.card_path(ws, a.id)
             if not path.is_file():
@@ -7297,16 +7316,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_policy_simulate)
     for operation, text in (("import", "判断基準のファイルを仮説として取り込む"), ("list", "判断基準の一覧"),
                             ("show", "判断基準の全文"), ("approve", "いまの内容で使う"), ("reject", "使わない"),
+                            ("overrides", "この基準に従った推奨を人が覆した例（読み取り専用）"),
                             ("candidates", "似た状況で判断が割れた組（読み取り専用）")):
         p = sub.add_parser(f"policy criteria {operation}", help=text)
         p.add_argument("--dir", required=True, help="ワークスペースのフォルダ")
         if operation == "import":
             p.add_argument("file", help="判断基準の Markdown ファイル")
-        if operation in ("show", "approve", "reject"):
+        if operation in ("show", "approve", "reject", "overrides"):
             p.add_argument("id", metavar="ID", help="判断基準の ID")
         if operation in ("approve", "reject"):
             p.add_argument("--reason", required=True, help="判断の理由")
-        if operation in ("list", "candidates"):
+        if operation in ("list", "candidates", "overrides"):
             p.add_argument("--json", action="store_true", help="JSON で表示")
         if operation == "candidates":
             p.add_argument("--explain", action="store_true", help="内容と理由も出す")

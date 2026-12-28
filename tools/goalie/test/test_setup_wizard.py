@@ -1309,6 +1309,7 @@ for name in sys.argv[5:]:
                 self.assertEqual(json.loads(result.stdout)["results"], [])
             else:
                 self.assertIn("grill-with-docs", result.stdout)
+                self.assertIn("tacit-knowledge", result.stdout)
 
     def test_skills_install_and_replay_updates_files_and_preserves_settings(self):
         (self.home / ".kiro").mkdir()
@@ -1333,8 +1334,10 @@ for name in sys.argv[5:]:
                 agent_home = self.home / agent
                 skills = agent_home / "skills"
                 self.assertIn(skills.as_posix(), report)
+                for resource in ("references/goalie.md", "assets/weekly-zero-criterion.md"):
+                    self.assertTrue((skills / "tacit-knowledge" / resource).is_file(), resource)
                 expected_names = {*names, "obsidian-use", "git-skill-manager", "agentic-search", "grill-with-docs",
-                                  "commit-pr-writer", "doc-drift-detector", "codd-gate"}
+                                  "commit-pr-writer", "doc-drift-detector", "codd-gate", "tacit-knowledge"}
                 self.assertEqual({path.name for path in skills.iterdir()}, expected_names)
                 for name in expected_names:
                     original = setup_wizard.REPO / ".github/skills" / name
