@@ -112,6 +112,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(len(setup_wizard.GROUPS), 9)
         self.assertCountEqual(setup_wizard.ITEMS, setup_wizard.FIELDS.keys())
         self.assertEqual(setup_wizard.item("today"), "6「Obsidianに出す機能」の3")
+        self.assertEqual(setup_wizard.item("update_source"), "1「保存場所」の5")
         options = ("--sync-dir", str(self.sync))
         answers = (edit("posts_sources", "my_DM=public") + edit("posts_sources", "teams=public, mail=private")
                    + edit("posts_copilot", "1") + edit("digest", "2") + [""])
@@ -138,6 +139,43 @@ class SetupWizardTests(unittest.TestCase):
         data = setup_wizard.read_object(path)
         self.assertNotIn("enabled", data["knowledge_digest"])
         self.assertIs(data["posts"]["allow_private_copilot"], False)
+
+    def fake_clone(self, name="更新元 clone"):
+        clone = self.root / name
+        (clone / ".git").mkdir(parents=True)
+        goalie = clone / "tools/goalie"
+        goalie.mkdir(parents=True)
+        (goalie / "setup_wizard.py").write_text("#\n", encoding="utf-8")
+        (goalie / "auto_update.py").write_text("#\n", encoding="utf-8")
+        return clone
+
+    def test_confirm_screen_can_change_update_source(self):
+        clone = self.fake_clone()
+        options = ("--sync-dir", str(self.sync))
+        _, screen, _ = self.confirm_screen(*options)
+        self.assertIn(f"更新元 {setup_wizard.REPO.as_posix()}", screen)
+        self.assertNotIn("update_source", screen)
+
+        code, screen, _ = self.converse(edit("update_source", str(clone)) + [""], *options)
+        self.assertEqual(code, 0)
+        self.assertIn(clone.as_posix(), screen)
+        settings = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
+        self.assertEqual(Path(settings["update_source"]).resolve(), clone.resolve())
+
+        _, screen, _ = self.confirm_screen(*options)
+        self.assertIn(f"更新元 {clone.as_posix()}", screen)
+
+        self.invoke("--yes", *options)
+        settings = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
+        self.assertEqual(Path(settings["update_source"]).resolve(), clone.resolve())
+
+        bad = self.root / "not-a-clone"
+        bad.mkdir()
+        code, screen, _ = self.converse(edit("update_source", str(bad)) + ["q"], *options)
+        self.assertEqual(code, 130)
+        self.assertIn("Git の clone のルートを指定してください", screen)
+        settings = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
+        self.assertEqual(Path(settings["update_source"]).resolve(), clone.resolve())
 
     def confirm_screen(self, *options, answer="q"):
         screen = io.StringIO()

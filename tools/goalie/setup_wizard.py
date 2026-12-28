@@ -321,6 +321,28 @@ def recommended_root(windows: bool) -> Path:
     return Path("C:/work") if windows else Path.home() / "work"
 
 
+def usable_update_source(path: Path) -> bool:
+    """自動更新に使える clone か。Git のルートで、goalie のウィザードがあること。"""
+    try:
+        resolved = path.expanduser().resolve()
+    except OSError:
+        return False
+    return (resolved.is_dir() and (resolved / ".git").is_dir()
+            and (resolved / "tools/goalie/setup_wizard.py").is_file()
+            and (resolved / "tools/goalie/auto_update.py").is_file())
+
+
+def update_source_error(path: Path) -> str:
+    if not path.is_dir():
+        return f"更新元のフォルダが見つかりません ({path.as_posix()})。"
+    if not (path / ".git").is_dir():
+        return "更新元は Git の clone のルートを指定してください。"
+    if not ((path / "tools/goalie/setup_wizard.py").is_file()
+            and (path / "tools/goalie/auto_update.py").is_file()):
+        return "更新元に goalie がありません。リポジトリ一式の clone を指定してください。"
+    return ""
+
+
 def render_change_watch(sync: Path, state: Path) -> str:
     return f"""version: 1
 state_dir: {json.dumps(state.as_posix(), ensure_ascii=False)}
@@ -657,7 +679,7 @@ MODES = (
 )
 # 確認画面の項目の並び。番号はここから決まり、案内の文もこの番号を使う。
 GROUPS = (
-    ("保存場所", ("root_dir", "hub", "artifacts", "roots")),
+    ("保存場所", ("root_dir", "hub", "artifacts", "roots", "update_source")),
     ("Teamsとの受け渡し", ("sync", "test_request")),
     ("自動実行", ("dagu", "stay")),
     ("Obsidian", ("obsidian", "wiki_dir")),
@@ -673,6 +695,7 @@ FIELDS = {
     "hub": ("管理フォルダ", "依頼と設定を管理します。既定は基準フォルダの hub です。"),
     "artifacts": ("成果物フォルダ", "作業結果を保存します。既定は基準フォルダの artifacts です。"),
     "roots": ("依頼先を探す範囲", "この範囲で依頼先のプロジェクトを探します。"),
+    "update_source": ("更新元のフォルダ", "自動更新で取り込む Git の clone です。"),
     "sync": ("同期フォルダ", "Teams と依頼や結果を交換します。未定なら仮置きします。"),
     "test_request": ("試しの依頼を1件置く", "受け渡しの確認用です。既定では置きません。"),
     "dagu": ("定期実行の置き場所", "Dagu に登録すると定期実行が始まります。"),
@@ -901,7 +924,21 @@ class Wizard:
         self.stay = self.copilot_stay()
         self.wiki_dir = self.resolve_wiki_dir()
         self.requested_roots = self.resolve_roots()
+        self.update_source = self.resolve_update_source()
         self.select_tools()
+
+    def resolve_update_source(self) -> Path | None:
+        """画面での変更、前回の値、起動したリポジトリの順。使える clone だけを採る。"""
+        for source, value in (("変更", self.picked.get("update_source")),
+                              ("前回", self.settings.get("update_source")),
+                              ("既定", REPO)):
+            if isinstance(value, (str, Path)) and str(value):
+                path = path_for(value)
+                if usable_update_source(path):
+                    self.sources["update_source"] = source
+                    return path
+        self.sources["update_source"] = "未定"
+        return None
 
     def copilot_stay(self) -> int:
         """Copilot プロンプトの待機時間（分）。画面での変更、渡された値、前回の値の順。既定は待たない。"""
@@ -1104,6 +1141,8 @@ class Wizard:
             rows = {
                 "root_dir": self.root.as_posix(), "hub": self.hub.as_posix(),
                 "artifacts": self.artifacts.as_posix(), "roots": ", ".join(self.requested_roots),
+                "update_source": (self.update_source.as_posix() if self.update_source
+                                  else "未選択（選んでください）"),
                 "sync": sync, "dagu": self.dagu.as_posix(), "stay": self.stay_label(),
                 "obsidian": vault.as_posix() if vault else "未選択（選んでください）",
                 "wiki_dir": self.wiki_dir,
@@ -1152,7 +1191,8 @@ class Wizard:
                 continue
             print("\n設定内容")
             summaries = [
-                f"基準 {rows['root_dir']}、管理 {rows['hub']}、成果物 {rows['artifacts']}、探索 {rows['roots']}",
+                f"基準 {rows['root_dir']}、管理 {rows['hub']}、成果物 {rows['artifacts']}、"
+                f"探索 {rows['roots']}、更新元 {rows['update_source']}",
                 f"{sync}、試しの依頼 {rows['test_request']}",
                 f"{rows['dagu']}、Copilot {rows['stay']}",
                 f"{rows['obsidian']}、Wiki {self.wiki_dir}",
@@ -1176,6 +1216,8 @@ class Wizard:
                     print(f"  {'、'.join(cli)} は CLI も導入・更新します（npm / PyPI）。")
             if vault is None:
                 print(f"Obsidian の vault を {item('obsidian')} で選んでください。")
+            if self.update_source is None:
+                print(f"更新元のフォルダを {item('update_source')} で選んでください。")
             for root, hook in self.existing_goalie_hooks():
                 print(f'  既存フック: {hook.as_posix()}。goalie が置いたものは新しい内容に更新し、'
                       f'手編集したものは上書きせず .new に保存します。実行を再開する前に内容を確認します。')
@@ -1188,6 +1230,9 @@ class Wizard:
             if not answer:
                 if vault is None:
                     print(f"Obsidian の vault を {item('obsidian')} で選んでください。")
+                    continue
+                if self.update_source is None:
+                    print(f"更新元のフォルダを {item('update_source')} で選んでください。")
                     continue
                 if not self.read_only:
                     self.record_empty_sources_if_unset()
@@ -1284,6 +1329,8 @@ class Wizard:
             self.pick("artifacts", "成果物フォルダ", [self.root / "artifacts"])
         elif key == "roots":
             self.pick_roots()
+        elif key == "update_source":
+            self.pick_update_source()
         elif key == "stay":
             self.pick_stay()
         elif key == "wiki_dir":
@@ -1299,6 +1346,24 @@ class Wizard:
         if self.stay == 50:
             return "50 分まで待つ（1 時間間隔で起動する場合）"
         return f"{self.stay} 分まで待つ"
+
+    def pick_update_source(self) -> None:
+        candidates = []
+        saved = self.settings.get("update_source")
+        for path in (REPO, path_for(saved) if isinstance(saved, str) and saved else None):
+            if path is not None and usable_update_source(path) and path not in candidates:
+                candidates.append(path)
+        self.pick("update_source", "更新元のフォルダ", candidates)
+        chosen = self.picked.get("update_source")
+        if not chosen:
+            return
+        path = path_for(chosen)
+        error = update_source_error(path)
+        if error:
+            print(error)
+            self.picked.pop("update_source", None)
+        else:
+            self.picked["update_source"] = str(path)
 
     def pick_stay(self) -> None:
         answer = input("Copilot の待機（分。0: 待たない・15 分間隔で起動する場合、50: 1 時間間隔で起動する場合、"
@@ -3009,7 +3074,7 @@ class Wizard:
             # DAG と作法フックに埋め込む Python。drift が同じ内容を再現するために記録する。
             self.settings["python"] = str(self.python)
             # 配置したコピーからも、初期設定に使った clone と選択内容を特定できるようにする。
-            self.settings["update_source"] = str(REPO)
+            self.settings["update_source"] = str(self.update_source or REPO)
             self.settings["update_vault"] = str(self.vault)
             self.settings["local_skills"] = self.local_skills
             for key, path in (("goalie_path", self.goalie_path), ("change_watch_path", self.change_watch)):

@@ -47,7 +47,7 @@
 
 ```text
 設定内容
-  1. 保存場所: 基準 C:/work、管理 C:/work/hub、成果物 C:/work/artifacts、探索 C:/work
+  1. 保存場所: 基準 C:/work、管理 C:/work/hub、成果物 C:/work/artifacts、探索 C:/work、更新元 C:/work/sandbox
   2. Teamsとの受け渡し: C:/Users/you/Example Org/Muse（検出）、試しの依頼 置かない
   3. 自動実行: C:/work/dagu、Copilot 待たない（15 分間隔で起動する場合）
   4. Obsidian: C:/Users/you/MyVault、Wiki llm-wiki
@@ -61,7 +61,7 @@ Enter: この内容で設定 / 番号: 変更 / q: 中止 >
 
 同期先は OneDrive に登録済みの SharePoint ライブラリから、Dagu の DAG フォルダは `dagu config` から検出します。同期先の候補が複数あって 1 つに決められない場合は、「Teamsとの受け渡し／同期フォルダ」で選びます。
 設定ルートの既定は Linux では `~/work`、Windows では `C:/work` です。新規設定では設定ルートの配下の `hub` と `artifacts` を使います。設定したハブの場所はホームの `.goalie-setup.json` に覚え、次回は「保存場所／管理フォルダ」の既定（前回）にします。
-「保存場所」で「成果物フォルダ」と「依頼先を探す範囲」（`;` 区切りで複数）を選びます。ハブの `targets.json` に `auto_routing.roots` があるときは、その値を使います（変えるときは `targets.json` を編集します）。
+「保存場所」で「成果物フォルダ」と「依頼先を探す範囲」（`;` 区切りで複数）を選びます。ハブの `targets.json` に `auto_routing.roots` があるときは、その値を使います（変えるときは `targets.json` を編集します）。「更新元のフォルダ」は、自動更新で取り込む Git の clone です。その clone のルートで起動したときは、その場所が既定です。
 change-watch と goalie は、いつも設定ルートの配下（`tools/change-watch/`、`tools/goalie/`）に置きます。
 「自動実行／Copilotの待ち時間」は Copilot 自動実行のプロンプトの待機時間（分）です。15 分間隔で起動するなら `0`（既定）、分単位の指定が通らず 1 時間間隔にするなら `50` を入力します。
 「Obsidian／Wikiの置き場所」は vault 内の Wiki フォルダ（既定 `llm-wiki`）です。「Teamsとの受け渡し／試しの依頼を1件置く」は同期先の inbox に疎通確認のダミー依頼を置くかで、選ぶたびに切り替わります（その回だけ有効）。
@@ -71,7 +71,7 @@ change-watch と goalie は、いつも設定ルートの配下（`tools/change-
 
 | グループ | 項目（括弧内は統合前の番号） |
 |---|---|
-| 保存場所 | 基準フォルダ（1）、管理フォルダ（2）、成果物フォルダ（11）、依頼先を探す範囲（12） |
+| 保存場所 | 基準フォルダ（1）、管理フォルダ（2）、成果物フォルダ（11）、依頼先を探す範囲（12）、更新元のフォルダ（新規） |
 | Teamsとの受け渡し | 同期フォルダ（3）、試しの依頼を1件置く（15） |
 | 自動実行 | 定期実行の置き場所（4）、Copilotの待ち時間（13） |
 | Obsidian | 使うvault（5）、Wikiの置き場所（14） |
