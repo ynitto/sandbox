@@ -87,11 +87,6 @@ class TodayState:
         with self._transaction(write=False) as db:
             return db.execute("SELECT 1 FROM initial_scopes LIMIT 1").fetchone() is not None
 
-    def remember_scopes(self, scopes) -> None:
-        with self._transaction() as db:
-            db.executemany("INSERT OR IGNORE INTO initial_scopes VALUES (?)",
-                           [(key,) for key in scopes])
-
     def mark_handled_history(self, scans):
         """処理済みの初回履歴だけを補い、既存の確認済み版は上書きしない。"""
         with self._transaction() as db:
@@ -100,7 +95,7 @@ class TodayState:
                               WHERE source_id=? AND revision=?""", scans)
 
     @staticmethod
-    def _recheck_history(db, reviewed, locations, items):
+    def _recheck_history(db, reviewed, locations, items, legacy_scopes=()):
         # 利用した旧版を問わず、更新前の登録範囲だけを固定する。旧試作の
         # history_recheck は投稿 ID しか持たないため、新しい表で照合を開始する。
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='history_recheck_scopes'").fetchone():
@@ -108,6 +103,11 @@ class TodayState:
                 scope TEXT PRIMARY KEY, matched INTEGER NOT NULL DEFAULT 0
             )""")
             db.execute("INSERT INTO history_recheck_scopes(scope) SELECT scope FROM initial_scopes")
+        # 更新時に一時欠落した既確認IDが戻ったら、その範囲も再点検に加える。
+        # 更新後に初めて確認したIDからは範囲を増やさない。
+        db.executemany("""INSERT INTO history_recheck_scopes(scope,matched) VALUES (?,1)
+                          ON CONFLICT(scope) DO UPDATE SET matched=1""",
+                       [(scope,) for scope in legacy_scopes])
         # 確認済み投稿と初回履歴が別々の同期で戻っても照合できるようにする。
         scopes = dict(db.execute("SELECT scope, matched FROM history_recheck_scopes"))
         if not scopes:
@@ -126,7 +126,27 @@ class TodayState:
                 print(f"旧台帳で確認済み投稿と同じ {len(set(retry.values()))} 範囲の未確認の初回履歴 "
                       f"{len(retry)} 件を再点検します。遅着以外も含みます。", file=sys.stderr)
 
-    def initial_items(self, items, committed):
+    @staticmethod
+    def _match_legacy_scopes(db, reviewed, locations, legacy_refs, *, restore=False):
+        """更新時点の未照合IDだけを固定し、元投稿が戻るまで保持する。
+
+        消えたか同期待ちかは判断しない。後続バッチの catalog が更新されても
+        ID を失わず、実際に照合できた時だけ消す。
+        """
+        created = not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='legacy_scope_unmatched'").fetchone()
+        if created:
+            db.execute("CREATE TABLE legacy_scope_unmatched (source_id TEXT PRIMARY KEY)")
+        seeded = created or restore
+        if seeded:
+            db.executemany("INSERT OR IGNORE INTO legacy_scope_unmatched VALUES (?)",
+                           [(ref,) for ref in reviewed.keys() | set(legacy_refs)])
+        missing = {row[0] for row in db.execute("SELECT source_id FROM legacy_scope_unmatched")}
+        matched = missing.intersection(locations)
+        db.executemany("DELETE FROM legacy_scope_unmatched WHERE source_id=?", [(ref,) for ref in matched])
+        return {locations[ref] for ref in matched}, len(missing - matched), seeded
+
+    def initial_items(self, items, committed, *, legacy_refs=None, legacy_catalog=False):
         """初回に見た古い版だけを除く。全件を小さな候補 JSON に書かない。"""
         with self._transaction() as db:
             # 最後の候補確定と一緒に保存された版だけを取り込む。途中終了しても同じ値を再適用できる。
@@ -135,10 +155,24 @@ class TodayState:
                                WHERE revision<>excluded.revision""", committed.items())
             reviewed = dict(db.execute("SELECT source_id,revision FROM reviewed_items"))
             locations = {ref: scope for scope, ref, *_ in items}
-            self._recheck_history(db, reviewed, locations, items)
             known = {row[0] for row in db.execute("SELECT scope FROM initial_scopes")}
-            scopes = {scope for scope, *_ in items} - known
-            db.executemany("INSERT INTO initial_scopes VALUES (?)", [(key,) for key in scopes])
+            legacy_scopes, unmatched, seeded = set(), 0, False
+            if legacy_refs is not None and items:
+                legacy_scopes, unmatched, seeded = self._match_legacy_scopes(
+                    db, reviewed, locations, legacy_refs, restore=not known and legacy_catalog)
+            self._recheck_history(db, reviewed, locations, items, legacy_scopes)
+            # 旧 catalog があるのに範囲を一つも復元できない場合は、従来と同じく
+            # 全件を保守的に点検する。一部だけ復元できた場合は未照合 ID が戻るまで保持。
+            restored = legacy_scopes
+            if seeded and not known and legacy_catalog and not restored:
+                restored = set(locations.values())
+            scopes = set(locations.values()) - known - restored
+            db.executemany("INSERT OR IGNORE INTO initial_scopes VALUES (?)",
+                           [(key,) for key in scopes | restored])
+            if unmatched and (seeded or scopes):
+                print(f"旧台帳に未照合の投稿 {unmatched} 件があります。"
+                      "確認範囲は未確定です。元投稿と照合できた範囲を再点検します。",
+                      file=sys.stderr)
             db.executemany("INSERT INTO initial_items VALUES (?, ?)",
                            [(ref, rev) for scope, ref, rev, old in items if scope in scopes and old])
             ignored = dict(db.execute("SELECT source_id,revision FROM initial_items"))
