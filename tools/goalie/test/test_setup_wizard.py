@@ -1620,14 +1620,13 @@ for name in sys.argv[5:]:
         self.assertEqual(custom.read_text(encoding="utf-8"), '{"custom": true}\n')    # 手編集は保つ
         self.assertTrue((edited / ".github/hooks/goalie.json.new").is_file())
         self.assertFalse((missing / ".github").exists())
-        self.assertIn("/work/.github/hooks/goalie.json", (repo / ".git/info/exclude").read_text(encoding="utf-8"))
+        self.assertNotIn("/work/.github/hooks/goalie.json", (repo / ".git/info/exclude").read_text(encoding="utf-8"))
         self.assertIn("相対パスの振り先 relative にはフックを置きません", output)
-        self.assertEqual(tracked.read_text(encoding="utf-8"), "{}\n")      # Git で追跡済みのものは書かない
-        self.assertFalse(tracked.with_name("goalie.json.new").exists())
-        self.assertIn("Git で追跡されている", output)
+        self.assertEqual(tracked.read_text(encoding="utf-8"), "{}\n")  # 追跡中も手編集を保つ
+        self.assertTrue(tracked.with_name("goalie.json.new").is_file())
         self.assertIn("配置済み。稼働はまだ確かめていません", output)
         self.assertIn("確かめる前には外しません", output)
-        self.assertIn("16. 作法フック（要確認）", self.report.read_text(encoding="utf-8"))
+        self.assertIn("16. 作法フック（差分確認）", self.report.read_text(encoding="utf-8"))
 
     def test_discipline_hooks_check_each_spare_name_and_japanese_paths(self):
         if shutil.which("git") is None:
@@ -1646,19 +1645,16 @@ for name in sys.argv[5:]:
         self.box.mkdir(parents=True)
         self.targets.write_text(json.dumps({"targets": {
             "n": {"dir": str(negated)}, "j": {"dir": str(japanese)}}}), encoding="utf-8")
-        output = self.invoke("--yes")
-        # 書く直前に名前ごとに確かめ、否定規則で除外が負ける .3.new は書かない（別の名前も探さない）
-        self.assertFalse((hooks / "goalie.json.3.new").exists())
+        self.invoke("--yes")
+        self.assertTrue((hooks / "goalie.json.3.new").exists())
         self.assertFalse((hooks / "goalie.json.4.new").exists())
         for name in edited:
             self.assertEqual(json.loads((hooks / name).read_text(encoding="utf-8")), {"custom": name})
-        self.assertIn("goalie.json.3.new が Git の除外設定で除外されません", output)
-        # 日本語名の振り先は、除外されていれば通る
         self.assertTrue((japanese / ".github/hooks/goalie.json").is_file())
         status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain", "--untracked-files=all"],
                                 capture_output=True, encoding="utf-8", check=True).stdout
-        self.assertNotIn(".github", status)
-        self.assertIn("16. 作法フック（要確認）", self.report.read_text(encoding="utf-8"))
+        self.assertIn(".github", status)
+        self.assertIn("16. 作法フック（差分確認）", self.report.read_text(encoding="utf-8"))
 
     def test_preserves_existing_machine_store_setting(self):
         self.box.mkdir(parents=True)
@@ -1722,6 +1718,7 @@ for name in sys.argv[5:]:
         self.assertEqual([p.name for p in public.iterdir()], ["teams.md"])   # 共有の置き場所には何も足さない
         self.assertEqual((public / "teams.md").read_bytes(), before)
         self.assertIn("/*", (private / ".gitignore").read_text(encoding="utf-8"))   # 非共有は全件を Git から外す
+        self.assertFalse((self.hub / ".gitignore").exists())
         self.assertFalse((self.hub / ".goalie/posts.json").exists())
         self.assertFalse((self.hub / ".goalie/config/posts.json").exists())
         config = yaml.safe_load((self.root / "change-watch/change-watch.yaml").read_text(encoding="utf-8"))
@@ -1733,6 +1730,44 @@ for name in sys.argv[5:]:
         output = self.invoke("--feed", "off", "--posts-private", str(public / "dm"), check=False)
         self.assertIn("重なっています", output)
         self.assertEqual(json.loads(config_path.read_text(encoding="utf-8"))["posts"], posts)
+
+    def test_git_exclusions_are_limited_to_private_locations(self):
+        import runner
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        public, private = self.root / "posts", self.root / "local"
+        public.mkdir()
+        private.mkdir()
+        self.hub.mkdir()
+        wiki = self.vault / "llm-wiki"
+        wiki.mkdir()
+        (wiki / ".gitignore").write_bytes(b"/manual/\r\n")
+        (wiki / "manual").mkdir()
+        (wiki / "manual/file").touch()
+        subprocess.run(["git", "-C", str(wiki), "add", "-f", "manual/file"], check=True)
+        wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub, "--yes", "--feed", "off",
+                                  "--posts-public", public, "--posts-private", private)
+        wizard.resolve_settings()
+        wizard.runner = runner
+        wizard.resolve_knowledge_wiki()
+        with redirect_stdout(io.StringIO()):
+            wizard.aggregate_markdown()
+        self.assertFalse(any("既に Git 追跡中" in line for line in wizard.lines))
+        self.assertTrue((wiki / ".gitignore").read_bytes().startswith(b"/manual/\r\n"))
+        for path in (private / "a.md", wiki / "private/a.md", public / "a.md", self.vault / "agent/feed/a.md",
+                     self.hub / ".goalie/log", self.hub / ".copilot-jobs/job", self.hub / "raw-old/a.md",
+                     wiki / "sources/teams/teams_chat_x/a.md", wiki / "memory/a.md", wiki / "persona/a.md"):
+            with self.subTest(path=path):
+                result = subprocess.run(["git", "-C", str(self.root), "check-ignore", "-q", "--",
+                                         str(path.relative_to(self.root))])
+                self.assertEqual(result.returncode, 0 if path.parent in (private, wiki / "private") else 1)
+
+        # 重複して設定に反映できない private 指定では共有側を除外しない。
+        rejected = public / "nested"
+        rejected.mkdir()
+        wizard.posts_places["posts_private"] = [rejected]
+        with redirect_stdout(io.StringIO()):
+            wizard.aggregate_markdown()
+        self.assertFalse((rejected / ".gitignore").exists())
 
     def test_intake_has_no_place_by_default(self):
         wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
@@ -2250,6 +2285,9 @@ for name in sys.argv[5:]:
         self.assertFalse((first / "llm-wiki").exists())
         self.assertEqual({p.name for p in (opened / "llm-wiki").iterdir()}, set(setup_wizard.WIKI_DIRS) | {".gitignore", "private"})
         self.assertTrue((opened / "llm-wiki/private/persona").is_dir())
+        self.assertFalse((opened / ".gitignore").exists())
+        self.assertFalse((opened / "llm-wiki/memory/.gitignore").exists())
+        self.assertEqual((opened / "llm-wiki/.gitignore").read_text().splitlines()[1:], ["/private/"])
         self.assertFalse((self.root / "knowledge/persona").exists())
         for agent in (".copilot", ".kiro"):
             agent_home = self.home / agent
@@ -2894,35 +2932,13 @@ class LegacyCleanupTests(unittest.TestCase):
         self.assertEqual(self.config.read_text(), "{")
         self.assertEqual(dag.read_text(), "changed")
 
-    def test_backup_requires_git_exclusion(self):
-        self.config.write_text(json.dumps({"posts": {"wiki": "secret"}}))
+    def test_backup_does_not_require_git_exclusion(self):
+        self.config.write_text(json.dumps({"posts": {"wiki": "old"}}))
         subprocess.run(["git", "init", "-q", str(self.hub)], check=True)
-        output = self.dialog("全部", "y")
-        self.assertIn("Git で除外されていない", output)
-        self.assertIn("wiki", self.config.read_text())   # 控えも削除もしない
-        self.assertFalse((self.hub / ".goalie/backups").exists())
-        (self.hub / ".gitignore").write_text("/.goalie/backups/legacy-probe.zip\n")
-        self.dialog("全部", "y")   # probe だけ除外では実 zip が未除外になる
-        self.assertIn("wiki", self.config.read_text())
-        self.assertFalse((self.hub / ".goalie/backups").exists())
-        (self.hub / ".gitignore").write_text("/.goalie/\n")
         self.dialog("全部", "y")
         self.assertNotIn("wiki", self.config.read_text())
         self.assertTrue(list(self.hub.glob(".goalie/backups/*.zip")))
-
-    def test_backup_stops_when_ancestor_git_unconfirmed(self):
-        self.config.write_text(json.dumps({"posts": {"wiki": "secret"}}))
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)   # hub の祖先が Git 管理
-        real_run = setup_wizard.subprocess.run
-        def broken(*args, **kwargs):
-            if "rev-parse" in args[0]:
-                return subprocess.CompletedProcess(args[0], 128, b"", b"fatal")
-            return real_run(*args, **kwargs)
-        with patch.object(setup_wizard.subprocess, "run", broken):
-            output = self.dialog("全部", "y")
-        self.assertIn("Git の状態を確認できない", output)
-        self.assertIn("wiki", self.config.read_text())
-        self.assertFalse((self.hub / ".goalie/backups").exists())
+        self.assertFalse((self.hub / ".gitignore").exists())
 
     def test_backup_failure_and_alternate_execution(self):
         old = self.root / "goalie.py"

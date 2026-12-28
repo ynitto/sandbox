@@ -106,11 +106,9 @@ def _atomic_write(path: Path, data: bytes) -> None:
         temp.unlink(missing_ok=True)
 
 
-# Wiki は private/ を非共有領域とし、旧 Teams チャットの位置も保護する。
+# Git の除外は非共有の置き場所に限定する。投稿の取り込み・モデル利用の判定とは別。
 INBOX_IGNORE = ("/*", "!/.gitignore")
-WIKI_IGNORE = ("/private/", "/memory/", "/persona/", "/sources/teams/teams_chat_*/", "/sources/teams/teams_chat/")
-MIXED_VAULT_IGNORE = ("/agent/",)
-MIXED_HUB_IGNORE = ("/intake-old/", "/intake-restored/", "/raw-old/", "/.goalie/", "/.copilot-jobs/")
+WIKI_IGNORE = ("/private/",)
 
 
 # 読み手の最低限の契約として常に非共有にするもの（設定で緩められない。宣言の誤りでもモデルへ送らない）。
@@ -214,11 +212,6 @@ def _put(fields: dict, name: str, value: str, *, first: bool = False) -> None:
         fields.setdefault(name, value)
     else:
         fields[name] = value
-
-
-def private_chat(source: str, channel: str) -> bool:
-    """旧 Teams のチャットの位置か（Wiki の移行で、過去の写しを共有側へ出さないために使う）。"""
-    return forced_private(source, channel)
 
 
 def gitignore_content(root: Path, rules: tuple[str, ...]) -> tuple[Path, bytes, bytes]:
