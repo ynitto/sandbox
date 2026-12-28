@@ -122,6 +122,7 @@ DEFAULT_POLICY = {
     "approval_expire_days": 7,
     "quiet_hours": "",
     "wake_per_day": 24,
+    "wake_per_hour": 6,
     "workspace_wake_per_day": 0,
     "delegation": {
         "ask_auto_follow_hours": 0,
@@ -163,6 +164,8 @@ REVIEW_CONFIRMATIONS = (
     "確認", "確認しました", "OK", "ok",
 )
 SEEN_COMMENT_KEEP = 200
+SENT_COMMENT_KEEP = 50
+SENT_COMMENT_SEC = 24 * 3600    # 自分のコメントが通知で戻ってくるまで待つ時間
 ANSWER_RE = re.compile(r"^(q\d+)[ \t　:：]*(.*)$", re.S | re.I)
 QUIET_RE = re.compile(r"^\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*$")
 
@@ -827,6 +830,7 @@ def cmd_work(a) -> int:
 
 
 def workspace_status(ws: Path) -> int:
+    policy, ts = load_policy(ws), now_ts()
     try:
         with locked(ws):
             index = load_index(ws)
@@ -855,6 +859,7 @@ def workspace_status(ws: Path) -> int:
                 running = "はい" if state.get("inflight") else "いいえ"
                 print(f"  返事待ちの質問: {unanswered} 件、承認待ち: {pending} 件、次に起きる: {next_wake}、"
                       f"届いている出来事: {inbox} 件、取りかかり中: {running}")
+                print(f"  起きた回数: {wake_usage(state, policy, ts)}")
                 checks = state.get("acceptance_checks", [])
                 if checks:
                     counts = Counter(check["status"] for check in checks)
@@ -1050,6 +1055,34 @@ def take_reply_send_answer(d: Path, state: dict, q: dict, answer: str, ts: float
                            "at": iso(ts), "via": "confirmed"}
 
 
+def comment_hash(text: str) -> str:
+    return hashlib.sha256(" ".join(text.split()).encode()).hexdigest()
+
+
+def remember_sent_comment(state: dict, text: str, ts: float) -> None:
+    """仕事の issue に出すコメントを覚える。返信の送信文にもなるので、本文には目印を付けない。"""
+    rows = state.get("sent_comments") or []
+    state["sent_comments"] = (rows + [{"hash": comment_hash(text), "ts": ts}])[-SENT_COMMENT_KEEP:]
+
+
+def take_own_comment(state: dict, text: str, ts: float) -> bool:
+    """自分が出したコメントが通知で戻ってきたものか。1 件につき 1 度だけ当てる。
+
+    人と同じアカウントで投稿していることがあるので、投稿者ではなく本文で見分ける。
+    承認・回答・完了の確認と読める本文は、人の返事を落とさないよう対象にしない。
+    """
+    body = text.strip()
+    if DECISION_RE.match(body) or ANSWER_RE.match(body) or body.rstrip("。．！!") in REVIEW_CONFIRMATIONS:
+        return False
+    digest = comment_hash(text)
+    rows = [row for row in state.get("sent_comments") or [] if ts - float(row["ts"]) < SENT_COMMENT_SEC]
+    hit = next((row for row in rows if row["hash"] == digest), None)
+    if hit is not None:
+        rows.remove(hit)
+    state["sent_comments"] = rows
+    return hit is not None
+
+
 def deliver_work_event(ws: Path, text: str, base: dict, ts: float, *,
                        work_id: str | None = None, issue: dict | None = None) -> str | None:
     key = issue_key(issue)
@@ -1083,6 +1116,11 @@ def deliver_work_event(ws: Path, text: str, base: dict, ts: float, *,
             if comment_id is not None and comment_id in seen:
                 if status != entry["status"]:
                     sync_work_index(ws, d, state, ts)
+                return None
+            if comment_id is not None and take_own_comment(state, text, ts):
+                state["seen_comment_ids"] = (seen + [comment_id])[-SEEN_COMMENT_KEEP:]
+                append_journal(d, {"kind": "event", "result": "own-comment", "id": comment_id}, ts)
+                save_state(d, state, metadata=d)
                 return None
             if status == "done":
                 result = "late"
@@ -1772,6 +1810,57 @@ def build_work_prompt(d: Path, state: dict, policy: dict, events: list[dict], re
     return "\n".join(out) + "\n"
 
 
+def recent_wakes(state: dict, ts: float) -> list[float]:
+    """直近 1 時間に起きた時刻（古い順）。"""
+    return sorted(float(t) for t in state.get("recent_wakes") or [] if ts - 3600 < float(t) <= ts)
+
+
+def record_wake(state: dict, ts: float) -> None:
+    day = today(ts)
+    state["wakes"] = {day: int((state.get("wakes") or {}).get(day) or 0) + 1}   # 今日の分だけ残す
+    state["recent_wakes"] = recent_wakes(state, ts) + [ts]
+
+
+def wake_limited(d: Path, state: dict, policy: dict, reasons: list[str], ts: float) -> bool:
+    """起きる回数の上限に達しているか。止めたら 1 度だけ記録し、待っている用件があれば人にも知らせる。
+
+    1 時間の上限は、相手の自動返信と続けて起こし合ったときに、その日の回数を使い切る前に止めるためのもの。
+    出来事は inbox に残るので、上限が明けた後の tick で続きから進む。
+    """
+    day = today(ts)
+    limit = int(policy.get("wake_per_day") or 0)
+    if limit and int((state.get("wakes") or {}).get(day) or 0) >= limit:
+        if state.get("budget_noted") != day:
+            state["budget_noted"] = day
+            append_journal(d, {"kind": "tick", "result": "budget", "why": f"今日は {limit} 回起きたので止める"}, ts)
+        if reasons != ["proactive"] and state.get("budget_told") != day:
+            state["budget_told"] = day
+            state["held"].append(f"今日は上限の {limit} 回起きたので、続きは明日進めます。届いている用件は残しています。")
+        return True
+    hourly = int(policy.get("wake_per_hour") or 0)
+    recent = recent_wakes(state, ts)
+    if hourly <= 0 or len(recent) < hourly:
+        return False
+    if reasons == ["proactive"]:
+        return True
+    resume = recent[-hourly] + 3600
+    if float(state.get("hourly_noted") or 0) <= ts:
+        state["hourly_noted"] = resume
+        append_journal(d, {"kind": "tick", "result": "hourly-budget", "resume": iso(resume),
+                           "why": f"1 時間に {hourly} 回起きたので止める"}, ts)
+        clock = dt.datetime.fromtimestamp(resume).strftime("%H:%M")
+        state["held"].append(f"1 時間に {hourly} 回起きたので、{clock} ごろまで止めます。届いている用件は残しています。"
+                             "自動の返信と続けてやりとりしていないか確かめてください。")
+    return True
+
+
+def wake_usage(state: dict, policy: dict, ts: float) -> str:
+    def part(count: int, limit) -> str:
+        return f"{count}/{int(limit)} 回" if int(limit or 0) > 0 else f"{count} 回"
+    return (f"直近 1 時間 {part(len(recent_wakes(state, ts)), policy.get('wake_per_hour'))}、"
+            f"今日 {part(int((state.get('wakes') or {}).get(today(ts)) or 0), policy.get('wake_per_day'))}")
+
+
 def cmd_tick(a) -> int:
     d = Path(a.dir)
     ts = a.now if a.now is not None else now_ts()
@@ -1805,13 +1894,7 @@ def _tick(d: Path, ts: float) -> int:
         save_state(d, state)
         return EXIT_OK
 
-    day = today(ts)
-    used = int((state.get("wakes") or {}).get(day) or 0)
-    limit = int(policy.get("wake_per_day") or 0)
-    if limit and used >= limit:
-        if state.get("budget_noted") != day:
-            state["budget_noted"] = day
-            append_journal(d, {"kind": "tick", "result": "budget", "why": f"今日は {limit} 回起きたので止める"}, ts)
+    if wake_limited(d, state, policy, reasons, ts):
         save_state(d, state)
         return EXIT_OK
 
@@ -1860,10 +1943,11 @@ def _tick(d: Path, ts: float) -> int:
         prompt = build_prompt(d, state, policy, events, reasons, ts)
     (d / WORK / "prompt.md").write_text(prompt, encoding="utf-8")
     state.pop("discovery_outbox", None)
-    state["wakes"] = {day: used + 1}              # 今日の分だけ残す
+    record_wake(state, ts)
     state["last_wake"] = iso(ts)
     state["last_wake_ts"] = ts
     if reasons == ["proactive"]:
+        day = today(ts)
         state["proactive"] = {day: int((state.get("proactive") or {}).get(day) or 0) + 1}
     if "due" in reasons:
         state["next_wake"] = None
@@ -2016,15 +2100,10 @@ def _tick_work(d: Path, ts: float, *, prefix: str = "") -> bool:
         if not reasons:
             return False
 
-        day = today(ts)
-        used = int((state.get("wakes") or {}).get(day) or 0)
-        limit = int(policy.get("wake_per_day") or 0)
-        if limit and used >= limit:
-            if state.get("budget_noted") != day:
-                state["budget_noted"] = day
-                append_journal(d, {"kind": "tick", "result": "budget", "why": f"今日は {limit} 回起きたので止める"}, ts)
-                save_state(d, state)
+        if wake_limited(d, state, policy, reasons, ts):
+            save_state(d, state)
             return False
+        day = today(ts)
         total = workspace.get("wakes", {}).get(day, {}).get("count", 0)
         workspace_limit = int(policy.get("workspace_wake_per_day") or 0)
         if workspace_limit > 0 and total >= workspace_limit:
@@ -2037,7 +2116,7 @@ def _tick_work(d: Path, ts: float, *, prefix: str = "") -> bool:
         (folder / "prompt.md").write_text(prompt, encoding="utf-8")
         for p in files:
             os.replace(p, folder / "inflight" / p.name)
-        state["wakes"] = {day: used + 1}
+        record_wake(state, ts)
         state["last_wake"] = iso(ts)
         state["last_wake_ts"] = ts
         if reasons == ["proactive"]:
@@ -3256,13 +3335,15 @@ def _act(d: Path, ts: float, *, ws: Path | None = None) -> int:
                 reply_send["held"] = True         # 送信文が保留に回った印（次回の中断判定で使う）
             state["held"].extend(comments)        # 静かにする時間帯は溜めて、明けてから書く
             comments = []
+        address = addr(state)
+        heading = f"{address[:-1]}より】\n\n" if address else ""
+        text = heading + "\n\n".join(comments) + "\n"
+        if comments and not address:
+            remember_sent_comment(state, text, ts)
         save_state(d, state)
 
         if comments:
             comment_file = meta_path(d) / "hub-comment.txt"
-            address = addr(state)
-            heading = f"{address[:-1]}より】\n\n" if address else ""
-            text = heading + "\n\n".join(comments) + "\n"
             comment_file.write_text(text, encoding="utf-8")
             if reply_send.get("status") == "sending" and reply_send.get("comment") in comments:
                 reply_send["status"] = "sent"
@@ -6931,6 +7012,7 @@ def cmd_status(a) -> int:
     print(f"状態: {state.get('status')}")
     print(f"最後に起きた: {state.get('last_wake') or 'まだ'}")
     print(f"次に起きる: {iso(float(nxt)) if nxt is not None else '返事が来たとき'}")
+    print(f"起きた回数: {wake_usage(state, load_policy(d), now_ts())}")
     print(f"届いている出来事: {len(sorted_files(d / 'inbox', '.json'))} 件")
     print(f"取りかかり中: {'はい' if state.get('inflight') or job_busy(d) else 'いいえ'}")
     pending = [x for x in state.get("approvals") or [] if x.get("status") == "pending"]

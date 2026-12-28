@@ -181,6 +181,7 @@ class RoutineTest(unittest.TestCase):
         return report["findings"]
 
     def finish_months(self, *results):
+        self.set_policy(wake_per_hour=0)   # 何か月分もの実行を短い時間に詰めて流す
         ids = []
         first_month = self.registry()["monthly-report"]["runs"]
         for index, (ok, final) in enumerate(results, first_month):

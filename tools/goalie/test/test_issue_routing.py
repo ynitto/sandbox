@@ -96,6 +96,37 @@ class IssueRoutingTest(unittest.TestCase):
         self.change("出来事", comment_id=200)
         self.assertEqual(self.state()["seen_comment_ids"], list(range(1, 201)))
 
+    def sent(self, body, ts=None):
+        """仕事が issue に出したコメントの本文。"""
+        state = self.state()
+        state["held"].append(body)
+        goalie.save_state(self.folder, state)
+        goalie._act_work(self.folder, goalie.now_ts() if ts is None else ts)
+        return (self.folder / "hub-comment.txt").read_text(encoding="utf-8")
+
+    def test_own_comment_does_not_wake_the_work(self):
+        text = self.sent("下書きを置きました。\n\n確認をお願いします")
+        # 取得元が改行や末尾の空白を変えても見分ける
+        self.assertEqual(self.change(text.replace("\n", "\r\n").strip(), comment_id=30), "")
+        self.assertEqual(self.change(text, comment_id=30), "")       # 同じ通知の再送
+        self.assertEqual(self.inbox(), [])
+        self.assertEqual([r["result"] for r in self.journal() if r["kind"] == "event"], ["own-comment"])
+        # 人が同じ文を後から書いたら、ふつうの出来事として受ける
+        self.assertEqual(self.change(text, comment_id=31), "受けました: event")
+
+    def test_own_comment_after_done_is_not_unhandled(self):
+        text = self.sent("完了しました。結果は共有フォルダにあります")
+        self.change_state(status="done")
+        self.assertEqual(self.change(text), "")
+        self.assertFalse(self.entry().get("unhandled"))
+
+    def test_old_or_reply_like_text_is_taken_as_a_reply(self):
+        old = self.sent("前日の報告", ts=goalie.now_ts() - goalie.SENT_COMMENT_SEC - 1)
+        self.assertEqual(self.change(old, comment_id=40), "受けました: event")
+        confirmed = self.sent("確認しました。")
+        self.change_state(status="review")
+        self.assertEqual(self.change(confirmed, comment_id=41), "受けました: done")
+
     def test_late_comment_is_recorded_once_after_archive(self):
         self.change_state(status="done")
         self.cli("work", "archive", "--dir", str(self.ws), "--id", self.work)
