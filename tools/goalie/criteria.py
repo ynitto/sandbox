@@ -234,13 +234,18 @@ def select(ws: Path, judgments: list[dict], query: str, private: bool, limit: in
     return [row for _, row in scored[:limit]]
 
 
+def guidance_lines(card: dict) -> list[str]:
+    """仕事の巡回と「今日」で、判断の適用条件と例外を同じ順に示す。"""
+    return [f"  {name}: {' '.join(card[key].split())}" for name, key in
+            (("条件", "条件"), ("判断", "decision"), ("例外", "例外"), ("未確認", "未確認"))]
+
+
 def prompt_lines(selected: list[dict]) -> list[str]:
     out = ["", "## 承認済みの判断基準"]
     for row in selected:
         card = row["card"]
         out.append(f"- [{row['id']}] {card['title']}")
-        out += [f"  {name}: {' '.join(card[key].split())}" for name, key in
-                (("条件", "条件"), ("判断", "decision"), ("例外", "例外"), ("未確認", "未確認"))]
+        out.extend(guidance_lines(card))
     return out + [
         "条件に当てはまり、例外に当たらないときだけ使ってください。未確認の点に触れるときは ask を出してください。",
         '基準に従った ask と act には "criteria": ["<ID>"] を付けてください。',

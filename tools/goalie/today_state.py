@@ -55,6 +55,36 @@ class TodayState:
                 PRIMARY KEY (candidate_id, version)
             )""")
 
+            db.execute("CREATE TABLE IF NOT EXISTS initial_scopes (scope TEXT PRIMARY KEY)")
+            db.execute("""CREATE TABLE IF NOT EXISTS initial_items (
+                source_id TEXT PRIMARY KEY, revision TEXT NOT NULL
+            )""")
+
+            db.execute("""CREATE TABLE IF NOT EXISTS reviewed_items (
+                source_id TEXT PRIMARY KEY, revision TEXT NOT NULL
+            )""")
+
+    def initial_items(self, items, committed):
+        """初回に見た古い版だけを除く。全件を小さな候補 JSON に書かない。"""
+        with self._transaction() as db:
+            # 最後の候補確定と一緒に保存された版だけを取り込む。途中終了しても同じ値を再適用できる。
+            db.executemany("""INSERT INTO reviewed_items VALUES (?, ?)
+                               ON CONFLICT(source_id) DO UPDATE SET revision=excluded.revision
+                               WHERE revision<>excluded.revision""", committed.items())
+            known = {row[0] for row in db.execute("SELECT scope FROM initial_scopes")}
+            scopes = {scope for scope, *_ in items} - known
+            db.executemany("INSERT INTO initial_scopes VALUES (?)", [(key,) for key in scopes])
+            db.executemany("INSERT INTO initial_items VALUES (?, ?)",
+                           [(ref, rev) for scope, ref, rev, old in items if scope in scopes and old])
+            ignored = dict(db.execute("SELECT source_id,revision FROM initial_items"))
+            # 一度変更されたら、最初の内容に戻っても新しい版として扱う。
+            changed = [ref for _, ref, rev, old in items
+                       if ref in ignored and (not old or rev != ignored[ref])]
+            db.executemany("DELETE FROM initial_items WHERE source_id=?", [(key,) for key in changed])
+            reviewed = dict(db.execute("SELECT source_id,revision FROM reviewed_items"))
+            return set(ignored).difference(changed) | {
+                ref for _, ref, rev, _ in items if reviewed.get(ref) == rev}
+
     def dismissed(self) -> set[tuple[str, str]]:
         with self._transaction(write=False) as db:
             return {tuple(row) for row in db.execute("SELECT candidate_id, version FROM dismissed")}

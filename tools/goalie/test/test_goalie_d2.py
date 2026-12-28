@@ -87,6 +87,21 @@ class ProactiveTest(Base):
         self.act(T0 + 7300)
         self.assertEqual(self.tick(T0 + 3 * 3601 + 100), "")   # 1 日 2 回まで
 
+    def test_no_new_question_or_repeat_preparation_until_input_changes(self):
+        state = self.state()
+        question = {"kind": "ask", "question": "採用しますか", "recommendation": "採用", "reason": "要確認"}
+        goalie.handle(self.d, state, {}, question, T0, [], [], proactive=True)
+        self.assertIs(state["questions"][0]["auto_follow"], False)
+        goalie.save_state(self.d, state)
+        self.assertEqual(self.tick(T0 + 3601), "wake: proactive")
+        self.propose(question, {"kind": "note", "body": "共通の根拠を確認"})
+        self.act(T0 + 3601)
+        self.assertEqual(len(self.state()["questions"]), 1)
+        self.assertEqual(self.tick(T0 + 21 * 86400), "")
+        state = self.state()
+        state["last_event_ts"] = T0 + 2 * 86400
+        self.assertEqual(goalie.proactive_reason(state, goalie.load_policy(self.d), T0 + 21 * 86400), ["proactive"])
+
     def test_recent_reply_delays(self):
         run("posts", "event", "--dir", str(self.d), "--text", "続けて")
         self.assertEqual(self.tick(T0 + 60), "wake: events")

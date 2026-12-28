@@ -165,10 +165,20 @@ views:
       - formula.shown_status
       - formula.when
   - type: table
+    name: "相手待ち"
+    filters:
+      and:
+        - 'category == "出来事" && status == "未完了" && direction == "相手の回答待ち"'
+        - 'if(propose_status, false, true)'
+    order:
+      - file.name
+      - summary
+      - formula.when
+  - type: table
     name: "方向性あり"
     filters:
       and:
-        - 'category == "出来事" && status == "未完了" && direction && seen != true'
+        - 'category == "出来事" && status == "未完了" && direction && direction != "相手の回答待ち" && seen != true'
         - 'if(propose_status, false, true)'
     sort:
       - property: formula.when

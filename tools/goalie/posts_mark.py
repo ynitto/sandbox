@@ -158,7 +158,7 @@ def _marked(item: dict) -> bool:
     return bool(item["assignee"]) and bool(item["due_at"]) and (item["needs_reply"] or item.get("reply_declared"))
 
 
-def candidates(items: list[dict], ledger: dict, limit: int = MAX_ITEMS) -> list[dict]:
+def candidates(items: list[dict], ledger: dict, limit: int = MAX_ITEMS, *, me=()) -> list[dict]:
     """まだ判定していない未完了の投稿。集約マークダウンで 3 つの印が全部そろった投稿は飛ばす。"""
     out = []
     for item in items:
@@ -169,12 +169,14 @@ def candidates(items: list[dict], ledger: dict, limit: int = MAX_ITEMS) -> list[
         if _marked(item):
             continue
         key = key_of(item["identity"], item["body_hash"])
-        if key in ledger["processed"]:
+        context = posts.mark_context(item, me)
+        previous = ledger["processed"].get(key)
+        if previous and previous.get("context", context) == context:
             continue
         out.append({
             "id": f"i{len(out) + 1}", "identity": item["identity"], "path": item["path"],
             "visibility": item["visibility"], "body_hash": item["body_hash"], "title": item["title"],
-            "source": item["source"], "received": item.get("posted_at", ""), "body": item["body"].strip(),
+            "source": item["source"], "context": context, "author": item["author"], "received": item.get("posted_at", ""), "body": item["body"].strip(),
         })
         if len(out) >= limit:
             break
@@ -186,12 +188,13 @@ def candidates(items: list[dict], ledger: dict, limit: int = MAX_ITEMS) -> list[
 def build_prompt(batch_id: str, items: list[dict], me: list[str], today: dt.date, nonce: str) -> str:
     who = "、".join(json.dumps(name, ensure_ascii=False) for name in me) if me else "（名前の指定なし。宛先が「あなた」「自分」なら本人とみなす）"
     out = [
-        "投稿の候補作成（印付け）です。下の各項目を読み、本人にとっての次の 3 点だけを判定してください。",
+        "投稿の候補作成（印付け）です。下の各項目を読み、本人にとっての次の項目だけを判定してください。",
         "",
         f"- 本人の呼び名: {who}",
         f"- 今日の日付: {today.isoformat()}",
         "- assignee: 本人が対応・作業を求められている、または本人の担当と明記されていれば \"self\"、それ以外は \"\"",
-        "- due_at: 本人の対応に期限があれば YYYY-MM-DD。相対表現（明日・来週金曜など）は受信日（無ければ今日）から計算する。無ければ \"\"",
+        "- due_at: 明示の期限は YYYY-MM-DD。今日・明日・明後日・来週金曜などは原文通り返す。曖昧な期限、営業日、期限なしは空文字",
+        "- follow_up: 発言者が本人で、自分で引き受けた約束は promised、他の人へ依頼し返事待ちなら waiting、それ以外は空文字。引用は除く",
         "- needs_reply: 本人への質問・確認・依頼で返信を待っていれば true、それ以外は false",
         "- why: 判定の根拠を 60 字以内の日本語で。本文の文をそのまま写さない",
         "",
@@ -203,12 +206,12 @@ def build_prompt(batch_id: str, items: list[dict], me: list[str], today: dt.date
         "",
         "報告の最後の 1 行に、次の形の JSON を 1 行で書いてください（全項目を 1 回ずつ。ほかの行は自由）:",
         json.dumps({"batch_id": batch_id, "items": [
-            {"id": "i1", "assignee": "self", "due_at": "2026-12-24", "needs_reply": True, "why": "…"}]},
+            {"id": "i1", "assignee": "self", "due_at": "明日", "needs_reply": True, "follow_up": "", "why": "…"}]},
             ensure_ascii=False),
         "",
     ]
     for item in items:
-        header = json.dumps({"title": item["title"], "source": item["source"], "received": item["received"]},
+        header = json.dumps({"title": item["title"], "source": item["source"], "author": item.get("author", ""), "received": item["received"]},
                             ensure_ascii=False)
         body = item["body"]
         if len(body) > MAX_BODY:
@@ -219,6 +222,25 @@ def build_prompt(batch_id: str, items: list[dict], me: list[str], today: dt.date
 
 
 # ---------------------------------------------------------------- 結果の検証
+
+RELATIVE = re.compile(r"今日|明日|明後日|来週[月火水木金土日]曜(?:日)?")
+
+
+def resolve_deadline(value, item):
+    if not RELATIVE.fullmatch(value):
+        return value
+    if value not in item["body"]:
+        return ""
+    try:
+        day = dt.datetime.fromisoformat(item["posted_at"].replace("Z", "+00:00")).date()
+        if value.startswith("来週"):
+            offset = 7 - day.weekday() + "月火水木金土日".index(value[2])
+        else:
+            offset = ("今日", "明日", "明後日").index(value)
+        return (day + dt.timedelta(days=offset)).isoformat()
+    except (ValueError, KeyError, OverflowError):
+        return ""
+
 
 def parse_answer(report: str, batch_id: str, ids: set[str]) -> dict[str, dict]:
     """報告の最後の JSON 行（```json の囲みも可）を読み、項目ごとの印を返す。不正なら ValueError。"""
@@ -244,7 +266,10 @@ def parse_answer(report: str, batch_id: str, ids: set[str]) -> dict[str, dict]:
         assignee, due, reply = row.get("assignee", ""), row.get("due_at", ""), row.get("needs_reply", False)
         if assignee not in ("self", "") or not isinstance(reply, bool) or not isinstance(due, str):
             raise ValueError(f"{row['id']} の値が不正です")
-        if due:
+        follow_up = row.get("follow_up", "")
+        if follow_up not in ("", "promised", "waiting"):
+            raise ValueError("約束の種類が不正です")
+        if due and not RELATIVE.fullmatch(due):
             if not DATE.match(due):
                 raise ValueError(f"{row['id']} の due_at が日付ではありません")
             try:
@@ -253,7 +278,7 @@ def parse_answer(report: str, batch_id: str, ids: set[str]) -> dict[str, dict]:
                 raise ValueError(f"{row['id']} の due_at が日付ではありません") from exc
         why = row.get("why", "")
         why = " ".join(why.split())[:80] if isinstance(why, str) else ""
-        marks[row["id"]] = {"assignee": assignee, "due_at": due, "needs_reply": reply, "why": why}
+        marks[row["id"]] = {"assignee": assignee, "due_at": due, "needs_reply": reply, "why": why, "follow_up": follow_up}
     if set(marks) != ids:
         raise ValueError("判定のない項目があります")
     return marks
@@ -273,6 +298,10 @@ def apply_marks(ledger: dict, current: dict, pending_item: dict, mark: dict, sta
     if item["body_hash"] != pending_item["body_hash"]:
         return "changed"
     wanted = {}
+    if pending_item.get("mine") and mark.get("follow_up"):
+        wanted["follow_up"] = mark["follow_up"]
+        if mark["follow_up"] == "promised" and not item["assignee"]:
+            wanted["assignee"] = "self"
     if mark["assignee"] == "self" and not item["assignee"]:
         wanted["assignee"] = "self"
     if mark["due_at"] and not item["due_at"]:
@@ -284,7 +313,10 @@ def apply_marks(ledger: dict, current: dict, pending_item: dict, mark: dict, sta
     previous = ledger["marks"].get(item["identity"], {})
     if not isinstance(previous, dict) or previous.get("body_hash") != item["body_hash"]:
         previous = {}
+    if previous.get("context") != pending_item.get("context"):
+        previous = {}
     ledger["marks"][item["identity"]] = {
+        "context": pending_item.get("context"),
         **previous,
         "body_hash": item["body_hash"], "at": stamp, "marked_by": "copilot",
         "visibility": posts.visibility(item, pending_item, previous), **wanted,
@@ -320,7 +352,7 @@ def _fail(hub, ledger: dict, pending: dict, reason: str, stamp: str) -> int:
         key = key_of(item["identity"], item["body_hash"])
         count = int(ledger["attempts"].get(key, 0)) + 1
         if count >= MAX_ATTEMPTS:
-            ledger["processed"][key] = {"at": stamp, "result": "failed", "batch_id": pending["batch_id"],
+            ledger["processed"][key] = {"at": stamp, "context": item.get("context"), "result": "failed", "batch_id": pending["batch_id"],
                                         "reason": reason[:120], "visibility": posts.visibility(item)}
             ledger["attempts"].pop(key, None)
             given_up += 1
@@ -330,7 +362,7 @@ def _fail(hub, ledger: dict, pending: dict, reason: str, stamp: str) -> int:
     return given_up
 
 
-def collect(hub: Path, ledger: dict, now: dt.datetime) -> dict:
+def collect(hub: Path, ledger: dict, now: dt.datetime, me=()) -> dict:
     """置いたバッチの結果を取り込む。まだなら何もしない。"""
     pending = ledger.get("pending")
     summary = {"state": "none"}
@@ -378,18 +410,26 @@ def collect(hub: Path, ledger: dict, now: dt.datetime) -> dict:
     counts = {"marked": 0, "none": 0, "changed": 0, "gone": 0}
     snapshot = posts.guard_snapshot(hub)
     current = snapshot.get("items", {})
+    configured = posts.read_config(hub).get("me") or []
     for item in pending["items"]:
         verdict = _check(hub, item, snapshot)
         if verdict != "ok":
             counts["gone" if verdict == "missing" else "changed"] += 1
             continue
         mark = marks[item["id"]]
-        outcome = apply_marks(ledger, current, item, mark, stamp)
+        actual = current[item["identity"]]
+        if item.get("context") and item["context"] != posts.mark_context(actual, me):
+            counts["changed"] += 1
+            continue
+        mark["due_at"] = resolve_deadline(mark["due_at"], actual)
+        # --me はその判定の本人名。読み出し側ではハブの設定が変わるまで結果を使う。
+        applied = dict(item, context=posts.mark_context(actual, configured)) if item.get("context") else item
+        outcome = apply_marks(ledger, current, applied, mark, stamp)
         counts[outcome] += 1
         key = key_of(item["identity"], item["body_hash"])
         ledger["attempts"].pop(key, None)
         if outcome in ("marked", "none"):
-            entry = {"at": stamp, "result": outcome, "batch_id": pending["batch_id"], "why": mark["why"],
+            entry = {"at": stamp, "context": item.get("context"), "result": outcome, "batch_id": pending["batch_id"], "why": mark["why"],
                      "visibility": posts.visibility(item, current[item["identity"]])}
             entry.update({name: mark[name] for name in MARK_KEYS if mark[name]})
             ledger["processed"][key] = entry
@@ -400,7 +440,10 @@ def collect(hub: Path, ledger: dict, now: dt.datetime) -> dict:
 def submit(hub: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int) -> dict:
     if ledger.get("pending"):
         return {"state": "busy"}
-    items = candidates(posts.model_items(hub), ledger, limit)
+    items = candidates(posts.model_items(hub), ledger, limit, me=me)
+    names = {name.strip().casefold() for name in me if name.strip()}
+    for item in items:
+        item["mine"] = item["author"].strip().casefold() in names
     if not items:
         return {"state": "empty"}
     keys = [key_of(item["identity"], item["body_hash"]) for item in items]
@@ -410,7 +453,7 @@ def submit(hub: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int)
     job_id = runner.new_job_id(LABEL)
     ledger["pending"] = {
         "batch_id": batch_id, "job_id": job_id, "submitted_at": now.isoformat(timespec="seconds"), "sending": True,
-        "items": [{key: item[key] for key in ("id", "identity", "path", "body_hash", "title", "visibility")} for item in items],
+        "items": [{key: item[key] for key in ("id", "identity", "path", "body_hash", "title", "visibility", "mine", "context")} for item in items],
     }
     # 送る前に「この ID で送る」を残す。送った直後に止められても、次の回は受け箱を照合してから決める。
     save_ledger(hub, ledger)
@@ -428,10 +471,11 @@ def run(hub: Path, me: list[str] | None = None, limit: int = MAX_ITEMS, now: dt.
         raise ValueError(f"{hub / posts.CONFIG} の posts に集約マークダウンの置き場所（public・private）がありません。"
                          "初期設定で置き場所を決めてください")
     now = now or _now()
+    me = me or posts.read_config(hub).get("me") or []
     with LedgerLock(hub):
         ledger = load_ledger(hub)
-        collected = collect(hub, ledger, now)
-        submitted = submit(hub, ledger, now, me or [], limit)
+        collected = collect(hub, ledger, now, me)
+        submitted = submit(hub, ledger, now, me, limit)
         save_ledger(hub, ledger)
     return {"collected": collected, "submitted": submitted}
 
@@ -473,7 +517,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "preview":
             ledger = load_ledger(hub)
-            items = candidates(posts.model_items(hub), ledger, args.max_items)
+            items = candidates(posts.model_items(hub), ledger, args.max_items, me=posts.read_config(hub).get("me") or [])
             for item in items:
                 print(f"{item['identity']}\t{item['title']}")
             if not items:

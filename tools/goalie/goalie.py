@@ -1254,10 +1254,23 @@ def wake_reasons(d: Path, state: dict, ts: float) -> "list[str]":
     return reasons
 
 
+def waiting_context(state: dict) -> str:
+    """本人待ちで再利用できる準備を、日付・起動・自動メモとは独立に識別する。"""
+    questions = [q["id"] for q in state.get("questions", []) if not q.get("answered_at")]
+    approvals = [a["id"] for a in state.get("approvals", []) if a.get("status") == "pending"]
+    if not questions and not approvals:
+        return ""
+    data = [questions, approvals, state.get("last_event_ts"), state.get("acceptance_checks")]
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
 def proactive_reason(state: dict, policy: dict, ts: float) -> "list[str]":
     """起こす理由が無いとき、手の空いた時間の調べもの（読み取りだけ）をさせるか。"""
     limit = int(policy.get("proactive_per_day") or 0)
     if limit <= 0 or state.get("status") != "active" or not state.get("last_wake") or state.get("routine"):
+        return []
+    waiting = waiting_context(state)
+    if waiting and (waiting == state.get("prepared_waiting") or (state.get("reply_send") or {}).get("status") == "unknown"):
         return []
     if int((state.get("proactive") or {}).get(today(ts)) or 0) >= limit:
         return []
@@ -1613,6 +1626,7 @@ def add_proactive_prompt(out: list[str], reasons: list[str], *, subject="目標"
         out.append(f"利用者はいまこの{subject}に触れていません。手が空いた時間に、読むだけで進められることを調べます。")
         out.append(f"- 読むのはこのフォルダと、許された資料だけ。ファイルを作ってよいのは {notes} と {proposals} だけ。")
         out.append("- 書ける提案は メモ（note）・質問（ask）・次に起きる時刻（wait）だけ。報告・コマンド・完了は書かない（書いても捨てられる）。")
+        out.append("- 本人の回答待ちなら、どの回答でも必要な未確認事項を1つだけ調べ、根拠をメモする。回答を推定しない。")
         out.append("- 調べることが無ければ、メモを 1 件だけ書いて終える。")
         out.append("")
 
@@ -1854,6 +1868,8 @@ def _tick(d: Path, ts: float) -> int:
     if "due" in reasons:
         state["next_wake"] = None
     state["inflight"] = {"since": ts, "reasons": reasons, "tries": int(state.get("pending_tries") or 0)}
+    if reasons == ["proactive"]:
+        state["inflight"]["waiting"] = waiting_context(state)
     if evaluation:
         state["inflight"].update(capability="propose", kind="discovery", evaluation_id=evaluation["id"])
     save_state(d, state)
@@ -2031,6 +2047,8 @@ def _tick_work(d: Path, ts: float, *, prefix: str = "") -> bool:
         wake_id = uuid.uuid4().hex
         state["inflight"] = {"since": ts, "reasons": reasons, "wake_id": wake_id,
                              "tries": int(state.get("pending_tries") or 0)}
+        if reasons == ["proactive"]:
+            state["inflight"]["waiting"] = waiting_context(state)
         save_state(d, state)
         record_workspace_wake(workspace, state["inflight"])
         write_json(workspace_file, workspace)
@@ -2714,6 +2732,8 @@ def handle(d: Path, state: dict, policy: dict, prop: dict, ts: float, comments: 
     kind = prop.get("kind")
     if kind == "propose":
         return {"result": "denied", "why": "対応する Discovery 評価がありません"}
+    if proactive and kind in ("ask", "wait") and waiting_context(state):
+        return {"result": "denied", "why": "本人の判断待ちのため準備のメモだけを受け付けます"}
     if proactive and kind not in PROACTIVE_KINDS:
         return {"result": "denied", "why": "調べものの回では、メモ・質問・時刻のほかは提案できない"}
     if kind == "note":
@@ -2779,6 +2799,8 @@ def handle(d: Path, state: dict, policy: dict, prop: dict, ts: float, comments: 
     if kind == "ask":
         if prop.get("tag") in ("pattern", "reply-send"):
             return {"result": "denied", "why": "pattern または reply の提案から確認を作成してください"}
+        if proactive:
+            prop = {**prop, "auto_follow": False}
         return handle_ask(state, prop, ts, comments)
     if kind == "pattern":
         return handle_pattern(state, prop, ts, comments)
@@ -3301,6 +3323,7 @@ def _take_proposals(d: Path, state: dict, policy: dict, ts: float, comments: "li
         return
 
     proactive = ((state.get("inflight") or {}).get("reasons") or []) == ["proactive"]
+    prepared = state["inflight"].get("waiting", "") if proactive else ""
     done_dir = meta_path(d) / "outbox-done"
     done_dir.mkdir(parents=True, exist_ok=True)
     for p in proposals:
@@ -3328,6 +3351,8 @@ def _take_proposals(d: Path, state: dict, policy: dict, ts: float, comments: "li
                     entry = {"result": "denied", "why": "Discovery 評価が正常終了していません"}
             elif isinstance(prop, dict):
                 entry = handle(d, state, policy, prop, ts, comments, to_run, proactive)
+                if prepared and prop.get("kind") == "note" and entry.get("result") == "done":
+                    state["prepared_waiting"] = prepared
             else:
                 entry, prop = {"result": "denied", "why": "JSON がオブジェクトでない"}, None
         if evaluating and "auto" in entry:
@@ -3522,7 +3547,15 @@ def receive_discovery(d: Path, policy: dict, inflight: dict, filename: str, prop
             if max_pending > 0 and sum(row.get("status") == "pending" for row in rows) >= max_pending:
                 return denied(f"承認待ちの提案が上限（{max_pending}件）に達しています")
             record["check"] = check_record("queued", proposal_digest(record), ts)
-        write_json(path, record)
+        import posts
+        if key := posts.proposal_reply(record):
+            import today_pilot
+            with posts.reply_lock(d):
+                if today_pilot.owns_reply(d, key) or any(posts.proposal_reply(row) == key for row in proposal_queue(d)):
+                    return denied("同じ版の返信は既に扱っています")
+                write_json(path, record)
+        else:
+            write_json(path, record)
         return receipt
     except (discovery.SOURCE_ERRORS + (routines.RoutineError,)) as e:
         return denied(f"Discovery の照合に失敗しました: {e}")

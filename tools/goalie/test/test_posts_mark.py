@@ -220,6 +220,33 @@ class PostsMarkTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 posts_mark.load_ledger(self.hub)
 
+    def test_manual_me_is_usable_until_hub_identity_changes(self):
+        self.post(author="別名")
+        posts_mark.run(self.hub, ["別名"], now=NOW)
+        self.answer(self.pending(), [dict(id="i1", follow_up="promised")])
+        posts_mark.run(self.hub, ["別名"], now=NOW)
+        self.assertEqual(self.item()["follow_up"], "promised")
+        fixtures.configure(self.hub, public=[self.root], me=["変更後"])
+        self.assertNotIn("follow_up", self.item())
+
+    def test_promise_deadline_uses_local_post_date_and_rechecks_author(self):
+        body = "明日までに見積りを回答します"
+        self.post(body=body, author="山田", posted_at="2026-11-01T23:58:00-08:00")
+        self.run_batch()
+        self.answer(self.pending(), [dict(id="i1", due_at="明日", follow_up="promised")])
+        self.run_batch()
+        item = self.item()
+        self.assertEqual((item["follow_up"], item["assignee"], item["due_at"]),
+                         ("promised", "self", "2026-11-02"))
+        self.post(body=body, author="別の人", posted_at="2026-11-03T09:00:00+09:00")
+        self.assertNotIn("follow_up", self.item())
+        self.assertEqual(self.item()["due_at"], "")
+        self.run_batch()
+        self.answer(self.pending(), [dict(id="i1", due_at="来週金曜", follow_up="promised")])
+        self.run_batch()
+        self.assertNotIn("follow_up", self.item())
+        self.assertEqual(self.item()["due_at"], "")
+
     def test_unmarked_posts_become_discovery_signals_without_touching_the_markdown(self):
         note = self.post("msg1", "山田さん、21日までに見積りを送ってもらえますか？", author="佐藤")
         fyi = self.post("fyi", "全体連絡です。来週は休業日があります。")

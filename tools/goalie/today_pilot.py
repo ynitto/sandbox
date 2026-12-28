@@ -73,6 +73,8 @@ def write_json(path, value):
 def prompt_version(row):
     material = [row["schema_version"], row["candidate_id"], row["kind"],
                 row["prompt"], row["source_revisions"]]
+    if row.get("criteria"):
+        material.append(row["criteria"])
     return hashlib.sha256(json.dumps(material, ensure_ascii=False, sort_keys=True,
                                       separators=(",", ":")).encode()).hexdigest()
 
@@ -158,7 +160,8 @@ class Pilot:
         rows = []
         if snapshot is None:
             snapshot = posts.guard_snapshot(self.hub)
-        for item in snapshot.get("items", {}).values():
+        for original in snapshot.get("items", {}).values():
+            item = dict(original, post_revision=original["content_hash"])
             if posts.guard(self.hub, [item["identity"]], snapshot=snapshot) == "private":
                 continue
             if item["source"] not in allowed or not item["external_id"]:
@@ -166,7 +169,27 @@ class Pilot:
             if excerpts:
                 # 集約マークダウンは 1 ファイルに複数投稿があるので、ファイルを読み直さず投稿の本文を使う。
                 item["excerpt"] = item["body"][:candidates.MAX_EXCERPT]
+            if item["visibility"] == "private" or item.get("marked_keys") or item.get("follow_up"):
+                marks = [item["content_hash"], item["assignee"], item["due_at"],
+                         item["needs_reply"], item.get("follow_up"), item["visibility"]]
+                item["content_hash"] = hashlib.sha256(json.dumps(marks).encode()).hexdigest()
+            # 投稿の処理済み判定と、承認を失効させる会話全体の版を分ける。
+            item["scan_revision"] = item["content_hash"]
             rows.append(item)
+        # 返信が別ファイル・別 ID でも同じ会話の旧確認を失効させる。
+        # 本文の連結や他スコープへの開示はしない。原本の版は書き換えない。
+        threads = {}
+        for item in rows:
+            if item.get("thread_id"):
+                key = posts.scoped_key(item["source"], item["scope"], item["thread_id"])
+                item["conversation"] = hashlib.sha256(key.encode()).hexdigest()
+                threads.setdefault(key, []).append(item)
+        for members in threads.values():
+            if len(members) > 1:
+                stamp = sorted((m["identity"], m["content_hash"], m["visibility"]) for m in members)
+                digest = hashlib.sha256(json.dumps(stamp).encode()).hexdigest()
+                for item in members:
+                    item["content_hash"] = hashlib.sha256((digest + item["content_hash"]).encode()).hexdigest()
         return rows
 
     def _current(self):
@@ -193,6 +216,52 @@ class Pilot:
             raise ValueError(f"max_unacted_offers は 0〜{MAX_LIVE} で指定してください")
         return limit
 
+    def _candidate_items(self, cat):
+        import feed_events
+        import obsidian_frontend as ob
+
+        items = self._items(excerpts=True)
+        if not items:
+            return []
+        config = read_json(layout.at(self.hub, ob.CONFIG), {})
+        feed_events.settings(config)  # フィード停止中も設定の型を検査する
+        hours = config.get("feed", {}).get("backfill_hours", feed_events.DEFAULTS["backfill_hours"])
+        horizon = self.now.timestamp() - hours * 3600
+        prior = cat["revisions"]
+        initial = []
+        for item in items:
+            ref = candidates.source_key(item)
+            scope = posts.scoped_key(item["source"], item["scope"], "")
+            initial.append((hashlib.sha256(scope.encode()).hexdigest(), ref, item["scan_revision"],
+                            ref not in prior and posts.initial_backlog(item, horizon)))
+        state = self.state()
+        ignored = state.initial_items(initial, prior)
+        # 基準を撤回した未依頼の候補は選び直す。既に実行・見送り・対応済みの分は再起案しない。
+        stale = [r for r in cat["rows"].values() if not self._criteria_current(r)]
+        if stale:
+            handled = state.dismissed() | {(j.candidate_id, j.version) for j in state.jobs()}
+            evidence = self._read_evidence()
+            for row in stale:
+                if ((row["candidate_id"], row["version"]) not in handled
+                        and not today_view.handled_for_kind(row, evidence)):
+                    ignored.difference_update(row["source_ids"])
+        due = self.now.astimezone().date().isoformat()
+
+        def priority(item):
+            deadline = item.get("due_at", "")[:10]
+            return (not (deadline and deadline <= due), item.get("assignee") != "self",
+                    not item.get("needs_reply"), deadline or "9999", feed_events.item_time(item), item["identity"])
+
+        pending = [item for item in items if candidates.source_key(item) not in ignored
+                   and item["status"].strip().lower() not in candidates.CLOSED]
+        pending.sort(key=priority)
+        # 高優先の投稿が続いても、待ちが最も長い投稿の枠を残す。
+        if len(pending) > candidates.MAX_PROPOSALS:
+            oldest = min(pending, key=feed_events.item_time)
+            if oldest not in pending[:candidates.MAX_PROPOSALS]:
+                pending.insert(candidates.MAX_PROPOSALS - 1, pending.pop(pending.index(oldest)))
+        return pending
+
     def _prepare(self):
         if self.cfg.get("prepare_candidates") is not True:
             return {"state": "candidate_preparation_off"}
@@ -206,7 +275,8 @@ class Pilot:
             previous = candidates.revisions(old["snapshot"])
             current = self._current()
             changed = self._known_change(previous, current)
-            if not changed and previous.keys() - current.keys():
+            if (not changed and previous.keys() - current.keys()
+                    and fresh_timestamp(old.get("prepared_at"), self.now, BATCH_TTL)):
                 return {"state": "held", "batch_id": old["batch_id"]}
             if changed or not fresh_timestamp(old.get("prepared_at"), self.now, BATCH_TTL):
                 self._withdraw("today-cand-" + old["batch_id"].removeprefix("today-batch-"))
@@ -225,9 +295,18 @@ class Pilot:
                 return {"state": "offer_backlog", "offers": len(offers), "limit": limit}
         if count >= cap:
             return {"state": "budget_limit"}
+        # 不在中に確認前の候補だけで台帳を埋めない。日次枠を消費する前に止める。
+        if len(cat["rows"]) >= MAX_LIVE - candidates.MAX_PROPOSALS:
+            state = self.state()
+            resolved = state.dismissed() | {(j.candidate_id, j.version) for j in state.jobs() if j.status in TERMINAL}
+            current = self._current()
+            live = sum((ref, row["version"]) not in resolved and self._criteria_current(row)
+                       and not self._known_change(row["source_revisions"], current) for ref, row in cat["rows"].items())
+            if live > MAX_LIVE - candidates.MAX_PROPOSALS:
+                return {"state": "offer_backlog", "offers": live, "limit": MAX_LIVE}
         allowed = self.cfg.get("sources", [])
-        snapshot = candidates.changed_snapshot(self._items(excerpts=True), cat["revisions"],
-                                               allowed_sources=allowed)
+        snapshot = candidates.changed_snapshot(self._candidate_items(cat), {},
+                                               allowed_sources=allowed, limit=candidates.MAX_PROPOSALS)
         if not snapshot:
             return {"state": "no_new_items"}
         # The same snapshot can be retried after a discard. A report must be
@@ -236,7 +315,7 @@ class Pilot:
         # Consume budget before making a batch visible, even if it is abandoned.
         write_json(self.catalog, {**cat, "window": today, "count": count + 1})
         write_json(self.pending, {"batch_id": batch_id, "day": today, "count": count+1,
-                                  "prepared_at": self.now.isoformat(), "snapshot": snapshot})
+                                  "prepared_at": self.now.isoformat(), "contract": 2, "snapshot": snapshot})
         return {"state": "prepared", "batch_id": batch_id}
 
     @locked
@@ -252,6 +331,14 @@ class Pilot:
     def model_prompt(self):
         return self._model_prompt()
 
+    @staticmethod
+    def _structured(data):
+        if "contract" not in data:
+            return False  # 更新前に依頼済みのバッチ
+        if data["contract"] != 2:
+            raise ValueError("未対応の候補形式です")
+        return True
+
     def _model_prompt(self):
         if self.cfg.get("prepare_candidates") is not True:
             raise ValueError("候補の作成は停止中です")
@@ -264,7 +351,7 @@ class Pilot:
             raise ValueError("待っているバッチが今の投稿と一致しません")
         if self._catalog().get("collected_batch") == data["batch_id"]:
             raise ValueError("このバッチは取り込み済みです")
-        return candidates.build_prompt(data["batch_id"], data["snapshot"])
+        return candidates.build_prompt(data["batch_id"], data["snapshot"], structured=self._structured(data))
 
     @staticmethod
     def _matches(revisions, current):
@@ -291,22 +378,80 @@ class Pilot:
         cat = self._catalog()
         if cat.get("collected_batch") == data["batch_id"]:
             raise ValueError("このバッチは取り込み済みです")
-        checked = candidates.validate_proposals(report, data["snapshot"], work_id=data["batch_id"])
+        checked = candidates.validate_proposals(report, data["snapshot"], work_id=data["batch_id"],
+                                                structured=self._structured(data))
         current = self._current()
         revision = candidates.revisions(data["snapshot"])
         if not self._matches(revision, current):
             raise ValueError("待っている報告が今の投稿と一致しません")
         state = self.state()
+        if "contract" not in data:  # 更新前の prepare には SQLite への反映がない
+            state.initial_items([], cat["revisions"])
         resolved = state.dismissed() | {(j.candidate_id, j.version) for j in state.jobs() if j.status in TERMINAL}
         before = {}
         for key, row in cat["rows"].items():
-            if self._known_change(row["source_revisions"], current):
+            if self._known_change(row["source_revisions"], current) or not self._criteria_current(row):
                 state.observe(key, "!changed", False, False)
             elif (key, row["version"]) not in resolved:
                 before[key] = row
-        # First action per kind/evidence set in Today. Avoid near-duplicate offers.
+        if data.get("contract") == 2:
+            for row in checked:
+                self._apply_preferences(row)
+        # 会話に1件追加されても、確認済みの過去の投稿すべてを再起案しない。
+        reviewed = {ref: current[ref]["scan_revision"] for ref in revision}
+        # 返信の採用はフィード・Discovery と同じ排他で確定する。
+        with posts.reply_lock(self.hub):
+            return self._accept_candidates(checked, current, before, reviewed, data)
+
+    def _apply_preferences(self, row):
+        """承認済みの共有可能な判断だけを、本人が承認する依頼文に固定する。"""
+        import criteria
+        import goalie
+        if not goalie.is_workspace(self.hub) or not criteria.folder(self.hub).is_dir():
+            return
+        enabled, limit = criteria.config(goalie.load_policy(self.hub))
+        if not enabled or not limit:
+            return
+        judgments = goalie.sourced_work_judgments(self.hub)
+        selected = criteria.select(self.hub, judgments, row["title"] + " " + row["summary"],
+                                   False, min(2, limit), goalie.PRECEDENT_MIN_SIMILARITY)
+        for selected_row in selected:
+            card = selected_row["card"]
+            extra = "\n\n承認済みの判断基準（条件に合い、例外に当たらない場合のみ適用。権限は変更しない）\n"
+            extra += "\n".join(criteria.guidance_lines(card))
+            if candidates.valid_prompt(row["prompt"] + extra):
+                row["prompt"] += extra
+                row.setdefault("criteria", {})[selected_row["id"]] = criteria.digest(card)
+
+    def _criteria_current(self, row):
+        expected = row.get("criteria")
+        if not expected:
+            return True
+        import criteria
+        import goalie
+        if not goalie.is_workspace(self.hub):
+            return False
+        enabled, limit = criteria.config(goalie.load_policy(self.hub))
+        if not enabled or limit < len(expected):
+            return False
+        approved = {r["id"]: criteria.digest(r["card"])
+                    for r in criteria.rows(self.hub, goalie.sourced_work_judgments(self.hub))
+                    if r["status"] == "approved" and r["card"]["visibility"] == "public"}
+        return all(approved.get(k) == v for k, v in expected.items())
+
+    def _accept_candidates(self, checked, current, before, reviewed, data):
+        import goalie
+        owned = set()
+        if any(row["kind"] == "reply" for row in checked):
+            owned = {posts.proposal_reply(p) for p in goalie.proposal_queue(self.hub)}
         added = 0
         for row in checked:
+            if row["kind"] == "reply":
+                members = [current[ref] for ref in row["source_ids"]]
+                key = posts.reply_key({m["identity"]: m["post_revision"] for m in members})
+                if key in owned:
+                    continue
+                row["reply_key"] = key
             same = [k for k, r in before.items() if r["kind"] == row["kind"]
                     and r["source_ids"] == row["source_ids"]]
             if not same:
@@ -315,8 +460,8 @@ class Pilot:
                 added += 1
         if len(before) > MAX_LIVE:
             raise ValueError("未処理の候補が多すぎます。見ていない候補を捨てないよう止めました")
-        seen = {ref: version for ref, version in cat["revisions"].items() if ref in current}
-        write_json(self.catalog, {"rows": before, "revisions": {**seen, **revision},
+        # 前回までの確定分は次の prepare 時に SQLite に反映済み。今回の分だけを原子的に確定する。
+        write_json(self.catalog, {"rows": before, "revisions": reviewed,
                                   "window": data["day"], "count": data["count"],
                                   "collected_batch": data["batch_id"]})
         self.pending.unlink()
@@ -344,7 +489,8 @@ class Pilot:
     def _source_status(self, row, actual=None, record=None):
         ids = row["source_revisions"]
         actual = self._current() if actual is None else actual
-        match = self._matches(ids, actual)
+        valid = self._criteria_current(row)
+        match = self._matches(ids, actual) and valid
         if ids:
             import derivatives
             if derivatives.inbox_broken(self.hub):
@@ -360,7 +506,7 @@ class Pilot:
         done = bool(verified and fresh and status.get("done") is True)
         withdrawn = bool(verified and fresh and status.get("replied") is True)
         # Missing data or old evidence is a waiting condition, not a material change.
-        changed = self._known_change(ids, actual)
+        changed = not valid or self._known_change(ids, actual)
         return SourceStatus(match, verified, fresh, done, withdrawn, changed)
 
     def _refresh(self, state, row, actual=None, record=None, *, approving=False):
@@ -450,7 +596,8 @@ class Pilot:
 
     def _check_source(self, ref, version, outcome, checked_at):
         row = self._row(ref)
-        if row["version"] != version or not self._matches(row["source_revisions"], self._current()):
+        if (row["version"] != version or not self._criteria_current(row)
+                or not self._matches(row["source_revisions"], self._current())):
             raise ValueError("元の投稿か表示した版が変わりました")
         record = self._evidence_record()
         proofs = record.setdefault("candidates", {})
@@ -778,6 +925,13 @@ class Pilot:
         evidence = self._read_evidence()
         dismissed = state.dismissed()
         rows = [r for r in cat["rows"].values() if (r["candidate_id"], r["version"]) not in dismissed]
+
+        def priority(row):
+            sources = [now.get(ref) or {} for ref in row["source_ids"]]
+            deadlines = [item["due_at"][:10] for item in sources if item.get("due_at")]
+            return (min(deadlines, default="9999"), not any(item.get("assignee") == "self" for item in sources))
+
+        rows.sort(key=priority)
         verified = [r for r in rows if self._refresh(state, r, now, evidence)]
         snapshot = state.jobs()
         jobs = {(j.candidate_id, j.version): j.status for j in snapshot}
@@ -798,6 +952,24 @@ class Pilot:
 
 
 
+def owns_reply(hub, key):
+    """呼び出し元が reply_lock を持つ。実行許可には使わない。"""
+    if not key:
+        return False
+    path = layout.place(hub, "today-pilot") / "catalog.json"
+    if not path.exists():
+        return False
+    cfg = stages.read_config(hub).get("today_pilot")
+    if not isinstance(cfg, dict) or cfg.get("enabled") is not True or cfg.get("private_hub") is not True:
+        return False
+    pilot = Pilot(hub)
+    for row in pilot._catalog()["rows"].values():
+        if row["kind"] == "reply" and row.get("reply_key") == key:
+            return (pilot._criteria_current(row)
+                    and pilot._matches(row["source_revisions"], pilot._current()))
+    return False
+
+
 def may_claim(box, box_id, now):
     """Read-only claim guard. Unavailable config/evidence holds only Today's own jobs."""
     try:
@@ -809,6 +981,7 @@ def may_claim(box, box_id, now):
             entry = ledger["batch"]
             batch = read_json(p.pending)
             return (p.cfg.get("prepare_candidates") is True and bool(batch and entry)
+                    and ("contract" not in batch or batch["contract"] == 2)
                     and entry["job_id"] == box_id and entry["batch_id"] == batch["batch_id"]
                     and fresh_timestamp(batch.get("prepared_at"), p.now, BATCH_TTL)
                     and p._catalog().get("collected_batch") != batch["batch_id"]
