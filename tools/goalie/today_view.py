@@ -11,6 +11,7 @@ from pathlib import Path
 
 import layout
 import re
+import sys
 from urllib.parse import urlsplit
 
 import posts
@@ -30,7 +31,7 @@ CHECK_CONTROL = re.compile(
     r"""today_check_([0-9a-f]{32}):[ \t]*["']?([0-9a-f]{64}):([0-9]{1,12}):(open|replied|done)["']?[ \t]*\Z""")
 CANCEL_CONTROL = re.compile(
     r"""today_cancel_([0-9a-f]{32}):[ \t]*["']?([0-9a-f]{32})["']?[ \t]*\Z""")
-UI_PROPERTY = re.compile(r"^(?:today_(?:ok|check|cancel)_[0-9a-f]{32}|goalie_today_pilot)[ \t]*:")
+UI_PROPERTY = re.compile(r"^(?:today_(?:ok|check|cancel)_[0-9a-f]{32}|today_judgment|goalie_today_pilot)[ \t]*:")
 
 def source_url(value, allowed):
     if (not isinstance(value, str) or len(value) > 1500
@@ -63,7 +64,7 @@ class NoteSnapshot:
     region: tuple[int, int] | None
 
 
-def render(service, requests=None):
+def render(service, requests=None, *, note=None):
     cat = service._catalog()
     state = service.state()
     now, evidence = service._current(), service._read_evidence()
@@ -169,6 +170,9 @@ def render(service, requests=None):
         text += ["", f"### 調査・返信案の結果 {job.job_id}", "", fence(job.result)]
     if len(results) > RESULT_LIMIT:
         text += ["", f"ほか {len(results)-RESULT_LIMIT} 件（確認した結果は `request done` で次へ）"]
+    if note and service.cfg.get("ui_approve") is True:
+        busy = bool(active or failures or results or alert or line or len(offers) >= OFFER_LIMIT)
+        text += review_section(service, note, busy)
     return "\n".join(text).rstrip() + "\n"
 
 def open_note(service):
@@ -226,7 +230,7 @@ def render_note(service, snapshot, requests):
     import obsidian_frontend as ob
     path, before = snapshot.path, snapshot.before
     text = merge_home(snapshot.bom, snapshot.header, snapshot.body, snapshot.linebreak,
-                      snapshot.region, render(service, requests))
+                      snapshot.region, render(service, requests, note=snapshot))
     if len(text.encode()) > MAX_BYTES:
         raise ValueError("書き出すノートが「今日」の上限を超えています")
     if (bounded_text(path) if path.exists() else None) != before:
@@ -381,3 +385,43 @@ def parse_controls(header):
                 raise ValueError("候補の操作欄が重複しています")
             values[ref] = match[2]
     return values
+
+
+def review_lines(item, version):
+    lines = ["", "## 判断の確認（任意）", "", "**" + candidates._markdown(item.scene) + "**", "", item.reason]
+    if item.checked:
+        lines.append(f"その後の{item.checked}件中{item.matched}件で、最初の3件と同じ判断でした。")
+    if item.mode == "confirm":
+        lines += ["", f"同じ条件なら、次も「{candidates._markdown(item.choices[0])}」を勧めますか？",
+                  "前提が違うか不明なら確認します。承認すると共有可能な基準として使います。"]
+    elif item.mode == "compare":
+        lines += ["", "同じ場面ならどちらを選びますか？ 選択は下書きにだけ残ります。",
+                  "", *[f"- {letter}　{candidates._markdown(answer)}"
+                        for letter, answer in zip("AB", item.choices)]]
+    for key, label in item.actions().items():
+        lines += metadata_button(label, "today_judgment", version + ":" + key)
+    return lines
+
+
+def review_section(service, note, busy):
+    import goalie
+    import judgment_review
+    import discovery
+
+    def answer(lines, version):
+        if not note.region or note.before is None:
+            return None
+        controls = [line for line in note.header.splitlines() if line.startswith("today_judgment:")]
+        if len(controls) != 1:
+            return None
+        match = re.fullmatch(r"""today_judgment:[ \t]*["']?""" + version + r""":([a-z]+)["']?[ \t]*""", controls[0])
+        region = note.body[slice(*note.region)].replace("\r\n", "\n")
+        unchanged = region.removesuffix(END_SECTION).rstrip().endswith("\n".join(lines).rstrip())
+        if match and unchanged and bounded_text(note.path) == note.before:
+            return match[1]
+
+    try:
+        return judgment_review.daily(service.hub, service.now, busy=busy, answer=answer, display=review_lines)
+    except (goalie.Busy, OverflowError, *discovery.SOURCE_ERRORS) as error:
+        print(f"vault: 判断の確認を見送ります（{type(error).__name__}）", file=sys.stderr)
+        return []

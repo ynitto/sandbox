@@ -3,7 +3,7 @@
 AIエージェント（GitHub Copilot / Claude Code）の能力を拡張するスキル集。
 スキルは `.github/skills/` に配置された SKILL.md で定義され、エージェントが読み込むことで特定のタスクを高品質に実行できるようになる。
 
-## スキル一覧（全 101 スキル）
+## スキル一覧（全 102 スキル）
 
 ### 基盤スキル（常時ロード）— 11
 
@@ -141,12 +141,13 @@ AIエージェント（GitHub Copilot / Claude Code）の能力を拡張する�
 | **mermaid-diagrammer** | 説明・要件・コードから Mermaid 図（シーケンス・ER・フロー・状態遷移・ガント等）を生成する汎用作図スキル |
 | **show-me** | 会話中の話題を、擬似コード・呼び出しツリー・ファイルツリー・Mermaid・diff・HTML など最小の視覚表現で見せて理解を助ける |
 
-### 知識管理・リサーチ — 11
+### 知識管理・リサーチ — 12
 
 | スキル | 概要 |
 |--------|------|
 | **deep-research** | 複数の情報源を統合し、引用付きで根拠ある深いリサーチを行う |
 | **tech-harvester** | RSS フィードを取得して要約を Markdown にまとめる。「ニュースを取得して」「テックブログをまとめて」で発動。フィード・キーワードの自律進化にも対応する |
+| **tacit-knowledge** | 「ベテランの勘を引き継ぎたい」「添削の判断基準を知りたい」ときに、実例の比較から判断が変わる条件を探り、別の例で確かめて判断表・見本集・手順にする。[週報の引き継ぎ例](.github/skills/tacit-knowledge/references/cases.md) |
 | **wiki-use** | Karpathy LLM Wiki パターンに基づく知識ベース管理。URL・論文・記事の ingest、検索、初期化、lint に対応。「wiki に追加して」「wiki を検索して」などで発動する |
 | **obsidian-use** | Obsidian ノートの作成・編集・CLI 操作・Web 抽出・Office ファイル変換を統合。ボルトを知識 wiki にし（検索・一覧は Obsidian に任せる）、フックでプロジェクト・環境のメモも集める。「Obsidian のノートを作って」「Obsidian の wiki に取り込んで」などで発動する |
 | **obsidian-markdown** | Obsidian 公式スキル（公式スキル集から版を固定して導入）。ウィキリンク・埋め込み・コールアウト・プロパティなど Obsidian 拡張 Markdown の書式 |

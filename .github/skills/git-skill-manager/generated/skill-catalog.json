@@ -1,6 +1,6 @@
 {
   "generated_by": "generate_skill_catalog.py",
-  "total_skills": 101,
+  "total_skills": 102,
   "categories": {
     "integration": 8,
     "orchestration": 9,
@@ -29,11 +29,11 @@
     "evaluation": 1,
     "writing": 1,
     "workflow": 1,
-    "productivity": 1,
-    "knowledge": 1
+    "knowledge": 2,
+    "productivity": 1
   },
   "tiers": {
-    "experimental": 58,
+    "experimental": 59,
     "stable": 21,
     "core": 11,
     "unknown": 9,
@@ -1908,6 +1908,31 @@
       "triggers": [],
       "has_scripts": true,
       "has_references": false
+    },
+    {
+      "name": "tacit-knowledge",
+      "description": "「今日の判断の続きを整理したい」「goalie で繰り返す修正を減らしたい」「毎回同じ指示を手順化して」「goalie の判断が割れた履歴から判断基準カードを作って」「暗黙知を言語化したい」「ベテランの勘を引き継ぎたい」「違和感を説明できない」「添削から判断基準を抽出して」などで使う。実例を比較して判断の条件・例外を引き出し、別例で検証して判断表・見本集・手順にする。",
+      "version": "1.2.0",
+      "tier": "experimental",
+      "category": "knowledge",
+      "tags": [
+        "tacit-knowledge",
+        "interview",
+        "decision-making",
+        "knowledge-transfer"
+      ],
+      "triggers": [
+        "今日の判断の続きを整理したい",
+        "goalie で繰り返す修正を減らしたい",
+        "毎回同じ指示を手順化して",
+        "goalie の判断が割れた履歴から判断基準カードを作って",
+        "暗黙知を言語化したい",
+        "ベテランの勘を引き継ぎたい",
+        "違和感を説明できない",
+        "添削から判断基準を抽出して"
+      ],
+      "has_scripts": false,
+      "has_references": true
     },
     {
       "name": "team-builder",

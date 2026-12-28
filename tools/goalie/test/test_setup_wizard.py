@@ -660,7 +660,7 @@ class SetupWizardTests(unittest.TestCase):
         hub_config = self.hub / ".goalie/config/goalie.json"
         config = json.loads(hub_config.read_text(encoding="utf-8"))
         self.assertFalse(config["today_pilot"]["enabled"])
-        for name in ("today_state.py", "today_candidates.py", "today_pilot.py", "domain_cli.py", "today_view.py", "today_common.py"):
+        for name in ("today_state.py", "today_candidates.py", "today_pilot.py", "domain_cli.py", "today_view.py", "today_common.py", "judgment_review.py"):
             self.assertEqual((dir_path / name).read_bytes(), (WIZARD.parent / name).read_bytes())
         cmd = [sys.executable, str(dir_path / "goalie.py"), "proposal"]
         env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
@@ -1309,6 +1309,7 @@ for name in sys.argv[5:]:
                 self.assertEqual(json.loads(result.stdout)["results"], [])
             else:
                 self.assertIn("grill-with-docs", result.stdout)
+                self.assertIn("tacit-knowledge", result.stdout)
 
     def test_skills_install_and_replay_updates_files_and_preserves_settings(self):
         (self.home / ".kiro").mkdir()
@@ -1333,8 +1334,10 @@ for name in sys.argv[5:]:
                 agent_home = self.home / agent
                 skills = agent_home / "skills"
                 self.assertIn(skills.as_posix(), report)
+                for resource in ("references/goalie.md", "assets/weekly-zero-criterion.md"):
+                    self.assertTrue((skills / "tacit-knowledge" / resource).is_file(), resource)
                 expected_names = {*names, "obsidian-use", "git-skill-manager", "agentic-search", "grill-with-docs",
-                                  "commit-pr-writer", "doc-drift-detector", "codd-gate"}
+                                  "commit-pr-writer", "doc-drift-detector", "codd-gate", "tacit-knowledge"}
                 self.assertEqual({path.name for path in skills.iterdir()}, expected_names)
                 for name in expected_names:
                     original = setup_wizard.REPO / ".github/skills" / name

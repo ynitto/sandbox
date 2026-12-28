@@ -1302,7 +1302,7 @@ def one_line(text, limit: int = JUDGMENT_REASON_LIMIT) -> str:
     return " ".join(str(text or "").split())[:limit]
 
 
-def collect_judgments(folders) -> list[dict]:
+def collect_judgments(folders, *, distinguish_people=False) -> list[dict]:
     """人が決めた承認と質問の回答。journal を優先し、そこに無い項目を state で補う。"""
     judgments = {}
     for folder in folders:
@@ -1315,7 +1315,9 @@ def collect_judgments(folders) -> list[dict]:
         def judgment(kind, ident, text, decision, recommendation, hit, at, row):
             entry = saved.get((kind, ident)) or {}
             proposal = entry.get("proposal") or {}
+            author = row.get("by") or entry.get("decided_by") or entry.get("answered_by")
             return {
+                **({"author": author} if distinguish_people else {}),
                 **common, "kind": kind, "id": ident, "text": text, "decision": decision,
                 "recommendation": recommendation, "hit": hit, "at": at,
                 "action": row.get("action") or entry.get("action") or "",
@@ -1330,7 +1332,7 @@ def collect_judgments(folders) -> list[dict]:
             kind = row.get("kind")
             if kind == "question" and "answer" in row and row.get("by") != "goalie-auto":
                 text, decision = row.get("question"), row["answer"]
-            elif kind == "approval" and "decision" in row:
+            elif kind == "approval" and "decision" in row and row.get("by") != "policy":
                 text, decision = row.get("summary"), row["decision"]
             else:
                 continue
@@ -1408,11 +1410,17 @@ def followed_criteria(state: dict, prop: dict) -> list[str]:
     return [ident for ident in state.get("criteria_shown") or [] if ident in named] if isinstance(named, list) else []
 
 
-def comparable_judgments(ws: Path) -> list[dict]:
-    """割れた組を探す材料。出典を確かめられない仕事と提案、人が決めていない提案は除く。"""
+def sourced_work_judgments(ws: Path, *, distinguish_people=False) -> list[dict]:
+    """出典を今も確認できる仕事だけを聞き取りに使う。"""
     folders = [indexed_work_folder(ws, entry) for entry in indexed_works(load_index(ws))]
-    rows = collect_judgments(folder for folder in folders
-                             if (state := load_work_state(folder)) and work_source_status(state) == "ok")
+    eligible = (folder for folder in folders
+                if (state := load_work_state(folder)) and work_source_status(state) == "ok")
+    return collect_judgments(eligible, distinguish_people=distinguish_people)
+
+
+def comparable_judgments(ws: Path, *, distinguish_people=False) -> list[dict]:
+    """割れた組を探す材料。出典を確かめられない仕事と提案、人が決めていない提案は除く。"""
+    rows = sourced_work_judgments(ws, distinguish_people=distinguish_people)
     cache = {}
     for row in proposal_queue(ws):
         decision = row.get("decision") or {}
@@ -1420,7 +1428,8 @@ def comparable_judgments(ws: Path) -> list[dict]:
             continue
         visibility, status = proposal_sources(ws, row, cache)
         if status == "ok":
-            rows.append({"work": "提案", "kind": "proposal", "id": row["id"], "text": row.get("title"),
+            rows.append({**({"author": decision["by"]} if distinguish_people else {}),
+                         "work": "提案", "kind": "proposal", "id": row["id"], "text": row.get("title"),
                          "decision": "採用" if row["status"] == "approved" else "見送り",
                          "recommendation": "", "hit": None, "at": decision.get("at"), "action": "",
                          "reason": one_line(decision.get("reason")), "options": [],
@@ -1463,29 +1472,36 @@ def add_pattern_candidates(ws: Path, candidates: list[dict]) -> list[dict]:
         return added
 
 
-def detect_pattern_candidates(ws: Path, ts: float) -> list[dict]:
-    folders = [indexed_work_folder(ws, entry) for entry in load_index(ws)["works"].values()]
-    judgments = collect_judgments(folders)
-    idf, _ = discovery.semantic_vectors(
+def judgment_clusters(judgments: list[dict], *, same_answer: bool):
+    """返信予約では同じ回答だけを束ね、聞き取りでは同じ場面の反例も残す。"""
+    _, vectors = discovery.semantic_vectors(
         {"kind": "", "summary": row["text"] or "", "locations": []} for row in judgments
     )
+    by_text = {row["text"]: vector for row, vector in zip(judgments, vectors)}
     remaining = sorted(
         (row for row in judgments if nonblank(row["text"]) and nonblank(row["decision"])),
         key=lambda row: (row["work"], row["kind"], str(row["id"] or "")),
     )
-    candidates = []
     while remaining:
         representative, *others = remaining
         situation, response = representative["text"], representative["decision"]
         cluster = [representative]
         remaining = []
         for row in others:
-            if (row["decision"] == response
-                    and discovery.semantic_similarity(row["text"], situation, idf)
+            if ((not same_answer or row["decision"] == response)
+                    and discovery._semantic_cosine(by_text[row["text"]], by_text[situation])
                     >= discovery.SEMANTIC_GROUP_THRESHOLD):
                 cluster.append(row)
             else:
                 remaining.append(row)
+        yield cluster
+
+
+def detect_pattern_candidates(ws: Path, ts: float) -> list[dict]:
+    folders = [indexed_work_folder(ws, entry) for entry in load_index(ws)["works"].values()]
+    candidates = []
+    for cluster in judgment_clusters(collect_judgments(folders), same_answer=True):
+        situation, response = cluster[0]["text"], cluster[0]["decision"]
         if len(cluster) < PATTERN_DISCOVERY_MIN_COUNT:
             continue
         fingerprint = hashlib.sha256(f"{' '.join(situation.split())}\n{response}".encode()).hexdigest()
@@ -6743,7 +6759,24 @@ def cmd_criteria(a) -> int:
                 print(criteria.PRIVATE_NOTE)
             return EXIT_OK
         if a.operation == "candidates":
+            if a.review:
+                import judgment_review
+                return judgment_review.inspect(ws, a.limit, a.json)
             return show_split_pairs(ws, a, criteria)
+        if a.operation == "overrides":
+            criteria.read(criteria.card_path(ws, a.id))
+            entry = criteria.load_ledger(ws).get(a.id, {})
+            misses = criteria.overrides(a.id, entry, sourced_work_judgments(ws))
+            if a.json:
+                print(json.dumps(misses, ensure_ascii=False, indent=2))
+                return EXIT_OK
+            for item in misses:
+                private = "（非共有）" if item["visibility"] == "private" else ""
+                print(f"[{item['work']} {item['id']}]{private} {one_line(item['text'])}")
+                print(f"  推奨: {one_line(item['recommendation'])} / 人の判断: {one_line(item['decision'])}")
+                print(f"  理由: {item['reason'] or '記録なし'}")
+            print(f"出典を確認できた覆し: {len(misses)} 件")
+            return EXIT_OK
         if a.operation == "show":
             path = criteria.card_path(ws, a.id)
             if not path.is_file():
@@ -7297,18 +7330,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_policy_simulate)
     for operation, text in (("import", "判断基準のファイルを仮説として取り込む"), ("list", "判断基準の一覧"),
                             ("show", "判断基準の全文"), ("approve", "いまの内容で使う"), ("reject", "使わない"),
+                            ("overrides", "この基準に従った推奨を人が覆した例（読み取り専用）"),
                             ("candidates", "似た状況で判断が割れた組（読み取り専用）")):
         p = sub.add_parser(f"policy criteria {operation}", help=text)
         p.add_argument("--dir", required=True, help="ワークスペースのフォルダ")
         if operation == "import":
             p.add_argument("file", help="判断基準の Markdown ファイル")
-        if operation in ("show", "approve", "reject"):
+        if operation in ("show", "approve", "reject", "overrides"):
             p.add_argument("id", metavar="ID", help="判断基準の ID")
         if operation in ("approve", "reject"):
             p.add_argument("--reason", required=True, help="判断の理由")
-        if operation in ("list", "candidates"):
+        if operation in ("list", "candidates", "overrides"):
             p.add_argument("--json", action="store_true", help="JSON で表示")
         if operation == "candidates":
+            p.add_argument("--review", action="store_true", help="繰り返しや訂正も含め、聞き取りの優先順に見る")
             p.add_argument("--explain", action="store_true", help="内容と理由も出す")
             p.add_argument("--limit", type=int, choices=range(1, 101), default=20, metavar="件数", help="1〜100（既定 20）")
         p.set_defaults(func=cmd_criteria, operation=operation)
