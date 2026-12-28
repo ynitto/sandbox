@@ -7,6 +7,7 @@ setup_wizard.py 自体はオプションを取らない（設定はウィザー�
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import sys
 
@@ -27,7 +28,8 @@ def parse(argv) -> setup_wizard.Options:
         parser.add_argument(flag)
     parser.add_argument("--feed", choices=tuple(setup_wizard.FEED_MODES))
     parser.add_argument("--today", choices=tuple(setup_wizard.TODAY_MODES))
-    return setup_wizard.Options(**vars(parser.parse_args([str(value) for value in argv])))
+    # テストで外部の取得やグローバル CLI の導入を実行しない。
+    return setup_wizard.Options(external_skills=(), **vars(parser.parse_args([str(value) for value in argv])))
 
 
 def main(argv) -> int:
@@ -43,6 +45,8 @@ def main(argv) -> int:
 
 
 if __name__ == "__main__":
+    # テスト用ホームから開発者の Kiro の設定先に書き出さない。
+    os.environ.pop("KIRO_HOME", None)
     # setup_wizard.py の起動と同じく、Windows のパイプでも日本語を出せるようにする。
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")

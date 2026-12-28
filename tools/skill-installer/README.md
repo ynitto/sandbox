@@ -21,6 +21,7 @@ python install_external.py --agent kiro --only drawio obsidian   # 絞り込み�
 | rtk | CLI | hook（`rtk init -g --copilot`） | `~/.kiro/steering/rtk.md` |
 | ponytail | plugin / steering | Copilot CLI の plugin | `~/.kiro/steering/ponytail.md` |
 
+- `--keep-extra-files` を付けると、スキルのコピー時に配置先だけにあるファイルを残します。配布物と同名のファイルは更新します。外部 CLI が直接配置する graphify はその CLI の動作に従います。
 - 更新: 導入済みで最新ならスキップ。スキルは配布元の先頭コミットを `<ホーム>/.copilot|.kiro/external-skills.lock.json` に記録して比べる。`--force` で入れ直し。
 - drawio の PNG/SVG/PDF 書き出しには draw.io Desktop が要る。無ければ案内を出す（`--install-drawio-desktop` で winget / brew / snap から導入）。WSL は Windows 側の draw.io を使う。
 - Obsidian 公式スキルは Kiro でも `kiro-cli powers install obsidian` ではなくスキルとして入れる（Copilot と同じ中身を `~/.kiro/skills/` へ）。obsidian-cli は Obsidian デスクトップの CLI、defuddle・knap・obsidian-headless はそれぞれの CLI を使う（このスクリプトでは入れない）。

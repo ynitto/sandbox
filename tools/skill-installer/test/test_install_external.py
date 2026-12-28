@@ -331,6 +331,36 @@ class RepoSkillIdempotencyTest(unittest.TestCase):
         lock = json.loads((self.home / ".kiro" / ie.LOCK_NAME).read_text())
         self.assertEqual(lock["demo"]["commit"], "b" * 40)
 
+    def test_update_preserves_extra_files_in_both_homes(self):
+        self.assertTrue(self._install("a" * 40))
+        for agent in ie.AGENTS:
+            folder = ie.skill_dir(agent, "demo")
+            (folder / "settings.json").write_text("custom")
+        (self.src / "SKILL.md").write_text("new version")
+        with mock.patch.object(ie, "remote_head", return_value="b" * 40), \
+                mock.patch.object(ie, "REPO_SKILLS", [self.spec]), mock.patch.object(ie, "ALL_NAMES", ["demo"]):
+            self.assertEqual(ie.main(["--agent", "all", "--keep-extra-files", "--only", "demo"]), 0)
+        for agent in ie.AGENTS:
+            folder = ie.skill_dir(agent, "demo")
+            self.assertEqual((folder / "settings.json").read_text(), "custom")
+            self.assertIn("new version", (folder / "SKILL.md").read_text())
+            self.assertTrue(ie.lock_matches(agent, "demo", commit="b" * 40))
+
+    def test_merge_refuses_linked_subfolder(self):
+        folder = self.home / ".copilot/skills/demo"
+        folder.mkdir(parents=True)
+        outside = self.home / "outside"
+        outside.mkdir()
+        try:
+            (folder / "scripts").symlink_to(outside, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(str(exc))
+        (self.src / "scripts").mkdir()
+        (self.src / "scripts/test.py").write_text("demo")
+        with self.assertRaises(ValueError):
+            ie.merge_skill_files(self.src, folder)
+        self.assertEqual(list(outside.iterdir()), [])
+
     def test_unknown_head_keeps_installed(self):
         self._install("a" * 40)
         self.assertTrue(self._install(None))

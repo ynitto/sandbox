@@ -82,7 +82,8 @@ def agent_home() -> Path:
     if env:
         return Path(os.path.expanduser(env))
     candidate = Path(__file__).resolve().parent.parent.parent.parent
-    if candidate.name in AGENT_DIRS:
+    kiro_home = os.environ.get("KIRO_HOME")
+    if candidate.name in AGENT_DIRS or (kiro_home and candidate == Path(kiro_home).expanduser().resolve()):
         return candidate
     home = Path.home()
     for d in AGENT_DIRS:

@@ -186,6 +186,7 @@ class Ctx:
     force: bool = False
     dry_run: bool = False
     os_name: str = field(default_factory=detect_os)
+    keep_extra_files: bool = False
     _repo_cache: dict[tuple[str, str], tuple[Path, str | None]] = field(default_factory=dict)
     _head_cache: dict[tuple[str, str], str | None] = field(default_factory=dict)
     _tmp: tempfile.TemporaryDirectory | None = None
@@ -460,6 +461,27 @@ def adapt_skill_md(text: str, folder: str, install_dir: PurePath, agent: str) ->
     return f"---\n{new_fm}\n---\n{body}", notes
 
 
+def merge_skill_files(src: Path, dest: Path) -> None:
+    """配布ファイルだけを置き換え、配置先にしかない設定を残す。リンク先には書かない。"""
+    dest.mkdir(exist_ok=True)
+    info = dest.lstat()
+    if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_reparse_tag", 0) in (0xA0000003, 0xA000000C):
+        raise ValueError(f"配置先が通常のディレクトリではありません: {dest}")
+    for item in src.iterdir():
+        target = dest / item.name
+        if item.is_symlink():
+            raise ValueError(f"配布ファイルにリンクがあります: {item}")
+        if item.is_dir():
+            merge_skill_files(item, target)
+        else:
+            if os.path.lexists(target) and not stat.S_ISREG(target.lstat().st_mode):
+                raise ValueError(f"配置先が通常のファイルではありません: {target}")
+            with tempfile.TemporaryDirectory(dir=dest) as tmp:
+                staged = Path(tmp) / item.name
+                shutil.copy2(item, staged)
+                os.replace(staged, target)
+
+
 def place_skill(src: Path, name: str, agent: str, ctx: Ctx) -> list[str]:
     """src のスキルフォルダを整えてからエージェントのスキル置き場へ置く。"""
     dest = skill_dir(agent, name)
@@ -476,6 +498,9 @@ def place_skill(src: Path, name: str, agent: str, ctx: Ctx) -> list[str]:
     shutil.copytree(src, staged, ignore=shutil.ignore_patterns(".git"))
     write_text_lf(staged / "SKILL.md", new_text)
     dest.parent.mkdir(parents=True, exist_ok=True)
+    if ctx.keep_extra_files:
+        merge_skill_files(staged, dest)
+        return notes
     if dest.is_symlink():
         dest.unlink()
     elif dest.exists():
@@ -1506,6 +1531,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--skip", nargs="+", metavar="NAME", choices=choices, default=[],
                    help="指定したものを除く")
     p.add_argument("--force", action="store_true", help="最新でも入れ直す")
+    p.add_argument("--keep-extra-files", action="store_true", help="スキルのコピー時に配置先だけにあるファイルを残す")
     p.add_argument("--dry-run", action="store_true", help="何をするかだけ表示する")
     p.add_argument("--install-drawio-desktop", action="store_true",
                    help="draw.io Desktop が無ければ winget / brew / snap で入れる")
@@ -1540,7 +1566,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     skip = expand_names(args.skip)
     names = [n for n in expand_names(args.only or ALL_NAMES) if n not in skip]
-    ctx = Ctx(agents=agents, force=args.force, dry_run=args.dry_run)
+    ctx = Ctx(agents=agents, force=args.force, dry_run=args.dry_run, keep_extra_files=args.keep_extra_files)
     print(f"外部スキル・ツール  [エージェント: {', '.join(agents)} / OS: {ctx.os_name}]"
           + ("  (dry-run)" if ctx.dry_run else ""))
     failed: list[str] = []

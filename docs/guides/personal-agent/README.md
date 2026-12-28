@@ -43,7 +43,7 @@
 
 4 はハブの `.goalie/` に平置きしていた Obsidian・取り込み・フィード・起動まわりのファイルを `config/`・`ledger/`・`queue/` に分けます（移した後に選ぶと元に戻します）。移す前に Dagu の agent-cycle・agent-batch と Copilot の定期実行を止めてください。詳しくは [置き場所を移す](../../../tools/goalie/README.md#ハブの-goalie-の置き場所を移す) を参照してください。
 
-1 と 2 では、7グループの要約を表示します。Enter で確定、番号で変更、`q` で中止します。確定するまでファイルは変更しません。2 も同じ画面でハブなどを選び、各ステップで何をするか（済・未設定）を表示します。
+1 と 2 では、設定内容の要約を表示します。Enter で確定、番号で変更、`q` で中止します。確定するまでファイルは変更しません。2 も同じ画面でハブなどを選び、各ステップで何をするか（済・未設定）を表示します。
 
 ```text
 設定内容
@@ -54,6 +54,8 @@
   5. Teams・メールの読み込み: 共有用 1件、非共有用 1件、呼び名なし、共有する取得元：未登録（すべて非共有として扱います）。共有したい取得元はウィザードの「Teams・メールの読み込み」で登録してください。このまま保存を確定すると「すべて非共有」として記録され、警告は出なくなります。非共有をCopilotに渡さない
   6. Obsidianに出す機能: 一覧 使う、まとめ 一覧に追随（ON）、今日 表示のみ（取得元 teams・mail、本人専用ハブ）
   7. 業務係: 使わない
+  8. 外部スキル: drawio、playwright-cli、defuddle、graphify、obsidian-markdown、obsidian-bases、json-canvas、obsidian-cli、obsidian-headless、knap、yomiyasu、caveman
+  9. リポジトリ内スキル: 自動 7個、追加 agentic-search、grill-with-docs、commit-pr-writer、doc-drift-detector、codd-gate
 Enter: この内容で設定 / 番号: 変更 / q: 中止 >
 ```
 
@@ -65,7 +67,7 @@ change-watch と goalie は、いつも設定ルートの配下（`tools/change-
 「Obsidian／Wikiの置き場所」は vault 内の Wiki フォルダ（既定 `llm-wiki`）です。「Teamsとの受け渡し／試しの依頼を1件置く」は同期先の inbox に疎通確認のダミー依頼を置くかで、選ぶたびに切り替わります（その回だけ有効）。
 ### 確認画面の使い方
 
-最初の7行で設定を確認します。グループ番号を入力し、その中の項目番号を選んで変更します。Enter で一覧に戻り、一覧で Enter を押すと確定します。vault が未選択なら先に選んでください。
+グループ番号を入力し、その中の項目番号を選んで変更します。Enter で一覧に戻り、一覧で Enter を押すと確定します。vault が未選択なら先に選んでください。
 
 | グループ | 項目（括弧内は統合前の番号） |
 |---|---|
@@ -76,6 +78,24 @@ change-watch と goalie は、いつも設定ルートの配下（`tools/change-
 | Teams・メールの読み込み | 共有の書き出しフォルダ（7）、非共有の書き出しフォルダ（8）、自分の呼び名（9）、取得元ごとの共有区分（新規）、非共有をCopilotに渡す（新規） |
 | Obsidianに出す機能 | 出来事の一覧（10）、ナレッジのまとめ（新規）、今日のページ（16） |
 | 業務係 | 業務係を使う（6） |
+| 外部スキル | 外部から取得するスキルの選択・解除（0 で全解除） |
+| リポジトリ内スキル | 標準スキルの確認、補助スキルと Obsidian 固定版の選択・解除 |
+
+**既定で24個のスキルを導入し、再実行時に更新します。** Copilot は `~/.copilot/skills/` に入れます。`KIRO_HOME` が設定されている場合はその配下の `skills/`、それ以外で `~/.kiro/` または PATH 上の `kiro-cli`・`kiro` を検出した場合は `~/.kiro/skills/` にも同じものを入れます。
+
+| 取得元 | 対象 |
+|---|---|
+| リポジトリ内の標準7個 | `persona-use`、`ltm-use`、`wiki-use`、`statemachine-use`、`gitlab-idd`、`obsidian-use`、`git-skill-manager` |
+| リポジトリ内の補助5個 | `agentic-search`、`grill-with-docs`、`commit-pr-writer`、`doc-drift-detector`、`codd-gate` |
+| 外部の5個 | `drawio`、`yomiyasu`、`caveman`、`playwright-cli`、`graphify` |
+| Obsidian 公式7個 | `obsidian-markdown`、`obsidian-bases`、`json-canvas`、`obsidian-cli`、`obsidian-headless`、`defuddle`、`knap` |
+
+「業務係を使う」で保存先を指定すると、手順の作成に使う `skill-selector` も入り、計25個になります。8 と 9 では番号をカンマで区切って複数選べます。選択は今回だけ有効です。外しても導入済みのスキルは削除しません。
+
+- リポジトリ内のスキルは手元の `.github/skills/` に合わせます。最新のリポジトリを取得してから実行してください。9 で Obsidian の固定版を選ぶと、公式7個はすべてリポジトリから入れます。
+- [外部スキルのインストーラー](../../../tools/skill-installer/README.md)は配布元の版と照合します。`playwright-cli` は npm、`graphify` は PyPI から CLI も導入・更新します。`codd-gate` の CLI や draw.io Desktop は別途導入してください。オフラインでは 8 で `0` を入力し、必要なら 9 で Obsidian 固定版を選びます。
+- `skill-registry.json` の既存値は保持し、必要な設定の不足分を補います。配布ファイル（`SKILL.md` やスクリプトなど）は手編集したものも更新対象です。手元だけにある設定ファイルはコピー時に削除しません。
+- 確認（2）は書き込みや外部への照会を行いません。外部スキルは各フォルダの `SKILL.md` の有無で確認します。
 
 共有区分は `teams=public, mail=private` のように全件入力します。`0` は空の登録（`{}`）を保存します。`posts.sources` が未設定、または取得元が未登録なら非共有です。未設定のときは確認画面に警告が出ます。対話で Enter を押して保存を確定すると「すべて非共有」として記録され、警告は出なくなります。明示の空の登録は警告しません（共有の置き場の投稿も非共有で処理し、未登録の注意も出しません）。確認だけ・中止・非対話の実行では設定を書き換えません。形式不正や強制非共有の取得元への `public` 指定は設定エラーです。取得元の名前にチャット・DM・会議を含むものは、表記の違い（`MeetingNotes`、`Teams-DM`、`my_DM` など）にかかわらず非共有に固定します。非共有を Copilot に渡す許可は既定で無効です。まとめは `1` で一覧に追随、`2` で独立して実行、`0` で停止します。
 
@@ -95,11 +115,11 @@ change-watch と個人用スキルはリポジトリ内の各ツールからコ�
 ナレッジ設定では、Obsidian アプリの `obsidian.json` から存在する vault を自動検出します。設定ファイルの場所は Windows では `%APPDATA%/obsidian/obsidian.json`、macOS では `~/Library/Application Support/obsidian/obsidian.json`、Linux では `~/.config/obsidian/obsidian.json` です。
 Obsidian の vault は必ず使います。「Obsidian／使うvault」で vault を番号かパスで選びます。選んだ内容は次回も使います。既定は開いている vault、開いているものがなければ一覧の先頭です。vault が見つからなければ「未選択」と表示し、選ぶまで Enter では進みません。
 
-Copilot と Kiro の `skill-registry.json` に接続設定を補い、未設定の `persona-use`・`ltm-use`・`wiki-use` に Obsidian backend を設定します。
+導入先の `skill-registry.json` に接続設定を補い、未設定の `persona-use`・`ltm-use`・`wiki-use` に Obsidian backend を設定します。
 書き込み先は既定で vault 内の `llm-wiki/` です。「Obsidian／Wikiの置き場所」で新規設定の相対パスを指定でき、種類別フォルダは不足分だけ作成します。persona の既定の保存先は `llm-wiki/private/persona/`、個人用の長期記憶は `llm-wiki/memory/` です。どちらも Git 非共有です。
 既存の設定値は保持するため、旧フォルダ方式から切り替える場合はウィザード開始メニューの「Wiki の移行・保存先変更」を使います。データをコピー・照合した後で設定を切り替えます。
 
-Git 非共有は Obsidian Sync や他のクラウド同期からの除外を意味しません。社内資料を移行する前に、業務用 Vault と許可された同期先であることを確認してください。
+Git 非共有は `Obsidian Sync` や他のクラウド同期からの除外を意味しません。社内資料を移行する前に、業務用 Vault と許可された同期先であることを確認してください。
 
 提案の同期と harvest は、ハブがワークスペースか、有効な `state.json` を持つ目標の場合に動きます（`goalie run` がハブを見て決めます）。
 業務係の新しいポリシーには、索引で見つかった関連スキルの参照先と、`auto_routing.statemachines` と共通の定型業務の参照先・公開先が入ります。既定は業務係直下の `.statemachine/`（業務係未指定なら `routines/.statemachine/`）です。

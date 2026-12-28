@@ -24,6 +24,7 @@ import time
 
 import feed_switch
 import posts
+import toolkit
 
 
 HERE = Path(__file__).resolve().parent
@@ -31,6 +32,7 @@ REPO = HERE.parents[1]
 # ウィザードが読み込む DAG の雛形は goalie フォルダ内に置く（docs には依存しない）。
 DAG_TEMPLATES = HERE / "dags"
 CHANGE_WATCH = REPO / "tools/change-watch"
+SKILL_INSTALLER = REPO / "tools/skill-installer/install_external.py"
 GOALIE = HERE / "goalie.py"
 GOALIE_MODULES = (
     "goalie.py", "setup_wizard.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
@@ -44,7 +46,22 @@ GOALIE_MODULES = (
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
 QUEUE_DIRS = ("pending", "running", "dispatched", "done", "results", "tmp")
 SYNC_DIRS = ("inbox", "proposal-inbox", "outbox")
-PERSONAL_SKILLS = ("persona-use", "ltm-use", "wiki-use", "statemachine-use", "gitlab-idd")
+PERSONAL_SKILLS = ("persona-use", "ltm-use", "wiki-use", "statemachine-use", "gitlab-idd", "obsidian-use")
+# 受け箱が案内するスキルだけを候補にする。フックやプラグインは含めない。
+EXTERNAL_SKILL_FIELDS = {name: (name, usage) for _, name, usage, kind in toolkit.TOOLS if kind == "skill"}
+EXTERNAL_SKILLS = tuple(EXTERNAL_SKILL_FIELDS)
+SKILL_CLI = {"playwright-cli": "npm で CLI も導入", "graphify": "PyPI から CLI も導入"}
+LOCAL_SKILL_FIELDS = {
+    "agentic-search": ("agentic-search", "記憶や Wiki の検索で次に調べる手がかりを出します。"),
+    "grill-with-docs": ("grill-with-docs", "具体例から判断基準を聞き出します。"),
+    "commit-pr-writer": ("commit-pr-writer", "夜間メニューで変更履歴の下書きを作ります。"),
+    "doc-drift-detector": ("doc-drift-detector", "文書とコードの食い違いを調べます。"),
+    "codd-gate": ("codd-gate", "文書・コード・テストの整合を検査します。CLI は別途必要です。"),
+    "local_obsidian": ("Obsidian 公式7個", "リポジトリに収録した固定版を使います。"),
+}
+LOCAL_SKILLS = tuple(LOCAL_SKILL_FIELDS)
+OBSIDIAN_SKILLS = ("obsidian-markdown", "obsidian-bases", "json-canvas", "obsidian-cli",
+                   "obsidian-headless", "defuddle", "knap")
 WIKI_DIRS = ("memory", "atom", "topic", "memo", "shared", "meta")
 REPORT_HEADING = "# パーソナルエージェント初期設定レポート\n"
 
@@ -253,54 +270,6 @@ def copy_missing(source: Path, destination: Path) -> bool:
             destination.unlink(missing_ok=True)
             raise
     return True
-
-
-# The previous shipped persona reader batch-applies pending observations. The
-# hub worker needs the new read-only option. Update only the known unchanged
-# release; preserve customised or older installations and report the difference.
-# 安全な検索に対応する前の、リポジトリで配った版（改行を LF にした SHA-256）。どれかと同じなら手を加えていないので更新する。
-# 1 つだけ覚えていると、それより古い版を入れたままの PC では「要確認」で止まり、Copilot が新しい引数で失敗する。
-PERSONA_LEGACY_READER = (
-    "aa2c13e0c48b4848f482b51e9548ae3fbe8b4d2683e994735e06006a27b64357",
-    "e5a510a7d58aaab7a7afc6b0e079415e0d185fa9287016ddb6a81c4c08403844",
-)
-WIKI_LEGACY_READER = (
-    "a733329208b6f2552d243c0fa771f692ffef76277155644d381838dc9620217f",
-    "b501db0a8e3a131b4c0b2d35a7574be8f68eb0b5d2574830b4bf51c20e0f6d2b",
-    "351d44775627433e1829bfb596313ace2f13e93a0910e3b2a1e94dcc551c8078",
-    "6c6c0be903053481ccf2aac9db50617cab4456ea0adb6f974d13769ddfc5d3e6",
-    "846722799a70657ccfbd0d57dbdbfb76afaef1692c875517330b886c230b4d66",
-    "2f4ec6cd8bbc2966dc8c980b7188050369cb25a18227828b06e5ec9df00ce01a",
-    "25e8f8a12fe7294cf4acd3b8eb84683bce8cefc3b6e22107acc7b067c3c7127c",
-    "2eb8942f7cfe023d6725bc65432d8bba51986cf5c1e10d0fbbddf3ce3876ffb6",
-    "19ede825777b73f52436cebe6a5cd10c1413ef8071504206ebe1af8dc5225d0e",
-    "bfbdc7c6921c7c73d7b065fd6b382452b163ce6019d3006299f19e75512184f6",
-    "6caf868f7ca399a5b4a40676e75306fe062609f4b5349ecd50beda33337d516f",
-    "a0c94bc38e77eae432fb49fc345b8fdc419cab074fd7dd80a6923e8c2abf4bd7",
-)
-
-
-def upgrade_safe_reader(source: Path, destination: Path, preview: bool, flag: bytes, legacy_digest) -> str:
-    if not source.is_file() or flag not in source.read_bytes():
-        return "済"
-    if destination.is_symlink():
-        return "要確認"
-    if not destination.is_file():
-        return "未設定"
-    content = destination.read_bytes()
-    if flag in content:
-        return "済"
-    digest = hashlib.sha256(content.replace(b"\r\n", b"\n")).hexdigest()
-    if digest not in ((legacy_digest,) if isinstance(legacy_digest, str) else tuple(legacy_digest)):
-        return "要確認"
-    if preview:
-        return "未設定"
-    replace_copy(source, destination)
-    return "更新済"
-
-
-def upgrade_persona_reader(source: Path, destination: Path, preview: bool) -> str:
-    return upgrade_safe_reader(source, destination, preview, b"--read-only", PERSONA_LEGACY_READER)
 
 
 def same_bytes(source: Path, destination: Path) -> bool:
@@ -697,6 +666,8 @@ GROUPS = (
     ("Teams・メールの読み込み", ("posts_public", "posts_private", "posts_me", "posts_sources", "posts_copilot")),
     ("Obsidianに出す機能", ("feed", "digest", "today")),
     ("業務係", ("routines",)),
+    ("外部スキル", EXTERNAL_SKILLS),
+    ("リポジトリ内スキル", LOCAL_SKILLS),
 )
 ITEMS = tuple(key for _, keys in GROUPS for key in keys)
 FIELDS = {
@@ -719,6 +690,8 @@ FIELDS = {
     "digest": ("ナレッジのまとめ", "既定は一覧に追随します。止めると Wiki にまとめを追加しません。"),
     "today": ("今日のページ", "既定は表示のみです。止めると表示の更新と候補の配信が止まります。"),
     "routines": ("業務係を使う", "定型業務の管理場所を作ります。既定では作りません。"),
+    **EXTERNAL_SKILL_FIELDS,
+    **LOCAL_SKILL_FIELDS,
 }
 DIGEST_MODES = {"1": "一覧に追随", "2": "独立ON", "0": "OFF"}
 # 集約マークダウンの置き場所の項目 → goalie.json の posts の区分。
@@ -758,11 +731,22 @@ class Options:
     posts_me: list[str] | None = None
     feed: str | None = None
     today: str | None = None
+    external_skills: tuple[str, ...] = EXTERNAL_SKILLS
 
 
 def setup_home() -> Path:
     home = os.environ.get("GOALIE_SETUP_HOME")
     return Path(home).absolute() if home else Path.home()
+
+
+def skill_homes(home: Path) -> dict[str, Path]:
+    """インストーラーと同じホームを使う。Kiro がない PC では .kiro を作らない。"""
+    homes = {"copilot": home / ".copilot"}
+    custom = os.environ.get("KIRO_HOME")
+    kiro = Path(custom).expanduser().absolute() if custom else home / ".kiro"
+    if custom or kiro.is_dir() or shutil.which("kiro-cli") or shutil.which("kiro"):
+        homes["kiro"] = kiro
+    return homes
 
 
 def last_hub(home: Path) -> Path | None:
@@ -838,6 +822,8 @@ class Wizard:
         self.picked_stay: int | None = None
         self.picked_wiki: str | None = None
         self.test_request = bool(getattr(args, "test_request", False))
+        self.external_skills = list(getattr(args, "external_skills", EXTERNAL_SKILLS))
+        self.local_skills = [key for key in LOCAL_SKILLS if key != "local_obsidian"]
         self.knowledge_wiki: Path | None = None
         self.vault: Path | None = None
         self.sources: dict[str, str] = {}
@@ -848,6 +834,7 @@ class Wizard:
         self.windows = os.name == "nt"
         self.python = Path(sys.executable).absolute()
         self.home = setup_home()
+        self.skill_homes = skill_homes(self.home)
         self.settings = {}
 
     def setting(self, key: str, explicit, default, detected=None, saved=None) -> Path | None:
@@ -1137,6 +1124,9 @@ class Wizard:
                 "obsidian": vault.as_posix() if vault else "未選択（選んでください）",
                 "wiki_dir": self.wiki_dir,
                 "routines": self.routine_folder.as_posix() if self.routine_folder else "使わない",
+                **{name: ("固定版を使用" if "local_obsidian" in self.local_skills and name in OBSIDIAN_SKILLS else
+                          "選択中" if name in self.external_skills else "未選択") for name in EXTERNAL_SKILLS},
+                **{name: ("選択中" if name in self.local_skills else "未選択") for name in LOCAL_SKILLS},
                 "posts_me": ", ".join(self.posts_me) or "未設定（印付けをしない）",
                 **{key: "; ".join(path.as_posix() for path in self.posts_places[key]) or "未指定"
                    for key in POSTS_PLACES},
@@ -1146,8 +1136,19 @@ class Wizard:
             if group is not None:
                 name, keys = GROUPS[group]
                 print(f"\n{name}")
+                skill_group = keys in (EXTERNAL_SKILLS, LOCAL_SKILLS)
+                if skill_group:
+                    print("番号で選択・解除します（複数はカンマ区切り）。今回だけ有効です。")
+                    if keys == LOCAL_SKILLS:
+                        print(f"標準スキル　{'、'.join(self.default_local_skills())}")
+                    else:
+                        print("0 で外部スキルをすべて解除します。")
+                        if not self.read_only:
+                            print("配布元から取得し、導入済みのスキルも更新します。")
                 for number, key in enumerate(keys, 1):
                     label, help_text = FIELDS[key]
+                    if key in SKILL_CLI and not self.read_only:
+                        label += f"（{SKILL_CLI[key]}）"
                     source = self.sources.get(key) if key != "sync" else None
                     print(f"  {number}. {label}: {rows[key]}" + (f"（{source}）" if source else ""))
                     print(f"     {help_text}")
@@ -1156,10 +1157,15 @@ class Wizard:
                     group = None
                 elif answer == "q":
                     return False
-                elif answer.isdecimal() and 1 <= int(answer) <= len(keys):
-                    self.change(keys[int(answer) - 1])
+                elif keys == EXTERNAL_SKILLS and answer == "0":
+                    self.external_skills.clear()
                 else:
-                    print("表示された番号を入力してください。")
+                    numbers = [part.strip() for part in answer.split(",")] if skill_group else [answer]
+                    if all(n.isdecimal() and 1 <= int(n) <= len(keys) for n in numbers):
+                        for index in dict.fromkeys(map(int, numbers)):
+                            self.change(keys[index - 1])
+                    else:
+                        print("表示された番号を入力してください。")
                 continue
             print("\n設定内容")
             summaries = [
@@ -1171,9 +1177,20 @@ class Wizard:
                 f"呼び名{'あり' if self.posts_me else 'なし'}、{rows['posts_sources']}、非共有をCopilotに{rows['posts_copilot']}",
                 f"一覧 {rows['feed']}、まとめ {rows['digest']}、今日 {rows['today']}",
                 rows["routines"],
+                "、".join(self.selected_external_skills()) or "選択なし",
+                f"自動 {len(self.default_local_skills())}個、追加 "
+                + ("、".join(FIELDS[key][0] for key in self.local_skills) or "なし"),
             ]
             for number, ((name, _), summary) in enumerate(zip(GROUPS, summaries, strict=True), 1):
                 print(f"  {number}. {name}: {summary}")
+            destinations = "、".join(str(path / "skills") for path in self.skill_homes.values())
+            if self.read_only:
+                print(f"  スキルの確認先　{destinations}（外部の最新版は照会しません）")
+            else:
+                print(f"  スキルの導入・更新先　{destinations}（配布ファイルは置き換え、設定値は保持）")
+                cli = [name for name in self.external_skills if name in SKILL_CLI]
+                if cli:
+                    print(f"  {'、'.join(cli)} は CLI も導入・更新します（npm / PyPI）。")
             if vault is None:
                 print(f"Obsidian の vault を {item('obsidian')} で選んでください。")
             for root, hook in self.existing_goalie_hooks():
@@ -1250,6 +1267,15 @@ class Wizard:
                       [path for path, _ in detect_obsidian_vaults(obsidian_settings_path(self.home))])
         elif key == "routines":
             self.pick("routines", "業務係ワークスペース", [self.root / "routines"], "使わない")
+        elif key in EXTERNAL_SKILLS or key in LOCAL_SKILLS:
+            if key in OBSIDIAN_SKILLS and "local_obsidian" in self.local_skills:
+                print(f"配布元の版を使うには {item('local_obsidian')} で固定版を解除してください。")
+                return
+            selected = self.external_skills if key in EXTERNAL_SKILLS else self.local_skills
+            if key in selected:
+                selected.remove(key)
+            else:
+                selected.append(key)
         elif key == "posts_public":
             self.pick_places(key, "集約マークダウンの共有の置き場所")
         elif key == "posts_private":
@@ -2385,9 +2411,15 @@ class Wizard:
             if item.is_dir():
                 present = self.copy_skill(item, target)
             else:
-                present = path_stat(target) is not None
+                info = path_stat(target)
+                if info is not None and not stat.S_ISREG(info.st_mode):
+                    raise ValueError(f"スキルの配置先が通常のファイルではありません ({target})")
+                present = info is not None and same_bytes(item, target)
                 if not present and not self.read_only:
-                    copy_missing(item, target)
+                    if info is None:
+                        copy_missing(item, target)
+                    else:
+                        replace_copy(item, target)
             ready = present and ready
         return ready
 
@@ -2424,6 +2456,8 @@ class Wizard:
         if not isinstance(configs, dict):
             raise ValueError("skill_configs はオブジェクトにしてください")
         changed = False
+        existing_persona = configs.get("persona-use")
+        has_persona_home = isinstance(existing_persona, dict) and "persona_home" in existing_persona
         for name, default in defaults.items():
             config = configs.setdefault(name, {})
             if not isinstance(config, dict):
@@ -2449,7 +2483,7 @@ class Wizard:
                 changed = True
         persona = configs.get("persona-use", {})
         obsidian = configs.get("obsidian-use", {})
-        if persona.get("backend") == "obsidian" and obsidian.get("vault"):
+        if not has_persona_home and persona.get("backend") == "obsidian" and obsidian.get("vault"):
             path = obsidian_wiki_path(path_for(obsidian["vault"]), obsidian.get("wiki_dir") or DEFAULT_WIKI_DIR) / "private/persona"
             if persona.get("persona_home") != str(path):
                 persona["persona_home"] = str(path)
@@ -2509,6 +2543,11 @@ class Wizard:
                 self.runner.write_export_json(path, data)
         return "済"
 
+    def default_local_skills(self) -> tuple[str, ...]:
+        # ltm-use と、業務係の下書きで使う skill-selector は git-skill-manager の registry.py を読む。
+        skills = (*PERSONAL_SKILLS, "git-skill-manager")
+        return (*skills, "skill-selector") if self.routine_folder else skills
+
     def install_skills(self) -> str:
         source = REPO / ".github/skills"
         knowledge = self.root / "knowledge"
@@ -2516,7 +2555,18 @@ class Wizard:
         if vault is None:
             raise ValueError("Obsidian の vault を選んでください")
         preview = self.read_only
-        skills = (*PERSONAL_SKILLS, "obsidian-use")
+        extra = [name for name in self.local_skills if name != "local_obsidian"]
+        if "local_obsidian" in self.local_skills:
+            extra.extend(OBSIDIAN_SKILLS)
+        skills = (*self.default_local_skills(), *extra)
+        required = [source / name / "SKILL.md" for name in skills]
+        required.append(source / "git-skill-manager/scripts/registry.py")
+        if self.routine_folder:
+            required.append(source / "skill-selector/scripts/discover_skills.py")
+        require_sources(
+            "個人用スキルのコピー元", required,
+            f"リポジトリの .github/skills（{', '.join(skills)}）も含めて取得してから再実行してください。",
+        )
         wiki_dir = self.wiki_dir
         wiki = obsidian_wiki_path(vault, wiki_dir)
         if not preview:
@@ -2540,65 +2590,80 @@ class Wizard:
             "wiki-use": {"backend": "obsidian", "store_root": str(knowledge)},
             "obsidian-use": {"vault": str(vault), "vault_name": vault.name, "wiki_dir": wiki_dir},
         }
-        agents = (self.home / ".copilot", self.home / ".kiro")
-        require_sources(
-            "個人用スキルのコピー元", [source / name for name in skills],
-            f"リポジトリの .github/skills（{', '.join(skills)}）も含めて取得してから再実行してください。",
-        )
         persona = wiki / "private/persona"
         self.note(f"persona の新規設定の書き込み先フォルダ {persona}（非共有）。")
         self.note("フォルダセッションは persona-use で本人の嗜好、ltm-use で再利用できる手順・判断、wiki-use で概念や外部知識を検索・記録します。")
-        for agent in agents:
+        for agent in self.skill_homes.values():
             self.note(f"{', '.join(skills)} → {(agent / 'skills').as_posix()}。")
             self.note(f"{agent / 'skill-registry.json'} にナレッジ設定の不足分を補います。")
         ready = self.skill_directory(knowledge)
         registry_statuses = []
-        for agent in agents:
+        for agent in self.skill_homes.values():
             self.skill_directory(agent)
             skills_dir = agent / "skills"
             self.skill_directory(skills_dir)
+            if "local_obsidian" in self.local_skills and not preview:
+                # 固定版へ切り替えた後に、以前の配布元の版を「最新」と誤認させない。
+                lock = agent / "external-skills.lock.json"
+                if lock.is_symlink():
+                    raise ValueError(f"外部スキルの版の記録にリンクは使えません ({lock})")
+                versions = read_object(lock, {})
+                if versions.keys() & set(OBSIDIAN_SKILLS):
+                    for name in OBSIDIAN_SKILLS:
+                        versions.pop(name, None)
+                    self.runner.write_export_json(lock, versions)
             for name in skills:
-                ready = self.copy_skill(source / name, skills_dir / name) and ready
-            from wiki_migration import PERSONA_UPGRADES, LTM_UPGRADE
-            persona_compatible = True
-            for name, (flag, old_digest) in PERSONA_UPGRADES.items():
-                if not persona_compatible:
-                    break
-                reader = Path("persona-use/scripts") / name
-                status = upgrade_safe_reader(source / reader, skills_dir / reader, preview, flag, old_digest)
-                if status == "要確認":
-                    self.note(f"{skills_dir / reader} の Obsidian backend 対応を確認してください。既存の変更は保持します。", alert=True)
-                    registry_statuses.append("要確認")
-                    if name == "persona_utils.py":
-                        persona_compatible = False
-                elif status == "未設定":
+                if not self.copy_skill(source / name, skills_dir / name):
                     ready = False
-            ltm_reader = Path("ltm-use/scripts/store_backend.py")
-            status = upgrade_safe_reader(source / ltm_reader, skills_dir / ltm_reader, preview, *LTM_UPGRADE)
-            if status == "要確認":
-                self.note(f"{skills_dir / ltm_reader} の個人記憶のGit除外対応を確認してください。手編集は保持します。", alert=True)
-                registry_statuses.append("要確認")
-            elif status == "未設定":
-                ready = False
-            if agent.name == ".copilot":
-                for reader, flag, old_digest in (
-                    (Path("persona-use/scripts/load_persona.py"), b"--read-only", PERSONA_LEGACY_READER),
-                    (Path("wiki-use/scripts/wiki_query.py"), b"--no-graph", WIKI_LEGACY_READER),
-                ):
-                    status = upgrade_safe_reader(source / reader, skills_dir / reader, preview, flag, old_digest)
-                    if status == "更新済":
-                        self.note(f"{reader} の変更されていない旧版を安全な検索対応版へ更新しました。")
-                    elif status == "要確認":
-                        self.note(f"{skills_dir / reader} の {flag.decode()} 対応を確認してください。既存の変更は保持します。", alert=True)
-                        self.todo(f"{source / reader} と比較し、{flag.decode()} 対応版を導入する")
-                        registry_statuses.append("要確認")
-                    elif status == "未設定":
-                        ready = False
+                    self.note(f"{skills_dir / name} を{'導入・更新します' if preview else '導入・更新しました'}。")
             registry_statuses.append(self.configure_skill_registry(agent / "skill-registry.json", defaults, preview))
         if "要確認" in registry_statuses:
             return "要確認"
         if self.read_only and (not ready or any(status != "済" for status in registry_statuses)):
             return "未設定"
+        return "済"
+
+    def selected_external_skills(self) -> list[str]:
+        # 同じスキルを固定版と配布元の最新版で交互に上書きしない。
+        pinned = OBSIDIAN_SKILLS if "local_obsidian" in self.local_skills else ()
+        return [name for name in self.external_skills if name not in pinned]
+
+    def install_external_skills(self) -> str:
+        names = self.selected_external_skills()
+        if not names:
+            return "対象なし"
+        manifests = []
+        for agent in self.skill_homes.values():
+            skills = agent / "skills"
+            check_skill_directory(agent)
+            check_skill_directory(skills)
+            self.note(f"{', '.join(names)} → {skills.as_posix()}。")
+            for name in names:
+                folder = skills / name
+                manifest = folder / "SKILL.md"
+                if check_skill_directory(folder) and any(folder.iterdir()):
+                    info = path_stat(manifest)
+                    if info is None or not stat.S_ISREG(info.st_mode):
+                        raise ValueError(f"{folder} に通常の SKILL.md がありません。既存の内容を確認してください。")
+                manifests.append(manifest)
+        if self.read_only:
+            self.note("導入状況のみ確認しました。配布元の最新版は照会していません。")
+            return "済" if all(path.is_file() for path in manifests) else "未設定"
+        require_sources("外部スキルのインストーラー", [SKILL_INSTALLER],
+                        "tools/skill-installer も含めて取得してください。")
+        env = {**os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home)}
+        target = "copilot"
+        if "kiro" in self.skill_homes:
+            target = "all"
+            env["KIRO_HOME"] = str(self.skill_homes["kiro"])
+        result = subprocess.run(
+            [str(self.python), "-B", str(SKILL_INSTALLER), "--agent", target, "--keep-extra-files", "--only", *names],
+            env=env,
+        )
+        missing = [str(path.parent) for path in manifests if not path.is_file()]
+        if result.returncode or missing:
+            raise ValueError(f"外部スキルの導入・更新を確認してください（終了コード {result.returncode}、"
+                             f"未導入 {', '.join(missing) or 'なし'}）。")
         return "済"
 
     def routine_policy(self, folder: Path) -> dict:
@@ -2991,7 +3056,9 @@ class Wizard:
         self.step("9. Dagu 設定", self.dag_setup)
         self.step("10. Copilot 自動実行", self.copilot)
         self.step("11. Power Automate", self.power_automate)
-        self.step("12. スキルのインストール", self.install_skills)
+        self.step("12. スキルのインストール・更新", self.install_skills)
+        if self.selected_external_skills():
+            self.step("12a. 外部スキル", self.install_external_skills)
         self.step("13. 業務係・Discovery", self.routines)
         self.step("14. 実行先切替・Kiro 判断工程", self.engine_setup)
         self.step("15. Teams・メールの読み込み", self.aggregate_markdown)

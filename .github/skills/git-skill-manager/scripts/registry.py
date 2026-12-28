@@ -42,6 +42,9 @@ def _agent_home() -> str:
             )
         )
     )
+    kiro_home = os.environ.get("KIRO_HOME")
+    if kiro_home and os.path.normcase(candidate) == os.path.normcase(os.path.abspath(os.path.expanduser(kiro_home))):
+        return candidate
     # 正規エージェントディレクトリかどうかを確認（.copilot, .claude, ..., .config/opencode）
     if any(candidate.endswith(os.sep + d) for d in AGENT_DIRS.values()):
         return candidate
