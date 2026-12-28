@@ -220,6 +220,24 @@ class Pilot:
             raise ValueError(f"max_unacted_offers は 0〜{MAX_LIVE} で指定してください")
         return limit
 
+    @staticmethod
+    def _protect_handled_history(state, rows, handled, current):
+        # バッチが変わると候補 ID も変わるため、台帳から消える前に投稿版で記録する。
+        scans = set()
+        for row in rows:
+            if (row["candidate_id"], row["version"]) not in handled:
+                continue
+            for ref, digest in row["source_revisions"].items():
+                item = current.get(ref)
+                if item and item["content_hash"] == digest:
+                    revision = item["scan_revision"]
+                else:
+                    # 会話版が変わっていても、保存された当時の投稿版だけを保護する。
+                    revision = (state.thread_members(digest) or {}).get(ref, digest)
+                scans.add((ref, revision))
+        if scans:
+            state.mark_handled_history(scans)
+
     def _candidate_items(self, cat):
         import feed_events
         import obsidian_frontend as ob
@@ -247,11 +265,14 @@ class Pilot:
                         if candidates.source_key(item) in used}
             # 範囲を復元できないときは、古い一般投稿を初回履歴として隠さない。
             state.remember_scopes(restored or {scope for scope, *_ in initial})
+        if cat["rows"]:
+            handled = state.dismissed() | {(j.candidate_id, j.version) for j in state.jobs()}
+            self._protect_handled_history(state, cat["rows"].values(), handled,
+                                          {candidates.source_key(item): item for item in items})
         ignored = state.initial_items(initial, prior)
         # 基準を撤回した未依頼の候補は選び直す。既に実行・見送り・対応済みの分は再起案しない。
         stale = [r for r in cat["rows"].values() if self._criteria_current(r) is False]
         if stale:
-            handled = state.dismissed() | {(j.candidate_id, j.version) for j in state.jobs()}
             evidence = self._read_evidence()
             for row in stale:
                 if ((row["candidate_id"], row["version"]) not in handled
@@ -420,6 +441,7 @@ class Pilot:
             state.initial_items([], cat["revisions"])
         resolved = state.dismissed() | {(j.candidate_id, j.version) for j in state.jobs() if j.status in TERMINAL}
         handled = state.dismissed() | {(j.candidate_id, j.version) for j in state.jobs()}
+        self._protect_handled_history(state, cat["rows"].values(), handled, current)
         evidence = self._read_evidence()
         before = {}
         for key, row in cat["rows"].items():
