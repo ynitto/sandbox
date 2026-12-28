@@ -20,7 +20,13 @@ const isPhoneNumber = (text) => {
 const isCredentials = (text) => Buffer.from(text, "base64").toString("latin1").includes(":");
 
 // A quoted value ends at its closing quote; without one, at a space or a separator.
-const ASSIGNMENT = /((?:(?<![a-z])(?:password|passwd|pwd|secret|token|(?:api|access|secret)[_-]?key)|パスワード|暗証番号)["']?[ \t]{0,5}[:=：][ \t]{0,5}["']?)((?<=(["']))(?!\[[^\s\]"']+\d\]\3)(?:(?!\3)[^\\\r\n]|\\.){4,1000}(?=\3)|[^\s"',;[][^\s"',;]{3,})/gi;
+// A name counts in any case after a non-letter ("DB_PASSWORD"), or with a capital inside camelCase ("accessToken"),
+// but not inside another word ("mytoken").
+const anyCase = (word) => word.replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`);
+const ASSIGNMENT = new RegExp(
+  String.raw`((?:(?<![A-Za-z])${anyCase("(?:password|passwd|pwd|secret|token|(?:api|access|secret)[_-]?key)")}` +
+  String.raw`|(?<=[A-Za-z])(?:Password|Passwd|Pwd|Secret|Token|(?:Api|API|Access|Secret)Key)|パスワード|暗証番号)["']?[ \t]{0,5}[:=：][ \t]{0,5}["']?)` +
+  String.raw`((?<=(["']))(?!\[[^\s\]"']+\d\]\3)(?:(?!\3)[^\\\r\n]|\\.){4,1000}(?=\3)|[^\s"',;[][^\s"',;]{3,})`, "g");
 
 // The last group, if any, is the part to hide. Order matters: an address inside a URL is not an e-mail address.
 const RULES = [

@@ -286,7 +286,9 @@ def _fallback_search(cfg: dict, root: Path, query: str, limit: int) -> list[str]
 def search(cfg: dict, query: str, scope: str = "", limit: int = 10) -> dict:
     root = scope_dir(cfg, scope) if scope else wiki_root(cfg)
     folder = rel(cfg, root)
-    code, out = obsidian(cfg, "search", f"query={query}", f"path={folder}", f"limit={limit}", "format=json")
+    whole = root == cfg["vault"]   # wiki がボルトの直下にあるときは、フォルダで絞らない（"." は CLI のパスに現れない）
+    scoped = [] if whole else [f"path={folder}"]
+    code, out = obsidian(cfg, "search", f"query={query}", *scoped, f"limit={limit}", "format=json")
     if code not in (0, 127):
         # 古い CLI は path= / format= を受けないことがある。素の search にして、フォルダで絞る
         code, out = obsidian(cfg, "search", f"query={query}", f"limit={max(limit * 5, 50)}")
@@ -294,7 +296,7 @@ def search(cfg: dict, query: str, scope: str = "", limit: int = 10) -> dict:
         # 起動直後や大きなボルトでは、検索できていないのに空の応答が正常終了で返ることがある。0 件とは扱わない
         code, out = 1, out[:300] or "検索の応答が空です"
     if code == 0:
-        paths = [p for p in _paths_from_cli(out) if p == folder or p.startswith(folder + "/")]
+        paths = [p for p in _paths_from_cli(out) if whole or p == folder or p.startswith(folder + "/")]
         return {"via": "obsidian", "query": query, "folder": folder, "paths": paths[:limit]}
     return {"via": "fallback", "reason": out, "query": query, "folder": folder,
             "paths": _fallback_search(cfg, root, query, limit) if root.is_dir() else []}

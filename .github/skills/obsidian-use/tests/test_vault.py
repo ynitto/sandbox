@@ -159,6 +159,17 @@ class SearchTest(VaultTestBase):
         self.assertEqual(res["via"], "obsidian")
         self.assertEqual(res["paths"], ["llm-wiki/knowledge/Attention.md"])
 
+    def test_search_covers_a_wiki_at_the_vault_root(self):
+        cfg = {**self.cfg, "wiki_dir": "", "wiki_root": self.vault_dir}
+        for mode in ("ok", "old"):
+            with self.subTest(mode=mode):
+                os.environ["FAKE_MODE"] = mode
+                self.log.write_text("", encoding="utf-8")
+                res = vault.search(cfg, "attention")
+                self.assertEqual((res["via"], res["paths"]),
+                                 ("obsidian", ["llm-wiki/knowledge/Attention.md", "other/Attention.md"]))
+                self.assertNotIn("path=.", self.log.read_text(encoding="utf-8"))
+
     def test_search_falls_back_when_obsidian_is_down(self):
         os.environ["FAKE_MODE"] = "down"
         vault.write_note(self.cfg, "knowledge", "注意機構", "Transformer の中心にある仕組み。", aliases=["attention"])

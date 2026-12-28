@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { analyzeClipboardMath } = require("../src/clip-math");
+const { analyzeClipboardMath, evaluateForDisplay } = require("../src/clip-math");
 const cols = (input, header) => analyzeClipboardMath(input, header).columns;
 
 test("copied formulas and numbers are recognized but dates, phones and prose are ignored", () => {
@@ -137,4 +137,19 @@ test("a column of amounts with thousands separators is one column", () => {
     assert.equal(result[0].sum, "4600");
   }
   assert.equal(cols("10,20\n30,40").length, 2);
+});
+test("superscripts are powers, and other digit-like symbols are not silently joined to a number", () => {
+  for (const [text, value] of [["10²", "100"], ["3×10²", "300"], ["10⁻³", "0.001"], ["2¹⁰", "1024"], ["(1+2)²", "9"], ["-5²", "-25"]]) {
+    assert.equal(evaluateForDisplay(text), value, text);
+    assert.equal(analyzeClipboardMath(text).value, value, text);
+  }
+  assert.equal(analyzeClipboardMath("10²").expression, "10^(2)");
+  for (const text of ["10₂", "①100", "100①", "1½", "2⁺"]) {
+    assert.throws(() => evaluateForDisplay(text), /使用できない|計算できない/, text);
+    assert.equal(analyzeClipboardMath(text), null, text);
+  }
+  // A cell like this is ignored, as other text is, and a plain list holding one is not a list of numbers.
+  assert.equal(analyzeClipboardMath("値\n5\n10²\n7"), null);
+  const [col] = cols("項目\t値\nA\t5\nB\t10²\nC\t7");
+  assert.deepEqual([col.count, col.ignored, col.sum], [2, 1, "12"]);
 });
