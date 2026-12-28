@@ -39,7 +39,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import wiki_utils
-from knowledge_store import read_note, render_note
+from knowledge_store import parse_note, render_note
 from wiki_utils import resolve_wiki_root
 
 # goalie は検索スクリプトだけを更新し、既存の wiki_utils.py は保持する。
@@ -357,13 +357,17 @@ FALLBACK_NOTICE = "Obsidian の検索を使えないため、ファイルを直�
 SEARCH_LIMIT = 10000
 
 
-def store_fields(note: dict) -> dict:
-    """検索で当たったノートの中身。場所は分かっているので、ノートごとに保存先の CLI を起動せず直接読む。"""
-    data = read_note(Path(note["path"]))
-    meta = data["frontmatter"]
+def store_fields(note: dict, text: str | None = None) -> dict:
+    """検索で当たったノートの中身。場所は分かっているので、ノートごとに保存先の CLI を起動せず直接読む。
+
+    読み終えた中身があれば text に渡す（同じノートを 2 回読まない）。
+    """
+    if text is None:
+        text = Path(note["path"]).read_text(encoding="utf-8-sig")
+    meta, body = parse_note(text)
     return {"title": meta.get("title") or note["title"], "summary": meta.get("summary") or "",
             "tags": _as_list(meta.get("tags")), "aliases": _as_list(meta.get("aliases")),
-            "body": data["body"]}
+            "body": body}
 
 
 def search_obsidian(config, category, query_tokens):
@@ -375,10 +379,14 @@ def search_obsidian(config, category, query_tokens):
             for note in store_call(config, "search", "--query=" + " OR ".join(sorted(query_tokens)),
                                    "--kind", WIKI_KINDS[cat], "--limit", str(SEARCH_LIMIT)):
                 path = Path(note["path"])
-                fields = store_fields(note)
+                try:
+                    raw = path.read_text(encoding="utf-8-sig")
+                except (OSError, UnicodeDecodeError):
+                    continue   # 検索の後で消えた・読めなくなったノートは飛ばす
+                fields = store_fields(note, raw)
                 score, _ = score_page(fields, query_tokens)
                 # Obsidian と同じく、題・本文だけでなくファイル名と frontmatter 全体の部分一致も当たりとする。
-                text = unicodedata.normalize("NFKC", path.stem + "\n" + path.read_text(encoding="utf-8-sig")).lower()
+                text = unicodedata.normalize("NFKC", path.stem + "\n" + raw).lower()
                 matched = {token for token in query_tokens if token in text}
                 if matched:
                     fields_by_path[path] = fields

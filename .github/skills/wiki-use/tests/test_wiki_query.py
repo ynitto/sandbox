@@ -182,3 +182,29 @@ class WikiSearchGraphTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ObsidianSearchReadTests(unittest.TestCase):
+    """Obsidian 検索で当たったノートは 1 回だけ読み、読めないノートは飛ばす。"""
+
+    def test_reads_each_hit_once_and_skips_vanished_notes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            kept = root / "手順.md"
+            kept.write_text("---\ntitle: リリース手順\nkind: atom\n---\nリリースの話\n", encoding="utf-8")
+            gone = root / "消えた.md"   # Obsidian は返したが、読む前に消えたノート
+            hits = [{"path": str(gone), "title": "消えた", "kind": "atom"},
+                    {"path": str(kept), "title": "リリース手順", "kind": "atom"}]
+            reads = []
+            real_read_text = Path.read_text
+
+            def counting_read_text(path, *args, **kwargs):
+                reads.append(Path(path).name)
+                return real_read_text(path, *args, **kwargs)
+
+            with mock.patch.object(wq, "store_call", return_value=hits), \
+                    mock.patch.object(Path, "read_text", counting_read_text):
+                scored, fields, _ = wq.search_obsidian({}, "atoms", set(wq.tokenize("リリース")))
+            self.assertEqual([row[3] for row in scored], [kept])
+            self.assertEqual(fields[kept]["title"], "リリース手順")
+            self.assertEqual(reads.count(kept.name), 1)

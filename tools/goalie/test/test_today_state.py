@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from today_state import StateError, TodayState
 
@@ -17,6 +18,28 @@ class TodayStateTests(unittest.TestCase):
 
     def approve(self, kind="reply", prompt="下書きしてください。\n確認だけ"):
         return self.state.approve("event-1", "v1", kind, prompt)
+
+    def test_recheck_counts_scopes_and_remembers_matches_across_syncs(self):
+        with self.state._transaction() as db:
+            db.execute("CREATE TABLE history_recheck (source_id TEXT PRIMARY KEY)")
+            db.executemany("INSERT INTO initial_scopes VALUES (?)", [("a",), ("b",)])
+            db.executemany("INSERT INTO initial_items VALUES (?, 'v')", [("x",), ("y",), ("z",)])
+        seen = [("a", "seen-a", "v", False), ("b", "seen-b", "v", False)]
+        self.state.initial_items(seen, {"seen-a": "v", "seen-b": "v"})
+        items = [("a", "x", "v", True), ("a", "y", "v", True), ("b", "z", "v", True)]
+        with patch("sys.stderr") as stderr:
+            self.assertEqual(TodayState(self.path).initial_items(items, {}), set())
+        self.assertIn("2 範囲の未確認の初回履歴 3 件", str(stderr.write.call_args_list))
+
+    def test_empty_collect_before_first_scope_keeps_new_history_ignored(self):
+        self.assertFalse(self.state.scopes_ready())
+        self.state.initial_items([], {"seen": "v"})
+        items = [("new", "old", "v", True), ("new", "fresh", "v", False)]
+        self.assertEqual(self.state.initial_items(items, {}), {"old"})
+        self.state.initial_items([], {"fresh": "v"})
+        with patch("sys.stderr") as stderr:
+            self.assertEqual(TodayState(self.path).initial_items(items, {}), {"old", "fresh"})
+        self.assertNotIn("初回履歴", str(stderr.write.call_args_list))
 
     def test_restart_replay_preserves_exact_prompt_and_job(self):
         prompt = " 前の返信を引用しない。\r\n\r\n"

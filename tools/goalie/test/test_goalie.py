@@ -164,6 +164,55 @@ class GoalieTest(unittest.TestCase):
         self.assertTrue(any(e.get("result") == "budget" for e in self.journal()))
         self.assertEqual(self.tick(T0 + 86400), "wake: events")   # 次の日はまた起きる
 
+    def set_policy(self, **changes):
+        path = self.d / "policy.json"
+        policy = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**policy, **changes}), encoding="utf-8")
+
+    def test_hourly_limit_pauses_notifies_once_and_resumes(self):
+        self.set_policy(wake_per_hour=2)
+        self.finish_first_wake()
+        for at, expected in ((60, "wake: events"), (120, "")):
+            run("posts", "event", "--dir", str(self.d), "--text", f"追加 {at}")
+            self.assertEqual(self.tick(T0 + at), expected)
+            if expected:
+                self.propose({"kind": "note", "body": "済み"})
+                self.act(T0 + at)
+        text = Path(self.act(T0 + 120)).read_text(encoding="utf-8")
+        self.assertIn("1 時間に 2 回起きたので", text)
+        self.assertEqual(self.tick(T0 + 180), "")
+        self.assertEqual(self.act(T0 + 180), "")                   # 同じ停止では 1 度だけ知らせる
+        self.assertEqual(sum(e.get("result") == "hourly-budget" for e in self.journal()), 1)
+        self.assertEqual(len(list((self.d / "inbox").iterdir())), 1)
+        self.assertEqual(self.tick(T0 + 3601), "wake: events")     # 用件は残っていて、明けたら進む
+
+    def test_hourly_limit_zero_is_unlimited(self):
+        self.set_policy(wake_per_hour=0, wake_per_day=0)
+        self.finish_first_wake()
+        for at in range(1, 9):
+            run("posts", "event", "--dir", str(self.d), "--text", "追加")
+            self.assertEqual(self.tick(T0 + at), "wake: events")
+            self.propose({"kind": "note", "body": "済み"})
+            self.act(T0 + at)
+
+    def test_daily_limit_is_reported(self):
+        self.set_policy(wake_per_day=1)
+        self.finish_first_wake()
+        run("posts", "event", "--dir", str(self.d), "--text", "追加")
+        self.tick(T0 + 60)
+        self.assertIn("今日は上限の 1 回", Path(self.act(T0 + 60)).read_text(encoding="utf-8"))
+        self.tick(T0 + 120)
+        self.assertEqual(self.act(T0 + 120), "")
+
+    def test_daily_limit_hit_by_proactive_still_reports_later_event(self):
+        self.set_policy(wake_per_day=1, proactive_per_day=2, proactive_idle_min=1)
+        self.finish_first_wake()
+        self.assertEqual(self.tick(T0 + 120), "")
+        self.assertEqual(self.act(T0 + 120), "")                   # 用件が無ければ知らせない
+        run("posts", "event", "--dir", str(self.d), "--text", "追加")
+        self.tick(T0 + 180)
+        self.assertIn("今日は上限の 1 回", Path(self.act(T0 + 180)).read_text(encoding="utf-8"))
+
     # -- act
 
     def test_note_and_hub_comment(self):

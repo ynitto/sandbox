@@ -63,6 +63,154 @@ class TodayPilot(unittest.TestCase):
         self.p.prepare()
         self.assertEqual([s["title"] for s in tp.read_json(self.p.pending)["snapshot"]], ["old"])
 
+    def install_legacy_catalog(self):
+        self.p.catalog.parent.mkdir(parents=True, exist_ok=True)
+        self.p.catalog.write_bytes((Path(__file__).parent / "fixtures/a47fc404/catalog.json").read_bytes())
+
+    def install_1474_history(self):
+        self.install_legacy_catalog()
+        fixtures.post_file(self.inbox, "seen.md", id="seen", title="seen",
+                           updated_at=NOW.isoformat(), posted_at=NOW.isoformat())
+        fixtures.post_file(self.inbox, "late.md", id="late", title="late",
+                           posted_at="2026-10-29T23:00:00-07:00")
+        with self.p.state()._transaction() as db:
+            for sql in (Path(__file__).parent / "fixtures/7ea3c84/state.sql").read_text().splitlines():
+                db.execute(sql)
+            self.assertEqual(dict(db.execute("SELECT * FROM reviewed_items")), self.p._catalog()["revisions"])
+            [late] = db.execute("SELECT source_id FROM initial_items")
+            self.assertNotIn(late[0], self.p._catalog()["revisions"])
+            return late[0]
+
+    def test_a47fc404_then_7ea3c84_then_recheck_late(self):
+        late = self.install_1474_history()
+        fixtures.post_file(self.inbox, "old.md", id="old", scope="new", posted_at="2026-10-29T23:00:00-07:00")
+        with patch("sys.stderr") as stderr:
+            result = self.p.prepare()
+        self.assertEqual(result["state"], "prepared")
+        [item] = tp.read_json(self.p.pending)["snapshot"]
+        self.assertEqual((item["title"], item["source_id"]), ("late", late))
+        self.assertIn("初回履歴", str(stderr.write.call_args_list))
+        self.p.collect(json.dumps({"work_id": result["batch_id"], "proposals": []}))
+        with patch("sys.stderr") as stderr:
+            self.assertEqual(tp.Pilot(self.hub, NOW).prepare()["state"], "no_new_items")
+        self.assertNotIn("初回履歴", str(stderr.write.call_args_list))
+
+    def test_recheck_includes_regular_old_history_once_with_counts(self):
+        fixtures.post_file(self.inbox, "old.md", id="old", title="old",
+                           posted_at="2026-09-01T00:00:00Z")
+        self.install_1474_history()
+        # 遅着の前から同じ範囲にあった通常の初回履歴も旧台帳に残っている。
+        [old] = [item for item in self.p._items(excerpts=True) if item["title"] == "old"]
+        with self.p.state()._transaction() as db:
+            db.execute("INSERT INTO initial_items VALUES (?, ?)",
+                       (tp.candidates.source_key(old), old["scan_revision"]))
+        with patch("sys.stderr") as stderr:
+            result = self.p.prepare()
+        self.assertIn("1 範囲の未確認の初回履歴 2 件", str(stderr.write.call_args_list))
+        self.assertCountEqual([s["title"] for s in tp.read_json(self.p.pending)["snapshot"]], ["old", "late"])
+        self.p.collect(json.dumps({"work_id": result["batch_id"], "proposals": []}))
+        with patch("sys.stderr") as stderr:
+            self.assertEqual(self.p.prepare()["state"], "no_new_items")
+        self.assertNotIn("初回履歴", str(stderr.write.call_args_list))
+
+    def test_recheck_keeps_late_once_on_prepare_before_collect(self):
+        late = self.install_1474_history()
+        with patch("sys.stderr") as stderr:
+            self.assertEqual(self.p.prepare()["state"], "prepared")
+        self.assertIn("1 範囲の未確認の初回履歴 1 件", str(stderr.write.call_args_list))
+        for _ in range(2):
+            pilot = tp.Pilot(self.hub, NOW)
+            with patch("sys.stderr") as stderr:
+                result = pilot.prepare()
+            self.assertNotIn("初回履歴", str(stderr.write.call_args_list))
+            [item] = tp.read_json(pilot.pending)["snapshot"]
+            self.assertEqual(item["source_id"], late)
+        pilot.collect(json.dumps({"work_id": result["batch_id"], "proposals": []}))
+        self.assertEqual(pilot.prepare()["state"], "no_new_items")
+
+    def check_recheck_after_sync(self, missing):
+        late = self.install_1474_history()
+        path = self.inbox / missing
+        path.rename(self.root / missing)
+        with patch("sys.stderr") as stderr:
+            self.assertEqual(self.p.prepare()["state"], "no_new_items")
+        self.assertNotIn("初回履歴", str(stderr.write.call_args_list))
+        (self.root / missing).rename(path)
+        with patch("sys.stderr") as stderr:
+            self.assertEqual(tp.Pilot(self.hub, NOW).prepare()["state"], "prepared")
+        self.assertIn("1 範囲の未確認の初回履歴 1 件", str(stderr.write.call_args_list))
+        self.assertEqual(list(tp.candidates.revisions(tp.read_json(self.p.pending)["snapshot"])), [late])
+
+    def test_recheck_after_seen_returns(self):
+        self.check_recheck_after_sync("seen.md")
+
+    def test_recheck_after_late_returns(self):
+        self.check_recheck_after_sync("late.md")
+
+    def test_1474_recheck_waits_for_enabled_source_after_sqlite_migration(self):
+        late = self.install_1474_history()
+        self.config["today_pilot"]["sources"] = ["mail"]
+        tp.write_json(self.conf, self.config)
+        with patch("sys.stderr") as stderr:
+            self.assertEqual(tp.Pilot(self.hub, NOW).prepare()["state"], "no_new_items")
+        self.assertNotIn("初回履歴", str(stderr.write.call_args_list))
+        self.config["today_pilot"]["sources"] = ["teams"]
+        tp.write_json(self.conf, self.config)
+        with patch("sys.stderr") as stderr:
+            self.assertEqual(tp.Pilot(self.hub, NOW).prepare()["state"], "prepared")
+        self.assertIn("1 範囲の未確認の初回履歴 1 件", str(stderr.write.call_args_list))
+        self.assertEqual(list(tp.candidates.revisions(tp.read_json(self.p.pending)["snapshot"])), [late])
+
+    def test_recheck_keeps_new_scope_history_after_review(self):
+        self.install_1474_history()
+        fixtures.post_file(self.inbox, "old.md", id="old", scope="new", posted_at="2026-10-29T23:00:00-07:00")
+        fixtures.post_file(self.inbox, "fresh.md", id="fresh", scope="new", posted_at=NOW.isoformat())
+        with patch("sys.stderr"):
+            result = self.p.prepare()
+        self.assertEqual(len(tp.read_json(self.p.pending)["snapshot"]), 2)
+        self.p.collect(json.dumps({"work_id": result["batch_id"], "proposals": []}))
+        self.assertEqual(self.p.prepare()["state"], "no_new_items")
+
+    def check_handled_history(self, status):
+        late = self.install_1474_history()
+        state = self.p.state()
+        cat = self.p._catalog()
+        row = {"candidate_id": "prior", "schema_version": 1, "kind": "investigate",
+               "prompt": "調べてください", "source_ids": [late],
+               "source_revisions": {late: self.p._current()[late]["content_hash"]}}
+        version = row["version"] = tp.prompt_version(row)
+        cat["rows"]["prior"] = row
+        state.observe("prior", version, True, True)
+        if status == "dismissed":
+            state.dismiss("prior", version)
+        else:
+            job = state.approve("prior", version, "investigate", row["prompt"])
+            if status == "published":
+                state.start(job.job_id)
+                state.publish(job.job_id, "結果")
+        tp.write_json(self.p.catalog, cat)
+        with patch("sys.stderr") as stderr:
+            self.assertEqual(self.p.prepare()["state"], "no_new_items")
+            self.assertEqual(self.p.prepare()["state"], "no_new_items")
+        self.assertNotIn("初回履歴", str(stderr.write.call_args_list))
+
+    def test_recheck_skips_dismissed(self):
+        self.check_handled_history("dismissed")
+
+    def test_recheck_skips_approved(self):
+        self.check_handled_history("queued")
+
+    def test_recheck_skips_published(self):
+        self.check_handled_history("published")
+
+    def test_1474_recheck_skips_reviewed_history(self):
+        self.install_1474_history()
+        with self.p.state()._transaction() as db:
+            db.execute("INSERT INTO reviewed_items SELECT * FROM initial_items")
+        with patch("sys.stderr") as stderr:
+            self.assertEqual(self.p.prepare()["state"], "no_new_items")
+        self.assertNotIn("初回履歴", str(stderr.write.call_args_list))
+
     def test_overflow_waits_for_next_batch_and_unknown_contract_is_held(self):
         for ref in range(6):
             self.post(ref=str(ref))
@@ -168,6 +316,51 @@ class TodayPilot(unittest.TestCase):
         self.assertNotEqual(row["version"], new["version"])
         self.assertNotIn("自分で確かめてから送る", new["prompt"])
         self.assertFalse(self.p._source_status(new).eligible(new["kind"]))
+
+    def test_retired_guidance_survives_candidate_cap(self):
+        import criteria
+        from test_criteria import CARD
+        goalie.init_workspace(self.hub, "テスト", NOW.timestamp())
+        ident = criteria.add(self.hub, CARD.replace("社外への返信", "CSV 空欄の扱い"))
+        criteria.decide(self.hub, ident, "approved", "本人", "本人", NOW.isoformat())
+        row = self.candidate()
+        self.proof(row)
+        criteria.decide(self.hub, ident, "retired", "取消", "本人", NOW.isoformat())
+        with self.assertRaises(ValueError):
+            self.p.approve(row["candidate_id"], row["version"])
+        for i in range(5):
+            fixtures.post_file(self.inbox, f"due{i}.md", id=f"due{i}", title=f"due{i}",
+                               posted_at="2026-12-18T09:00:00+09:00", due_at="2026-12-20",
+                               assignee="self")
+        batch = self.p.prepare()["batch_id"]
+        self.assertEqual([s["title"] for s in tp.read_json(self.p.pending)["snapshot"]],
+                         [f"due{i}" for i in range(5)])
+        self.p.collect(json.dumps({"work_id": batch, "proposals": []}))
+        self.assertIn(row["candidate_id"], self.p._catalog()["rows"])
+        nxt = self.p.prepare()
+        self.assertEqual(nxt["state"], "prepared")
+        self.assertEqual([s["title"] for s in tp.read_json(self.p.pending)["snapshot"]], ["CSV"])
+        self.p.collect(json.dumps({"work_id": nxt["batch_id"], "proposals": []}))
+        self.assertEqual(self.p._catalog()["rows"], {})
+        self.assertEqual(self.p.prepare()["state"], "no_new_items")
+
+    def test_upgrade_from_legacy_catalog_accepts_late_posts(self):
+        import sqlite3
+        fixtures.post_file(self.inbox, "old.md", id="old", title="old",
+                           posted_at="2026-12-19T09:00:00+09:00")
+        batch = self.p.prepare()["batch_id"]
+        self.p.collect(json.dumps({"work_id": batch, "proposals": []}))
+        db = sqlite3.connect(self.p.db)
+        for table in ("initial_scopes", "initial_items", "reviewed_items"):
+            db.execute(f"DROP TABLE IF EXISTS {table}")
+        db.commit()
+        db.close()
+        fixtures.post_file(self.inbox, "late.md", id="late", title="late",
+                           posted_at="2026-10-29T23:00:00-07:00")
+        upgraded = tp.Pilot(self.hub, NOW)
+        prepared = upgraded.prepare()
+        self.assertEqual(prepared["state"], "prepared")
+        self.assertEqual([s["title"] for s in tp.read_json(upgraded.pending)["snapshot"]], ["late"])
 
     def test_first_scan_keeps_old_commitments_and_prioritises_due(self):
         for ref, fields in [("ordinary", {}), ("mine", {"assignee": "self"}), ("due", {"due_at": "2026-11-01"})]:

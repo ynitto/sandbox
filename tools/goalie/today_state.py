@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import json
 import sqlite3
+import sys
 import uuid
 
 
@@ -82,6 +83,49 @@ class TodayState:
             row = db.execute("SELECT members FROM thread_snapshots WHERE revision=?", (revision,)).fetchone()
             return json.loads(row[0]) if row else None
 
+    def scopes_ready(self) -> bool:
+        with self._transaction(write=False) as db:
+            return db.execute("SELECT 1 FROM initial_scopes LIMIT 1").fetchone() is not None
+
+    def remember_scopes(self, scopes) -> None:
+        with self._transaction() as db:
+            db.executemany("INSERT OR IGNORE INTO initial_scopes VALUES (?)",
+                           [(key,) for key in scopes])
+
+    def mark_handled_history(self, scans):
+        """処理済みの初回履歴だけを補い、既存の確認済み版は上書きしない。"""
+        with self._transaction() as db:
+            db.executemany("""INSERT OR IGNORE INTO reviewed_items
+                              SELECT source_id, revision FROM initial_items
+                              WHERE source_id=? AND revision=?""", scans)
+
+    @staticmethod
+    def _recheck_history(db, reviewed, locations, items):
+        # 利用した旧版を問わず、更新前の登録範囲だけを固定する。旧試作の
+        # history_recheck は投稿 ID しか持たないため、新しい表で照合を開始する。
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='history_recheck_scopes'").fetchone():
+            db.execute("""CREATE TABLE history_recheck_scopes (
+                scope TEXT PRIMARY KEY, matched INTEGER NOT NULL DEFAULT 0
+            )""")
+            db.execute("INSERT INTO history_recheck_scopes(scope) SELECT scope FROM initial_scopes")
+        # 確認済み投稿と初回履歴が別々の同期で戻っても照合できるようにする。
+        scopes = dict(db.execute("SELECT scope, matched FROM history_recheck_scopes"))
+        if not scopes:
+            return
+        matched = {scope for scope, found in scopes.items() if found}
+        found = (scopes.keys() - matched).intersection(locations[ref] for ref in reviewed if ref in locations)
+        db.executemany("UPDATE history_recheck_scopes SET matched=1 WHERE scope=?", [(s,) for s in found])
+        matched.update(found)
+        # 通常の抽出対象に入った未確認の行だけを一度解除する。
+        eligible = {ref: scope for scope, ref, *_ in items if scope in matched and ref not in reviewed}
+        if eligible:
+            retry = {ref: eligible[ref] for ref, in db.execute("SELECT source_id FROM initial_items")
+                     if ref in eligible}
+            if retry:
+                db.executemany("DELETE FROM initial_items WHERE source_id=?", [(ref,) for ref in retry])
+                print(f"旧台帳で確認済み投稿と同じ {len(set(retry.values()))} 範囲の未確認の初回履歴 "
+                      f"{len(retry)} 件を再点検します。遅着以外も含みます。", file=sys.stderr)
+
     def initial_items(self, items, committed):
         """初回に見た古い版だけを除く。全件を小さな候補 JSON に書かない。"""
         with self._transaction() as db:
@@ -89,6 +133,9 @@ class TodayState:
             db.executemany("""INSERT INTO reviewed_items VALUES (?, ?)
                                ON CONFLICT(source_id) DO UPDATE SET revision=excluded.revision
                                WHERE revision<>excluded.revision""", committed.items())
+            reviewed = dict(db.execute("SELECT source_id,revision FROM reviewed_items"))
+            locations = {ref: scope for scope, ref, *_ in items}
+            self._recheck_history(db, reviewed, locations, items)
             known = {row[0] for row in db.execute("SELECT scope FROM initial_scopes")}
             scopes = {scope for scope, *_ in items} - known
             db.executemany("INSERT INTO initial_scopes VALUES (?)", [(key,) for key in scopes])
@@ -99,7 +146,6 @@ class TodayState:
             changed = [ref for _, ref, rev, old in items
                        if ref in ignored and (not old or rev != ignored[ref])]
             db.executemany("DELETE FROM initial_items WHERE source_id=?", [(key,) for key in changed])
-            reviewed = dict(db.execute("SELECT source_id,revision FROM reviewed_items"))
             return set(ignored).difference(changed) | {
                 ref for _, ref, rev, _ in items if reviewed.get(ref) == rev}
 
