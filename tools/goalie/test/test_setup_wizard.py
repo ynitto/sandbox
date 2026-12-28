@@ -660,7 +660,7 @@ class SetupWizardTests(unittest.TestCase):
         hub_config = self.hub / ".goalie/config/goalie.json"
         config = json.loads(hub_config.read_text(encoding="utf-8"))
         self.assertFalse(config["today_pilot"]["enabled"])
-        for name in ("today_state.py", "today_candidates.py", "today_pilot.py", "domain_cli.py", "today_view.py", "today_common.py"):
+        for name in ("today_state.py", "today_candidates.py", "today_pilot.py", "domain_cli.py", "today_view.py", "today_common.py", "judgment_review.py"):
             self.assertEqual((dir_path / name).read_bytes(), (WIZARD.parent / name).read_bytes())
         cmd = [sys.executable, str(dir_path / "goalie.py"), "proposal"]
         env = {**os.environ, "PYTHONIOENCODING": "utf-8"}

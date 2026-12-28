@@ -126,20 +126,30 @@ def ledger_path(ws: Path) -> Path:
 
 
 def load_ledger(ws: Path) -> dict:
+    return ledger_document(ws)["cards"]
+
+
+def ledger_document(ws: Path) -> dict:
+    """承認と、その前段の聞き取りを同じロックで更新する。旧形式は cards だけ。"""
     path = ledger_path(ws)
     if path.is_symlink():
         raise ValueError(f"判断基準の台帳にリンクは使えません: {path}")
     try:
-        cards = json.loads(path.read_text(encoding="utf-8-sig"))["cards"]
+        document = json.loads(path.read_text(encoding="utf-8-sig"))
+        cards = document["cards"]
     except FileNotFoundError:
-        return {}
+        return {"cards": {}}
     except (ValueError, KeyError, TypeError) as error:
         raise ValueError(f"判断基準の台帳を読めません: {path}") from error
     if not isinstance(cards, dict) or not all(
             isinstance(row, dict) and row.get("status") in STATUSES and isinstance(row.get("hash"), str)
             and _time(row.get("at")) is not None for row in cards.values()):
         raise ValueError(f"判断基準の台帳の形が違います: {path}")
-    return cards
+    return document
+
+
+def save_ledger(ws: Path, document: dict) -> None:
+    _write(ledger_path(ws), json.dumps(document, ensure_ascii=False, indent=2) + "\n")
 
 
 def _time(value) -> "dt.datetime | None":
@@ -161,11 +171,12 @@ def add(ws: Path, text: str) -> str:
 
 def decide(ws: Path, ident: str, status: str, reason: str, by: str, at: str) -> None:
     path = card_path(ws, ident)
-    ledger = load_ledger(ws)   # 台帳が壊れていたら、上書きせずに止める
+    document = ledger_document(ws)   # 聞き取りの記録も保持する
+    ledger = document["cards"]
     card = read(path)
     text = render(card, ident, status)
     ledger[ident] = {"status": status, "hash": digest(card), "reason": reason, "by": by, "at": at}
-    _write(ledger_path(ws), json.dumps({"cards": ledger}, ensure_ascii=False, indent=2) + "\n")
+    save_ledger(ws, document)
     _write(path, text)
 
 
@@ -237,7 +248,7 @@ def prompt_lines(selected: list[dict]) -> list[str]:
     ]
 
 
-def _choice(row: dict) -> str:
+def choice(row: dict) -> str:
     """比べられる形の判断。質問は選択肢のどれかに決まった回答だけを使う。"""
     if row["kind"] != "question":
         return row["decision"]
@@ -248,24 +259,26 @@ def _choice(row: dict) -> str:
     return max(found, key=len, default="")
 
 
+def comparison_key(row: dict) -> tuple:
+    return row["kind"], row["action"], row["visibility"], tuple(sorted(set(row["options"])))
+
+
 def split_pairs(judgments: list[dict], limit: int = 20, minimum: float = SPLIT_MIN_SIMILARITY) -> list[dict]:
     """似た状況なのに判断が分かれた組。1 つの判断は、いちばん似た 1 組にだけ使う。"""
     groups = {}
     for row in judgments:
         text = " ".join(str(part) for part in (row["text"], row["detail"]) if part)
-        choice = _choice(row)
-        if not text.strip() or not choice:
-            continue
-        key = (row["kind"], row["action"], row["visibility"], frozenset(row["options"]))
-        groups.setdefault(key, []).append((text, choice, row))
+        answer = choice(row)
+        if text.strip() and answer:
+            groups.setdefault(comparison_key(row), []).append((text, answer, row))
     found = []
     for items in groups.values():
         _, vectors = discovery.semantic_vectors(
             {"kind": "", "summary": text, "locations": []} for text, _, _ in items)
-        for i, (text, choice, row) in enumerate(items):
+        for i, (text, answer, row) in enumerate(items):
             for j in range(i + 1, len(items)):
                 other_text, other_choice, other = items[j]
-                if choice == other_choice or text == other_text:
+                if answer == other_choice or text == other_text:
                     continue
                 score = discovery._semantic_cosine(vectors[i], vectors[j])
                 if score >= minimum:

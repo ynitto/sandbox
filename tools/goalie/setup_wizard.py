@@ -41,7 +41,7 @@ GOALIE_MODULES = (
     "stages.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py", "knowledge_digest.py",
     "knowledge_curate.py", "feed_switch.py", "derivatives.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py", "layout.py", "report_ticket.py",
-    "machine_steps.py", "check_gate.py", "execution_exceptions.py", "criteria.py",
+    "machine_steps.py", "check_gate.py", "execution_exceptions.py", "criteria.py", "judgment_review.py",
 )
 BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
 QUEUE_DIRS = ("pending", "running", "dispatched", "done", "results", "tmp")
