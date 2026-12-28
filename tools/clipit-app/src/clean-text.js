@@ -1,6 +1,7 @@
 "use strict";
 
 const { maskSecrets } = require("./mask");
+const { reflow, stripEmoji } = require("./agent-text");
 
 const CLEANERS = Object.freeze([
   { id: "auto", label: "おまかせ", key: "Shift+Enter" },
@@ -10,6 +11,8 @@ const CLEANERS = Object.freeze([
   { id: "emphasis", label: "強調だけ外す" },
   { id: "indent", label: "インデントをそろえる" },
   { id: "blank-lines", label: "空行を取り除く" },
+  { id: "reflow", label: "改行位置を整える" },
+  { id: "emoji", label: "絵文字を取り除く" },
   { id: "join", label: "改行をつなげる" },
   { id: "comma", label: "カンマでつなげる" },
   { id: "quote", label: "引用にする" },
@@ -59,6 +62,7 @@ function outsideCode(text, action, restoreCode = (code) => code) {
   };
   let result = text
     .replace(FENCE, (code, _indent, _fence, body = "") => hide(restoreCode(code, body)))
+    .replace(/^[ \t]*(?:`{3,}|~{3,})[^\n]*(?:\n[\s\S]*)?$/m, hide)
     .replace(INLINE_CODE, (code, _ticks, body) => hide(restoreCode(code, body)))
     .replace(URL, (url) => {
       const end = addressEnd(url);
@@ -332,8 +336,15 @@ const toHalfwidth = (text) => text
   .replace(/[！-～]/g, (char) => String.fromCharCode(char.charCodeAt(0) - 0xFEE0))
   .replaceAll("　", " ");
 
+function autoClean(text) {
+  // Restore wraps first, while paragraph breaks and Markdown hard breaks are visible.
+  const restored = reflow(text, true);
+  const cleaned = removeEmphasis(removeLeftovers(removeInvisible(restored)));
+  return tidySpace(stripEmoji(cleaned, true, outsideCode), true);
+}
+
 const ACTIONS = {
-  auto: (text) => tidySpace(removeEmphasis(removeLeftovers(removeInvisible(text))), true),
+  auto: autoClean,
   outer: trimOuterOnly,
   // Dedent first: removing markers from an indented heading would hide the shared indentation.
   plain: (text) => tidySpace(removeMarkdown(tidySpace(removeLeftovers(removeInvisible(text))))),
@@ -342,6 +353,8 @@ const ACTIONS = {
   emphasis: removeEmphasis,
   indent: alignIndent,
   "blank-lines": removeBlankLines,
+  reflow,
+  emoji: (text) => stripEmoji(text, false, outsideCode),
   join: joinLines,
   comma: (text) => text.split(/[\t\n]/).map((item) => item.trim()).filter(Boolean).join(", "),
   quote: (text) => text.replace(/^\n+|\s+$/g, "").split("\n").map((line) => line.trim() ? "> " + line : ">").join("\n"),
@@ -358,8 +371,8 @@ function cleanText(text, id) {
   if (!Object.hasOwn(ACTIONS, id)) throw new Error("整え方が不明です。");
   if (text.includes("\0")) throw new Error("整えられるテキストではありません。");
   if (text.length > 4 * 1024 * 1024) throw new Error("テキストが大きすぎます。");
-  // This action changes only the empty lines, including in text with mixed line endings.
-  if (id === "blank-lines") return ACTIONS[id](text);
+  // These actions preserve the line endings of untouched lines, including mixed endings.
+  if (["blank-lines", "reflow", "emoji"].includes(id)) return ACTIONS[id](text);
   const result = ACTIONS[id](text.replaceAll("\r\n", "\n"));
   return text.includes("\r\n") ? result.replaceAll("\n", "\r\n") : result;
 }

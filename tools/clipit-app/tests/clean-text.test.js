@@ -296,3 +296,56 @@ test("a link followed by punctuation, or with parentheses in its address, is sti
 test("a line break inside a table cell does not split the row in plain text", () => {
   check("plain", [["| a | b |\n|---|---|\n| x<br>y | z |", "a\tb\nx y\tz"], ["x<br>y", "x\ny"]]);
 });
+
+test("agent wrapping restores sentence and list boundaries, not every newline", () => {
+  assert.ok(CLEANERS.some(({ id, label }) => id === "reflow" && label === "改行位置を整える"));
+  check("reflow", [
+    ["これは長い\n文章です。\n次の文です。\n\n次の段落です。", "これは長い文章です。\n次の文です。\n\n次の段落です。"],
+    ["# 見出し\r\n- 項目の途中で\r\n  改行された。\n  - 子項目\r- 次の項目", "# 見出し\r\n- 項目の途中で改行された。\n  - 子項目\r- 次の項目"],
+    ["  - 詳しい説明です。\n    次の説明も同じ項目です。\n  - 別の項目です。", "  - 詳しい説明です。次の説明も同じ項目です。\n  - 別の項目です。"],
+    ["A longer English sentence was wrapped\nacross two lines.\nNext sentence.", "A longer English sentence was wrapped across two lines.\nNext sentence."],
+    ["a well-\nknown solution", "a well-known solution"],
+    ["句点が次の行に折り返された\n。\n次の文", "句点が次の行に折り返された。\n次の文"],
+    ["This is an exam\u00ad\nple.", "This is an example."],
+    ["1️⃣ 準備\n2️⃣ 実行", "1️⃣ 準備\n2️⃣ 実行"],
+  ]);
+});
+
+test("agent reflow leaves structured data, hard breaks and fenced or quoted blocks alone", () => {
+  for (const text of [
+    "前の説明です。\n\n```js\n// 長い日本語で説明して\n// 改行する\n```\n後の説明。",
+    "~~~\n日本語の長いコメントの途中で\n改行しました。", "概要\n---\nこれは説明です。",
+    "> これは長い文章の途中で\n> 改行された。", "| 項目 | 説明 |\n| --- | --- |\n| A | 内容 |",
+    "項目,説明\n長い説明の途中で,補足の文です", "A\tB\r\n長い説明\t値",
+    "2026-12-28 10:00:00 処理の途中で\n2026-12-28 10:01:00 再開した",
+    "これは長い説明で  \n改行を残す。", "これは長い説明で\\\n改行を残す。",
+    "これは長い説明で\n    const a = 1;", "これは長い説明で\nhttps://example.com/a",
+    'const a = "長い文の説明"\nconst b = "続きの説明"',
+  ]) assert.equal(cleanText(text, "reflow"), text, text);
+});
+
+test("emoji button removes whole emoji sequences without stripping text syntax", () => {
+  assert.ok(CLEANERS.some(({ id, label }) => id === "emoji" && label === "絵文字を取り除く"));
+  check("emoji", [
+    ["## 🚀 **特徴**\r\n- ✅ 速い\n- 💡 **簡単**: 使える ✨", "## **特徴**\r\n- 速い\n- **簡単**: 使える"],
+    ["絵文字👩🏽‍💻付き 🇯🇵 文。👨‍👩‍👧‍👦", "絵文字付き 文。"],
+    ["a🚀b", "a b"], ["1️⃣ 準備\n2️⃣ 実行", "1. 準備\n2. 実行"],
+    ["✅ 合格\n❌ 不合格", "合格\n不合格"],
+    ["本文 🚀 `👩🏽‍💻` と https://example.com/🚀", "本文 `👩🏽‍💻` と https://example.com/🚀"],
+    ["© ® ™ ← → 了解👍", "© ® ™ ← → 了解"],
+    ["  🚀 本文  \r", "  本文  \r"],
+    ["```\n# 🚀\n🚀", "```\n# 🚀\n🚀"],
+  ]);
+});
+
+test("automatic cleanup restores clear wraps and removes decorative emoji, not verdicts or ambiguous line splits", () => {
+  check("auto", [
+    ["今回の目的はエージェントが出力した文章を読み\nやすく整形することです。\n次の文です。✨", "今回の目的はエージェントが出力した文章を読みやすく整形することです。\n次の文です。"],
+    ["説明の途中で\n改行された。", "説明の途中で改行された。"],
+    ["- 長い項目の説明。\n  さらに説明します。\n- 次", "- 長い項目の説明。さらに説明します。\n- 次"],
+    ["新機能🚀を追加しました。", "新機能を追加しました。"],
+    ["✅ 合格\n❌ 不合格\n了解👍", "✅ 合格\n❌ 不合格\n了解👍"],
+    ["項目1\n項目2\n項目3", "項目1\n項目2\n項目3"],
+    ["```\n# 🚀\n🚀", "```\n# 🚀\n🚀"],
+  ]);
+});
