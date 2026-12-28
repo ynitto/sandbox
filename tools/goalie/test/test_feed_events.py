@@ -407,7 +407,7 @@ class FeedTests(unittest.TestCase):
         self.sync()
         self.assertFalse(list((self.folder / "proposals").glob("pf*.json")))
 
-    def test_today_reply_suppresses_feed_draft_but_preserves_human_note(self):
+    def prepare_today_reply(self):
         import today_pilot as tp
         self.prepare()
         path = self.ws / fixtures.CONFIG
@@ -422,6 +422,19 @@ class FeedTests(unittest.TestCase):
             dict(kind="reply", summary="見積りの依頼", source_ids=[ref])]}))
         self.sync()
         [note] = self.events()
+        return pilot, note
+
+    def test_dismissed_today_reply_does_not_block_manual_feed_draft(self):
+        pilot, note = self.prepare_today_reply()
+        row, = pilot._catalog()["rows"].values()
+        pilot.dismiss(row["candidate_id"], row["version"])
+        self.press(note, propose=True)
+        self.sync()
+        self.sync()
+        self.assertEqual(len(self.jobs()), 1)
+
+    def test_today_reply_suppresses_feed_draft_but_preserves_human_note(self):
+        _, note = self.prepare_today_reply()
         self.press(note, propose=True)
         self.sync()
         self.assertFalse(self.jobs())
@@ -767,6 +780,31 @@ class FeedTests(unittest.TestCase):
         self.item("a", observed_at="2026-12-21T00:00:00Z")
         self.sync()
         self.assertEqual(self.note().fields["status"], fe.DONE)
+
+    def test_new_scope_uses_same_first_scan_window_as_today_then_accepts_late_posts(self):
+        pilot, _ = self.prepare_today_reply()
+        state = fe.load(self.ws)
+        state.pop("initial_scopes")  # 更新前の既存のフィード
+        ob.save(self.ws / fe.STATE, state)
+
+        def add(ref, scope, **extra):
+            fixtures.post_file(self.inbox, ref + ".md", id=ref, title=ref, scope=scope,
+                               posted_at="2025-01-01T12:00:00+09:00", **extra)
+
+        add("late", "general")
+        add("old", "new:scope")
+        add("mine", "new:scope", assignee="self")
+        self.sync()
+        self.assertEqual({ob.Note(path).fields["title"] for path in self.events()},
+                         {"件名 question", "mine", "late"})
+        batch = pilot.prepare()["batch_id"]
+        self.assertEqual({r["title"] for r in ob.read(pilot.pending)["snapshot"]}, {"mine", "late"})
+        pilot.collect(json.dumps({"work_id": batch, "proposals": []}))
+        add("later", "new:scope")
+        self.sync()
+        self.assertEqual(len(self.events()), 4)
+        pilot.prepare()
+        self.assertEqual([r["title"] for r in ob.read(pilot.pending)["snapshot"]], ["later"])
 
     def test_first_run_does_not_flood_old_items(self):
         self.prepare(backfill_hours=24)

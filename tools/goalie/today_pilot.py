@@ -89,6 +89,7 @@ def locked(method):
     def call(pilot, *args, **kwargs):
         reject_link(pilot.path / ".pilot.lock")
         with runner.result_export_lock(pilot.path / ".pilot.lock", blocking=True):
+            pilot._criteria_warned = False
             return method(pilot, *args, **kwargs)
     return call
 
@@ -114,6 +115,7 @@ class Pilot:
         self.hub = Path(hub).resolve()
         self.now = now or utcnow()
         self.cfg = self._config()
+        self._criteria_warned = False
         self.path = layout.place(self.hub, "today-pilot")
         if not self.path.resolve().is_relative_to(self.hub) or self.path.resolve() != self.path:
             raise ValueError("「今日」のフォルダにシンボリックリンクは使えません")
@@ -188,7 +190,9 @@ class Pilot:
             if len(members) > 1:
                 stamp = sorted((m["identity"], m["content_hash"], m["visibility"]) for m in members)
                 digest = hashlib.sha256(json.dumps(stamp).encode()).hexdigest()
+                versions = {candidates.source_key(m): m["scan_revision"] for m in members}
                 for item in members:
+                    item["thread_members"] = versions
                     item["content_hash"] = hashlib.sha256((digest + item["content_hash"]).encode()).hexdigest()
         return rows
 
@@ -231,13 +235,12 @@ class Pilot:
         initial = []
         for item in items:
             ref = candidates.source_key(item)
-            scope = posts.scoped_key(item["source"], item["scope"], "")
-            initial.append((hashlib.sha256(scope.encode()).hexdigest(), ref, item["scan_revision"],
+            initial.append((posts.scope_key(item["identity"]), ref, item["scan_revision"],
                             ref not in prior and posts.initial_backlog(item, horizon)))
         state = self.state()
         ignored = state.initial_items(initial, prior)
         # 基準を撤回した未依頼の候補は選び直す。既に実行・見送り・対応済みの分は再起案しない。
-        stale = [r for r in cat["rows"].values() if not self._criteria_current(r)]
+        stale = [r for r in cat["rows"].values() if self._criteria_current(r) is False]
         if stale:
             handled = state.dismissed() | {(j.candidate_id, j.version) for j in state.jobs()}
             evidence = self._read_evidence()
@@ -275,7 +278,7 @@ class Pilot:
             previous = candidates.revisions(old["snapshot"])
             current = self._current()
             changed = self._known_change(previous, current)
-            if (not changed and previous.keys() - current.keys()
+            if (not changed and not self._matches(previous, current)
                     and fresh_timestamp(old.get("prepared_at"), self.now, BATCH_TTL)):
                 return {"state": "held", "batch_id": old["batch_id"]}
             if changed or not fresh_timestamp(old.get("prepared_at"), self.now, BATCH_TTL):
@@ -300,15 +303,21 @@ class Pilot:
             state = self.state()
             resolved = state.dismissed() | {(j.candidate_id, j.version) for j in state.jobs() if j.status in TERMINAL}
             current = self._current()
-            live = sum((ref, row["version"]) not in resolved and self._criteria_current(row)
+            live = sum((ref, row["version"]) not in resolved and self._criteria_current(row) is not False
                        and not self._known_change(row["source_revisions"], current) for ref, row in cat["rows"].items())
             if live > MAX_LIVE - candidates.MAX_PROPOSALS:
                 return {"state": "offer_backlog", "offers": live, "limit": MAX_LIVE}
         allowed = self.cfg.get("sources", [])
-        snapshot = candidates.changed_snapshot(self._candidate_items(cat), {},
+        pending = self._candidate_items(cat)
+        snapshot = candidates.changed_snapshot(pending, {},
                                                allowed_sources=allowed, limit=candidates.MAX_PROPOSALS)
         if not snapshot:
             return {"state": "no_new_items"}
+        live = {rev for row in cat["rows"].values() for rev in row["source_revisions"].values()}
+        selected = candidates.revisions(snapshot)
+        self.state().remember_threads(live, {
+            item["content_hash"]: item["thread_members"] for item in pending
+            if "thread_members" in item and candidates.source_key(item) in selected})
         # The same snapshot can be retried after a discard. A report must be
         # bound to this attempt, not merely to the unchanged input.
         batch_id = "today-batch-" + uuid4().hex
@@ -360,8 +369,21 @@ class Pilot:
                                        for ref, revision in revisions.items())
 
     def _known_change(self, revisions, current):
-        return any(ref in current and not self._matches({ref: digest}, current)
-                   for ref, digest in revisions.items())
+        for ref, digest in revisions.items():
+            if ref not in current or self._matches({ref: digest}, current):
+                continue
+            item = current[ref]
+            if not item or item["status"].strip().lower() in candidates.CLOSED:
+                return True
+            # 会話の一部が同期中に欠落しても、残った投稿の版が同じなら保留する。
+            # 新着・編集・移動・明示削除・非共有化は、他の投稿が欠けていても失効させる。
+            previous = self.state().thread_members(digest)
+            visible = item.get("thread_members", {ref: item["scan_revision"]})
+            if not previous or not (visible.items() < previous.items()):
+                return True
+            if (previous.keys() - visible.keys()) & current.keys():
+                return True
+        return False
 
     @locked
     def collect(self, report):
@@ -390,7 +412,7 @@ class Pilot:
         resolved = state.dismissed() | {(j.candidate_id, j.version) for j in state.jobs() if j.status in TERMINAL}
         before = {}
         for key, row in cat["rows"].items():
-            if self._known_change(row["source_revisions"], current) or not self._criteria_current(row):
+            if self._known_change(row["source_revisions"], current) or self._criteria_current(row) is False:
                 state.observe(key, "!changed", False, False)
             elif (key, row["version"]) not in resolved:
                 before[key] = row
@@ -403,18 +425,29 @@ class Pilot:
         with posts.reply_lock(self.hub):
             return self._accept_candidates(checked, current, before, reviewed, data)
 
+    def _warn_criteria(self, error):
+        # 同じ同期で何件保留しても、警告は一度だけ出す。
+        if not self._criteria_warned:
+            import criteria
+            criteria.warn(error)
+            self._criteria_warned = True
+
     def _apply_preferences(self, row):
         """承認済みの共有可能な判断だけを、本人が承認する依頼文に固定する。"""
         import criteria
         import goalie
-        if not goalie.is_workspace(self.hub) or not criteria.folder(self.hub).is_dir():
+        try:
+            if not goalie.is_workspace(self.hub) or not criteria.folder(self.hub).is_dir():
+                return
+            enabled, limit = criteria.config(goalie.load_policy(self.hub))
+            if not enabled or not limit:
+                return
+            judgments = goalie.sourced_work_judgments(self.hub)
+            selected = criteria.select(self.hub, judgments, row["title"] + " " + row["summary"],
+                                       False, min(2, limit), goalie.PRECEDENT_MIN_SIMILARITY)
+        except (ValueError, OSError) as error:
+            self._warn_criteria(error)
             return
-        enabled, limit = criteria.config(goalie.load_policy(self.hub))
-        if not enabled or not limit:
-            return
-        judgments = goalie.sourced_work_judgments(self.hub)
-        selected = criteria.select(self.hub, judgments, row["title"] + " " + row["summary"],
-                                   False, min(2, limit), goalie.PRECEDENT_MIN_SIMILARITY)
         for selected_row in selected:
             card = selected_row["card"]
             extra = "\n\n承認済みの判断基準（条件に合い、例外に当たらない場合のみ適用。権限は変更しない）\n"
@@ -423,7 +456,8 @@ class Pilot:
                 row["prompt"] += extra
                 row.setdefault("criteria", {})[selected_row["id"]] = criteria.digest(card)
 
-    def _criteria_current(self, row):
+    def _criteria_current(self, row) -> bool | None:
+        """False は失効、None は一時的に照合できないので依頼と結果を保持。"""
         expected = row.get("criteria")
         if not expected:
             return True
@@ -431,13 +465,23 @@ class Pilot:
         import goalie
         if not goalie.is_workspace(self.hub):
             return False
-        enabled, limit = criteria.config(goalie.load_policy(self.hub))
-        if not enabled or limit < len(expected):
-            return False
-        approved = {r["id"]: criteria.digest(r["card"])
-                    for r in criteria.rows(self.hub, goalie.sourced_work_judgments(self.hub))
-                    if r["status"] == "approved" and r["card"]["visibility"] == "public"}
-        return all(approved.get(k) == v for k, v in expected.items())
+        try:
+            enabled, limit = criteria.config(goalie.load_policy(self.hub))
+            if not enabled or limit < len(expected):
+                return False
+            cards = {r["id"]: r for r in criteria.rows(self.hub, goalie.sourced_work_judgments(self.hub))}
+        except (ValueError, OSError) as error:
+            self._warn_criteria(error)
+            return None
+        unavailable = False
+        for ident, version in expected.items():
+            entry = cards.get(ident)
+            if entry and entry["status"] == "error":
+                unavailable = True
+            elif (not entry or entry["status"] != "approved" or entry["card"]["visibility"] != "public"
+                  or criteria.digest(entry["card"]) != version):
+                return False
+        return None if unavailable else True
 
     def _accept_candidates(self, checked, current, before, reviewed, data):
         import goalie
@@ -490,7 +534,7 @@ class Pilot:
         ids = row["source_revisions"]
         actual = self._current() if actual is None else actual
         valid = self._criteria_current(row)
-        match = self._matches(ids, actual) and valid
+        match = self._matches(ids, actual) and valid is True
         if ids:
             import derivatives
             if derivatives.inbox_broken(self.hub):
@@ -506,7 +550,7 @@ class Pilot:
         done = bool(verified and fresh and status.get("done") is True)
         withdrawn = bool(verified and fresh and status.get("replied") is True)
         # Missing data or old evidence is a waiting condition, not a material change.
-        changed = not valid or self._known_change(ids, actual)
+        changed = valid is False or self._known_change(ids, actual)
         return SourceStatus(match, verified, fresh, done, withdrawn, changed)
 
     def _refresh(self, state, row, actual=None, record=None, *, approving=False):
@@ -963,11 +1007,15 @@ def owns_reply(hub, key):
     if not isinstance(cfg, dict) or cfg.get("enabled") is not True or cfg.get("private_hub") is not True:
         return False
     pilot = Pilot(hub)
-    for row in pilot._catalog()["rows"].values():
-        if row["kind"] == "reply" and row.get("reply_key") == key:
-            return (pilot._criteria_current(row)
-                    and pilot._matches(row["source_revisions"], pilot._current()))
-    return False
+    matches = [r for r in pilot._catalog()["rows"].values()
+               if r["kind"] == "reply" and r.get("reply_key") == key]
+    if not matches:
+        return False
+    state = pilot.state()
+    current = pilot._current()
+    return any(not state.released(row["candidate_id"], row["version"])
+               and pilot._criteria_current(row) is not False
+               and not pilot._known_change(row["source_revisions"], current) for row in matches)
 
 
 def may_claim(box, box_id, now):

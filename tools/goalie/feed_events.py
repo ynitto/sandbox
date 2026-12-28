@@ -127,6 +127,9 @@ def load(hub: Path) -> dict:
     if (any(not isinstance(row, dict) or not isinstance(row.get("event", ""), str) for row in data["items"].values())
             or any(type(n) is not int or n < 0 for n in data["pruned"].values())):
         raise ValueError(f"{STATE} の項目または台帳から外した件数が不正です")
+    scopes = data.get("initial_scopes", [])
+    if not isinstance(scopes, list) or not all(isinstance(key, str) for key in scopes):
+        raise ValueError(f"{STATE} の取得範囲が不正です")
     for event in data["events"].values():
         ids = event.get("identities") if isinstance(event, dict) else None
         if (not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids)
@@ -634,9 +637,13 @@ def assign(state: dict, scanned: dict, recurrence: list[dict], now: dt.datetime,
         state["scoped"] = True
     backlog = reconnect(state, scanned) if state.get("legacy_items") and complete_scan else set()
     pending = set(state.get("legacy_items", ())) if migration and not complete_scan else set()
-    first = "started_at" not in state
-    if first:
-        state["started_at"] = stamp(now)
+    state.setdefault("started_at", stamp(now))
+    # 既存の台帳では、今は見えない取得範囲も投稿 ID から復元する。
+    if "initial_scopes" not in state:
+        state["initial_scopes"] = sorted({post_store.scope_key(k) for k in items if k.count(":") == 2})
+    known_scopes = set(state["initial_scopes"])
+    scopes = {ident: post_store.scope_key(ident) for ident in scanned}
+    state["initial_scopes"] = sorted(known_scopes.union(scopes.values()))
     horizon = now.timestamp() - backfill_hours * 3600
     # 版の式が変わったら、記録済みの投稿の版を通知せずに置き換える（全件が「変わった」として出ないように）。
     if state.get("hash_version") != post_store.HASH_VERSION:
@@ -664,7 +671,7 @@ def assign(state: dict, scanned: dict, recurrence: list[dict], now: dt.datetime,
         if known and known.get("hash") == item["content_hash"] and not promoted:
             known["open"] = is_open(item)
             continue
-        old = (first or migration) and post_store.initial_backlog(item, horizon)
+        old = (scopes[ident] not in known_scopes or migration) and post_store.initial_backlog(item, horizon)
         if ident in backlog or not is_open(item) or old:
             # 完了済みは出さない。初回は既存の山を出さず、変化したときにだけ出す。旧台帳からの切替では、旧 ID で
             # 照合できた投稿だけを既知として抑え、照合できない投稿は初回と同じ範囲（backfill_hours）で新着にする。

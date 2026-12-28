@@ -103,6 +103,36 @@ class TodayPilot(unittest.TestCase):
         [row] = self.p._catalog()["rows"].values()
         self.assertEqual(row["kind"], "investigate")
 
+    def test_unreadable_criteria_hold_only_dependent_work_and_resume(self):
+        import criteria
+        from test_criteria import CARD
+        goalie.init_workspace(self.hub, "テスト", NOW.timestamp())
+        ident = criteria.add(self.hub, CARD.replace("社外への返信", "CSV 空欄の扱い"))
+        criteria.decide(self.hub, ident, "approved", "本人", "本人", NOW.isoformat())
+        row = self.candidate()
+        self.assertIn(ident, row["criteria"])
+        self.proof(row)
+        job = self.p.approve(row["candidate_id"], row["version"])
+        ledger = criteria.ledger_path(self.hub)
+        original = ledger.read_bytes()
+        ledger.write_text("{interrupted", encoding="utf-8")
+        self.post(ref="unrelated")
+        self.p.prepare()
+        self.p.collect(self.proposals())
+        rows = self.p._catalog()["rows"]
+        self.assertIn(row["candidate_id"], rows)
+        [other] = [r for r in rows.values() if r["candidate_id"] != row["candidate_id"]]
+        self.assertNotIn("criteria", other)
+        self.p.check_source(other["candidate_id"], other["version"], "open")
+        second = self.p.approve(other["candidate_id"], other["version"])
+        self.p.sync(project=True)
+        self.assertEqual(self.p.state().get(job.job_id).status, "queued")
+        self.assertEqual(self.p.state().get(second.job_id).status, "running")
+        self.assertNotIn("自分で確かめてから送る", self.note.read_text(encoding="utf-8"))
+        ledger.write_bytes(original)
+        self.p.sync(project=True)
+        self.assertEqual(self.p.state().get(job.job_id).status, "running")
+
     def test_approved_public_criterion_is_pinned_and_rechecked(self):
         import criteria
         from test_criteria import CARD
@@ -159,6 +189,59 @@ class TodayPilot(unittest.TestCase):
         tp.write_json(self.p.pending, data)
         self.assertEqual(self.p.collect(legacy)["count"], 1)
         self.assertEqual(next(iter(self.p._catalog()["rows"].values()))["prompt"], "legacy")
+
+    def test_missing_sibling_holds_batch_and_preserves_published_result(self):
+        fixtures.post_file(self.inbox, "a.md", id="a", title="A", thread_id="T")
+        sibling = fixtures.post_file(self.inbox, "b.md", id="b", title="B", thread_id="T")
+        batch = self.p.prepare()["batch_id"]
+        ref = next(r["source_id"] for r in tp.read_json(self.p.pending)["snapshot"] if r["title"] == "A")
+        parked = sibling.rename(self.root / "offline")
+        self.assertEqual(self.p.prepare()["state"], "held")
+        parked.rename(sibling)
+        self.p.collect(json.dumps({"work_id": batch, "proposals": [
+            dict(kind="investigate", summary="調査", source_ids=[ref])]}))
+        row, = self.p._catalog()["rows"].values()
+        self.proof(row)
+        job = self.p.approve(row["candidate_id"], row["version"])
+        self.p.start(job.job_id)
+        self.p.finish(job.job_id, "調査の結論")
+        sibling.rename(parked)
+        restart = tp.Pilot(self.hub, NOW)
+        self.assertNotIn("調査の結論", restart.render())
+        self.assertEqual(restart.state().get(job.job_id).status, "published")
+        self.post(ref="unrelated")
+        another = restart.prepare()["batch_id"]
+        restart.collect(json.dumps({"work_id": another, "proposals": []}))
+        self.assertEqual(restart.state().get(job.job_id).status, "published")
+        parked.rename(sibling)
+        self.assertIn("調査の結論", restart.render())
+        self.assertEqual(restart.prepare()["state"], "no_new_items")
+        sibling.rename(parked)
+        fixtures.post_file(self.inbox, "c.md", id="c", thread_id="T")
+        restart.render()
+        self.assertEqual(restart.state().get(job.job_id).status, "cancelled")
+
+    def test_explicit_sibling_deletion_without_thread_id_retires_approval(self):
+        fixtures.post_file(self.inbox, "a.md", id="a", title="A", thread_id="T")
+        fixtures.post_file(self.inbox, "b.md", id="b", title="B", thread_id="T")
+        batch = self.p.prepare()["batch_id"]
+        ref = next(r["source_id"] for r in tp.read_json(self.p.pending)["snapshot"] if r["title"] == "A")
+        self.p.collect(json.dumps({"work_id": batch, "proposals": [
+            dict(kind="reply", summary="確認", source_ids=[ref])]}))
+        row, = self.p._catalog()["rows"].values()
+        self.proof(row)
+        job = self.p.approve(row["candidate_id"], row["version"])
+        fixtures.post_file(self.inbox, "b.md", id="b", deleted=True)
+        self.p.render()
+        self.assertEqual(self.p.state().get(job.job_id).status, "cancelled")
+
+    def test_unknown_execution_keeps_reply_reserved(self):
+        row = self.candidate("reply")
+        self.proof(row)
+        job = self.p.approve(row["candidate_id"], row["version"])
+        self.p.state().stop(job.job_id, "execution_unknown")
+        with posts.reply_lock(self.hub):
+            self.assertTrue(tp.owns_reply(self.hub, row["reply_key"]))
 
     def test_thread_activity_rechecks_approval_without_replaying_history(self):
         for i in range(6):

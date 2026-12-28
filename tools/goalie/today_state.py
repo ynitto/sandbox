@@ -8,6 +8,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+import json
 import sqlite3
 import uuid
 
@@ -64,6 +65,23 @@ class TodayState:
                 source_id TEXT PRIMARY KEY, revision TEXT NOT NULL
             )""")
 
+            db.execute("""CREATE TABLE IF NOT EXISTS thread_snapshots (
+                revision TEXT PRIMARY KEY, members TEXT NOT NULL
+            )""")
+
+    def remember_threads(self, previous, selected):
+        """候補と作成中のバッチで参照する会話だけ保持。本文や投稿者は保存しない。"""
+        with self._transaction() as db:
+            obsolete = {row[0] for row in db.execute("SELECT revision FROM thread_snapshots")} - previous
+            db.executemany("DELETE FROM thread_snapshots WHERE revision=?", [(r,) for r in obsolete])
+            db.executemany("INSERT OR IGNORE INTO thread_snapshots VALUES (?, ?)",
+                           [(r, json.dumps(members)) for r, members in selected.items()])
+
+    def thread_members(self, revision):
+        with self._transaction(write=False) as db:
+            row = db.execute("SELECT members FROM thread_snapshots WHERE revision=?", (revision,)).fetchone()
+            return json.loads(row[0]) if row else None
+
     def initial_items(self, items, committed):
         """初回に見た古い版だけを除く。全件を小さな候補 JSON に書かない。"""
         with self._transaction() as db:
@@ -88,6 +106,17 @@ class TodayState:
     def dismissed(self) -> set[tuple[str, str]]:
         with self._transaction(write=False) as db:
             return {tuple(row) for row in db.execute("SELECT candidate_id, version FROM dismissed")}
+
+    def released(self, candidate_id: str, version: str) -> bool:
+        """見送りと取り消しは別経路からの再依頼を許す。実行の有無が不明なら重複を防ぐ。"""
+        with self._transaction(write=False) as db:
+            return db.execute("""
+                SELECT 1 FROM dismissed WHERE candidate_id=? AND version=?
+                UNION ALL
+                SELECT 1 FROM jobs LEFT JOIN job_stops USING(job_id)
+                WHERE candidate_id=? AND version=? AND status='cancelled'
+                AND COALESCE(reason, '') <> 'execution_unknown'
+            """, (candidate_id, version, candidate_id, version)).fetchone() is not None
 
     def dismiss(self, candidate_id: str, version: str) -> None:
         with self._transaction() as db:

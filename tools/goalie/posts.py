@@ -586,6 +586,11 @@ def has_commitment(item: dict) -> bool:
     return bool(item.get("assignee") == "self" or item.get("due_at") or item.get("follow_up"))
 
 
+def scope_key(identity: str) -> str:
+    """初回の範囲を取得元とスコープで識別。各要素内のコロンは scoped_key でエスケープ済み。"""
+    return _hash(identity[:identity.rindex(":") + 1])
+
+
 def initial_backlog(item: dict, horizon: float) -> bool:
     """初回の既存分だけを抑える。担当・明示期限は日付を問わず点検する。"""
     posted = _moment(item.get("posted_at") or item.get("updated_at", ""))
