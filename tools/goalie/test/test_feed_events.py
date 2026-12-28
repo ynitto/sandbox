@@ -407,6 +407,42 @@ class FeedTests(unittest.TestCase):
         self.sync()
         self.assertFalse(list((self.folder / "proposals").glob("pf*.json")))
 
+    def prepare_today_reply(self):
+        import today_pilot as tp
+        self.prepare()
+        path = self.ws / fixtures.CONFIG
+        config = ob.read(path)
+        config["today_pilot"] = dict(enabled=True, private_hub=True, sources=["teams"], prepare_candidates=True)
+        ob.save(path, config)
+        self.item("question", "見積りをください", needs_reply=True)
+        pilot = tp.Pilot(self.ws, NOW)
+        batch = pilot.prepare()["batch_id"]
+        ref = tp.read_json(pilot.pending)["snapshot"][0]["source_id"]
+        pilot.collect(json.dumps({"work_id": batch, "proposals": [
+            dict(kind="reply", summary="見積りの依頼", source_ids=[ref])]}))
+        self.sync()
+        [note] = self.events()
+        return pilot, note
+
+    def test_dismissed_today_reply_does_not_block_manual_feed_draft(self):
+        pilot, note = self.prepare_today_reply()
+        row, = pilot._catalog()["rows"].values()
+        pilot.dismiss(row["candidate_id"], row["version"])
+        self.press(note, propose=True)
+        self.sync()
+        self.sync()
+        self.assertEqual(len(self.jobs()), 1)
+
+    def test_today_reply_suppresses_feed_draft_but_preserves_human_note(self):
+        _, note = self.prepare_today_reply()
+        self.press(note, propose=True)
+        self.sync()
+        self.assertFalse(self.jobs())
+        self.assertIn("同じ返信は「今日」", ob.Note(note).body)
+        self.press(note, propose=True, propose_note="関連する資料も探す")
+        self.sync()
+        self.assertEqual(len(self.jobs()), 1)
+
     def test_feed_pick_draft_and_approve(self):
         self.prepare()
         source = self.item("m1", "田中です。金曜までに見積りをください。", needs_reply=True, author="田中")
@@ -539,6 +575,35 @@ class FeedTests(unittest.TestCase):
         self.sync(NOW + dt.timedelta(days=40))
         third = [p for p in self.events() if p not in (first, second)][0]
         self.assertEqual(ob.Note(third).fields["recurrence"], "")
+
+    def test_mark_added_after_first_sync_recovers_an_old_promise_once(self):
+        self.prepare(backfill_hours=24)
+        self.post("old", "thread", "調べます", posted="2026-10-01T10:00:00+09:00")
+        self.sync()
+        self.assertFalse(self.events())
+        [item] = posts.scan(self.ws)
+        marks = {item["identity"]: dict(body_hash=item["body_hash"], follow_up="promised", assignee="self")}
+        ob.save(self.ws / posts.MARKS_LEDGER, dict(version=posts.MARKS_VERSION, marks=marks))
+        self.sync(NOW + dt.timedelta(minutes=1))
+        self.sync(NOW + dt.timedelta(minutes=2))
+        [note] = self.events()
+        self.assertEqual(ob.Note(note).fields["direction"], "約束を確認")
+
+    def test_commitments_survive_three_weeks_without_user_activity(self):
+        self.prepare(backfill_hours=7 * 24)
+        self.post("old", "thread", "来週返します", posted="2026-10-01T10:00:00+09:00",
+                  assignee="self", due_at="2026-10-08")
+        self.sync()
+        [note] = self.events()
+        self.sync(NOW + dt.timedelta(days=21))
+        self.assertEqual(ob.Note(note).fields["direction"], fe.DIRECTIONS["due"])
+        for follow_up, label in [("promised", "約束を確認"), ("waiting", "相手の回答待ち")]:
+            event = dict(status=fe.OPEN, identities=["id"], direction="", direction_at="",
+                         direction_expired=True, propose={})
+            members = [dict(status="open", needs_reply=True, follow_up=follow_up)]
+            for day in (0, 21):
+                fe.refresh(event, members, {"id": {"open": True}}, NOW + dt.timedelta(days=day), 7)
+                self.assertEqual(event["direction"], label)
 
     def test_direction_rules_expiry_and_completion(self):
         self.prepare(direction_days=7)
@@ -715,6 +780,31 @@ class FeedTests(unittest.TestCase):
         self.item("a", observed_at="2026-12-21T00:00:00Z")
         self.sync()
         self.assertEqual(self.note().fields["status"], fe.DONE)
+
+    def test_new_scope_uses_same_first_scan_window_as_today_then_accepts_late_posts(self):
+        pilot, _ = self.prepare_today_reply()
+        state = fe.load(self.ws)
+        state.pop("initial_scopes")  # 更新前の既存のフィード
+        ob.save(self.ws / fe.STATE, state)
+
+        def add(ref, scope, **extra):
+            fixtures.post_file(self.inbox, ref + ".md", id=ref, title=ref, scope=scope,
+                               posted_at="2025-01-01T12:00:00+09:00", **extra)
+
+        add("late", "general")
+        add("old", "new:scope")
+        add("mine", "new:scope", assignee="self")
+        self.sync()
+        self.assertEqual({ob.Note(path).fields["title"] for path in self.events()},
+                         {"件名 question", "mine", "late"})
+        batch = pilot.prepare()["batch_id"]
+        self.assertEqual({r["title"] for r in ob.read(pilot.pending)["snapshot"]}, {"mine", "late"})
+        pilot.collect(json.dumps({"work_id": batch, "proposals": []}))
+        add("later", "new:scope")
+        self.sync()
+        self.assertEqual(len(self.events()), 4)
+        pilot.prepare()
+        self.assertEqual([r["title"] for r in ob.read(pilot.pending)["snapshot"]], ["later"])
 
     def test_first_run_does_not_flood_old_items(self):
         self.prepare(backfill_hours=24)

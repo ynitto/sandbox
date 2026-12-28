@@ -530,7 +530,7 @@ class SetupWizardTests(unittest.TestCase):
         self.register_sources()
         # 集約マークダウンの投稿が、書いた設定のまま候補の材料になる。
         fixtures.post_file(aggregated, "mail/inbox/m1.md", id="m1", source="mail", scope="inbox", title="見積りの件",
-                           body="返事をください")
+                           body="返事をください", posted_at=dt.datetime.now(dt.timezone.utc).isoformat())
         command = [sys.executable, "-B", str(WIZARD.with_name("goalie.py"))]
         env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
         prepared = subprocess.run([*command, "proposal", "prepare", "--kind", "today", "--dir", str(self.hub)],

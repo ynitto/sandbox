@@ -127,6 +127,9 @@ def load(hub: Path) -> dict:
     if (any(not isinstance(row, dict) or not isinstance(row.get("event", ""), str) for row in data["items"].values())
             or any(type(n) is not int or n < 0 for n in data["pruned"].values())):
         raise ValueError(f"{STATE} の項目または台帳から外した件数が不正です")
+    scopes = data.get("initial_scopes", [])
+    if not isinstance(scopes, list) or not all(isinstance(key, str) for key in scopes):
+        raise ValueError(f"{STATE} の取得範囲が不正です")
     for event in data["events"].values():
         ids = event.get("identities") if isinstance(event, dict) else None
         if (not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids)
@@ -218,6 +221,10 @@ def direction(event: dict, members: list[dict], today: dt.date) -> str:
     live = [item for item in members if is_open(item)]
     if any(due_soon(item, today) for item in live):
         return DIRECTIONS["due"]
+    if any(item.get("follow_up") == "promised" for item in live):
+        return "約束を確認"
+    if live and max(live, key=item_time).get("follow_up") == "waiting":
+        return "相手の回答待ち"
     if any(item["needs_reply"] for item in live):
         return DIRECTIONS["reply"]
     return ""
@@ -630,9 +637,13 @@ def assign(state: dict, scanned: dict, recurrence: list[dict], now: dt.datetime,
         state["scoped"] = True
     backlog = reconnect(state, scanned) if state.get("legacy_items") and complete_scan else set()
     pending = set(state.get("legacy_items", ())) if migration and not complete_scan else set()
-    first = "started_at" not in state
-    if first:
-        state["started_at"] = stamp(now)
+    state.setdefault("started_at", stamp(now))
+    # 既存の台帳では、今は見えない取得範囲も投稿 ID から復元する。
+    if "initial_scopes" not in state:
+        state["initial_scopes"] = sorted({post_store.scope_key(k) for k in items if k.count(":") == 2})
+    known_scopes = set(state["initial_scopes"])
+    scopes = {ident: post_store.scope_key(ident) for ident in scanned}
+    state["initial_scopes"] = sorted(known_scopes.union(scopes.values()))
     horizon = now.timestamp() - backfill_hours * 3600
     # 版の式が変わったら、記録済みの投稿の版を通知せずに置き換える（全件が「変わった」として出ないように）。
     if state.get("hash_version") != post_store.HASH_VERSION:
@@ -655,13 +666,18 @@ def assign(state: dict, scanned: dict, recurrence: list[dict], now: dt.datetime,
             if is_open(item) and event["status"] == DONE:
                 event.update(status=OPEN, ended_at="")   # 完了した元が開き直された
             continue
-        if known and known.get("hash") == item["content_hash"]:
+        # 印付けは原本の版を変えない。初回に外した古い投稿も後から約束が判明すれば一度拾う。
+        promoted = known and known.get("initial_backlog") and post_store.has_commitment(item)
+        if known and known.get("hash") == item["content_hash"] and not promoted:
             known["open"] = is_open(item)
             continue
-        if ident in backlog or not is_open(item) or ((first or migration) and item_time(item) < horizon):
+        old = (scopes[ident] not in known_scopes or migration) and post_store.initial_backlog(item, horizon)
+        if ident in backlog or not is_open(item) or old:
             # 完了済みは出さない。初回は既存の山を出さず、変化したときにだけ出す。旧台帳からの切替では、旧 ID で
             # 照合できた投稿だけを既知として抑え、照合できない投稿は初回と同じ範囲（backfill_hours）で新着にする。
             items[ident] = {"hash": item["content_hash"], "event": "", "open": is_open(item)}
+            if old and ident not in backlog and is_open(item):
+                items[ident]["initial_backlog"] = True
             continue
         key = sha(event_key(item))[:32]
         current = events.get(keys.get(key, ""))
@@ -705,6 +721,10 @@ def refresh(event: dict, members: list[dict], state_items: dict, now: dt.datetim
             event.update(status=OPEN, ended_at="")
         elif not open_now and event["status"] == OPEN:
             event.update(status=DONE, ended_at=stamp(now))
+    tracked = any(is_open(item) and (item.get("follow_up") or
+                  (item.get("assignee") == "self" and item.get("due_at"))) for item in members)
+    if tracked:
+        event["direction_expired"] = False
     if event["status"] != OPEN or event["propose"] or event["direction_expired"]:
         return ""
     wanted = direction(event, members, now.date())
@@ -717,7 +737,7 @@ def refresh(event: dict, members: list[dict], state_items: dict, now: dt.datetim
         if not wanted:
             event["direction_at"] = ""
     since = parse_time(event.get("direction_at", ""))
-    if event["direction"] and since and now - since > dt.timedelta(days=days):
+    if not tracked and event["direction"] and since and now - since > dt.timedelta(days=days):
         event.update(direction="", direction_at="", direction_expired=True)
         return "方向性を外した（表示期間に選ばれなかった）"
     return ""
@@ -903,7 +923,19 @@ def enqueue_proposal(hub: Path, g, roots: list[Path], event_id: str, event: dict
               "origin": "feed", "feed_event": event_id, "feed_note": event.get("note", ""),
               "steps": prop["steps"], "done_when": prop["done_when"]}
     path.parent.mkdir(parents=True, exist_ok=True)
-    g.write_json(path, record)
+    key = event["propose"].get("reply_key")
+    if key:
+        import today_pilot
+        with post_store.reply_lock(hub):
+            if today_pilot.owns_reply(hub, key):
+                raise ValueError("同じ返信は「今日」で確認できます")
+            for row in g.proposal_queue(hub):
+                if post_store.proposal_reply(row) == key:
+                    return row["id"]
+            record["reply_key"] = key
+            g.write_json(path, record)
+    else:
+        g.write_json(path, record)
     return pid
 
 
@@ -924,6 +956,18 @@ def request_draft(hub: Path, g, roots: list[Path], event_id: str, event: dict, m
     if reason:
         event["propose"] = {**prior, "status": FAILED, "reason": reason}
         return reason
+    # 本人の追記や別の作業があるものは同じ依頼と決めつけない。
+    reply = ""
+    if not note_text and event.get("direction") == DIRECTIONS["reply"]:
+        import today_pilot
+        reply = post_store.reply_key({m["identity"]: m["content_hash"] for m in members})
+        if today_pilot.owns_reply(hub, reply):
+            event["propose"] = {}  # 上限で繰り越した分も再送しない
+            return "同じ返信は「今日」で扱っているため、重ねて依頼しません"
+        for row in g.proposal_queue(hub):
+            if post_store.proposal_reply(row) == reply:
+                event["propose"] = {"status": READY, "proposal_id": row["id"], "pinned": pin(event, scanned)}
+                return "同じ返信の提案を参照します"
     pinned = pin(event, scanned)
     draft_id = f"fp-{event_id[3:13]}-{pinned[:10]}"
     attempt = prior.get("attempt", 0) + 1 if prior.get("draft_id") == draft_id else 1
@@ -933,6 +977,8 @@ def request_draft(hub: Path, g, roots: list[Path], event_id: str, event: dict, m
     job_id = runner.submit(runner.box_of(hub), prompt, LABEL, stage=STAGE, intake_guard=check)
     event["propose"] = {"status": WORKING, "intake_guard": check, "draft_id": draft_id, "pinned": pinned, "job_id": job_id,
                         "submitted_at": stamp(now), "attempt": attempt, "note": note_text}
+    if reply:
+        event["propose"]["reply_key"] = reply
     state["drafts"][today] = state["drafts"].get(today, 0) + 1
     return f"提案の依頼をハブに置いた（{job_id}）"
 

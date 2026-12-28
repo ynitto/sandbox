@@ -113,17 +113,14 @@ class VaultTests(unittest.TestCase):
         self.assertNotIn("![[agent/ideas.base#判定待ち]]", home)
         self.assertNotIn("![[agent/threads.base#未読]]", home)
         self.assertNotIn("![[agent/threads.base#動いているもの]]", home)
-        # 番の表と重なる埋め込みは外し、一覧へのリンクだけ残す。番ボードもリンクだけ。
-        for view in ("提案を作っている", "提案ができた", "番ボード"):
+        self.assertIn("![[agent/feed.base#方向性あり]]", home)
+        self.assertIn("![[agent/feed.base#相手待ち]]", home)
+        self.assertIn("> [!example]- 進行中", home)
+        for view in ("新着", "計測", "番ボード"):
             self.assertNotIn(f"![[agent/feed.base#{view}]]", home)
             self.assertIn(f"[[agent/feed.base#{view}|{view}]]", home)
-        self.assertIn("## その他の新着", home)
-        self.assertIn("![[agent/feed.base#新着]]", home)
-        # 番に入らないものは残す。
-        for view in ("方向性あり", "計測"):
-            self.assertIn(f"![[agent/feed.base#{view}]]", home)
         self.assertIn("```tasks", home)
-        self.assertLess(home.index("![[agent/feed.base#あなたの番]]"), home.index("![[agent/feed.base#新着]]"))
+        self.assertLess(home.index("![[agent/feed.base#あなたの番]]"), home.index("進行中と相手待ち"))
 
     def test_pinned_templates(self):
         self.install()

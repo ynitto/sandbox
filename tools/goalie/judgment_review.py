@@ -113,7 +113,7 @@ def _case(rows, *, conflict=False):
                   times[-1].isoformat(), checked, matched)
 
 
-def _learned(ws, now):
+def _learned(ws, now, activity=None):
     """共通の学習台帳は操作の傾向だけを使う。投稿・振り先・ツール名を Vault に転記しない。"""
     labels = {"routing": "依頼の振り先", "tool_selection": "使う道具", "triage": "出来事の優先度"}
     groups = defaultdict(dict)
@@ -122,6 +122,8 @@ def _learned(ws, now):
             continue
         if not now - dt.timedelta(days=WINDOW) <= criteria._time(row["at"]) <= now:
             continue
+        if activity is not None:
+            activity.append(criteria._time(row["at"]))
         domain = row["domain"]
         key = domain, row["scope"], row["outcome"], row["candidate"], row["corrected_to"]
         groups[key][row["subject"]["id"]] = row
@@ -159,7 +161,7 @@ def _routines(ws, now):
                          ids, 7, at.isoformat())
 
 
-def observe(ws, now):
+def observe(ws, now, activity=None):
     """公開可能で、今も出典の確認できる人の判断だけを候補にする。"""
     history = goalie.comparable_judgments(ws, distinguish_people=True)
     cards = criteria.rows(ws, history)
@@ -170,6 +172,8 @@ def observe(ws, now):
               and r["author"] not in ("goalie-auto", "policy") and r["text"] and r["decision"]
               and (at := criteria._time(r["at"])) and now - dt.timedelta(days=WINDOW) <= at <= now]
     recent = sorted(recent, key=lambda r: criteria._time(r["at"]))[-MAX_ROWS:]
+    if activity is not None:
+        activity.extend(criteria._time(r["at"]) for r in recent)
     for card in cards:
         if card["misses"] and card["card"]["visibility"] == "public":
             misses = criteria.overrides(card["id"], ledger[card["id"]], recent)
@@ -200,7 +204,7 @@ def observe(ws, now):
         for cluster in goalie.judgment_clusters(group, same_answer=False):
             if item := _case(cluster):
                 yield item
-    yield from _learned(ws, now)
+    yield from _learned(ws, now, activity)
     yield from _routines(ws, now)
 
 
@@ -216,13 +220,13 @@ def _history(document):
     return history
 
 
-def ranked(ws, now, history):
+def ranked(ws, now, history, activity=None):
     latest = {r["topic"]: r for _, r in sorted(history.items())}
 
     def rank(item):
         old = latest.get(item.topic, {})
         return old.get("answer") == "more", item.priority, criteria._time(item.last)
-    return sorted(observe(ws, now), key=rank, reverse=True)
+    return sorted(observe(ws, now, activity), key=rank, reverse=True)
 
 
 def inspect(ws, limit, as_json):
@@ -275,10 +279,11 @@ def _answer(ws, document, item, action, now):
             criteria.decide(ws, ident, "approved", "今日で基準にするを選択", "Obsidian", now.isoformat())
             document = criteria.ledger_document(ws)
     document["questions"][now.date().isoformat()]["answer"] = action
+    document["questions"][now.date().isoformat()]["answered_at"] = now.isoformat()
     criteria.save_ledger(ws, document)
 
 
-def daily(ws: Path, now, *, busy, answer, display):
+def daily(ws: Path, now, *, busy, answer, display, checked_at=None):
     """「今日」の同期から呼ぶ。カードと質問への回答は criteria のロックで直列化する。"""
     if not goalie.is_workspace(ws) or not learning.enabled(ws, "criteria"):
         return []
@@ -303,7 +308,20 @@ def daily(ws: Path, now, *, busy, answer, display):
         previous = criteria._time(document.get("reviewed_at"))
         if not entry and previous and dt.timedelta() <= now - previous < dt.timedelta(minutes=15):
             return []
-        item = choose(ranked(ws, now, history), history, now.date())
+        # 日付が進んでも、最後の出題以降に人が操作していなければ新しい枠を使わない。
+        # 出題済みの問いは引き続き同日の回答を受け付ける。
+        activity = []
+        items = ranked(ws, now, history, activity)
+        item = choose(items, history, now.date())
+        if not entry and item:
+            last_day = max(history, default=None)
+            last = history.get(last_day, {})
+            issued = criteria._time(last.get("issued_at"))
+            if last_day and issued is None:
+                issued = dt.datetime.combine(dt.date.fromisoformat(last_day), dt.time.max).astimezone()
+            activity.extend([criteria._time(last.get("answered_at")), checked_at])
+            if not any(at and at <= now and (not issued or at > issued) for at in activity):
+                item = None
         if not item:
             if not entry:
                 document["reviewed_at"] = now.isoformat()
@@ -314,7 +332,7 @@ def daily(ws: Path, now, *, busy, answer, display):
         if not entry:
             document.pop("reviewed_at", None)
             document.setdefault("questions", {})[day] = {
-                "topic": item.topic, "evidence": item.evidence, "version": version, "answer": ""}
+                "topic": item.topic, "evidence": item.evidence, "version": version, "issued_at": now.isoformat(), "answer": ""}
             criteria.save_ledger(ws, document)
         elif action := answer(lines, version):
             if action not in item.actions():

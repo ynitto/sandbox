@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+import hashlib
 import layout
 import re
 import sys
@@ -31,7 +32,8 @@ CHECK_CONTROL = re.compile(
     r"""today_check_([0-9a-f]{32}):[ \t]*["']?([0-9a-f]{64}):([0-9]{1,12}):(open|replied|done)["']?[ \t]*\Z""")
 CANCEL_CONTROL = re.compile(
     r"""today_cancel_([0-9a-f]{32}):[ \t]*["']?([0-9a-f]{32})["']?[ \t]*\Z""")
-UI_PROPERTY = re.compile(r"^(?:today_(?:ok|check|cancel)_[0-9a-f]{32}|today_judgment|goalie_today_pilot)[ \t]*:")
+DONE_CONTROL = re.compile(r"""today_done_([0-9a-f]{32}):[ \t]*["']?([0-9a-f]{64})["']?[ \t]*\Z""")
+UI_PROPERTY = re.compile(r"^(?:today_(?:ok|check|cancel|done)_[0-9a-f]{32}|today_judgment|goalie_today_pilot)[ \t]*:")
 
 def source_url(value, allowed):
     if (not isinstance(value, str) or len(value) > 1500
@@ -64,12 +66,16 @@ class NoteSnapshot:
     region: tuple[int, int] | None
 
 
+def result_version(job):
+    return hashlib.sha256((job.job_id + job.version + job.result).encode()).hexdigest()
+
+
 def render(service, requests=None, *, note=None):
     cat = service._catalog()
     state = service.state()
     now, evidence = service._current(), service._read_evidence()
     offers, rows, verified, snapshot, jobs = service._review_rows(cat, now)
-    visible_by_id = {r["candidate_id"]: r for r in rows}
+    visible_by_id = {r["candidate_id"]: r for r in verified}
     active = [j for j in snapshot if j.status in ("queued", "running")]
     live = {(r["candidate_id"], r["version"], r["kind"], r["prompt"]) for r in verified}
     results = [j for j in snapshot if j.status == "published" and j.result
@@ -78,7 +84,9 @@ def render(service, requests=None, *, note=None):
                   and (j.candidate_id, j.version, j.kind, j.prompt) in live for j in snapshot)
     inactive = sum(jobs.get((r["candidate_id"], r["version"])) not in TERMINAL for r in rows)
     ready = sum(jobs.get((r["candidate_id"], r["version"])) not in TERMINAL for r in verified)
-    text = [MARKER, "# 今日", "", "許可済みの資料のみ。今の取得範囲を確認できない候補は保留します。", ""]
+    text = [MARKER, "# 今日", ""]
+    if note and (results or offers or active):
+        text += [f"結果 {len(results)}件 ・ 依頼できる案 {len(offers)}件 ・ 進行中 {len(active)}件", ""]
     try:   # 実行の確認待ちは件数だけ1行（題名・ID・ファイル名は共有側に出さない）
         import execution_exceptions
         import runner as _runner
@@ -131,18 +139,28 @@ def render(service, requests=None, *, note=None):
         text += ["", f"受付済み・実行中: {running} 件"]
     link_hosts = service.cfg.get("link_hosts", [])
     allowed_hosts = {h.lower() for h in link_hosts if isinstance(h, str)} if isinstance(link_hosts, list) else set()
+    if results:
+        text += ["", "## 確認待ちの結果"]
+    for job in results[:RESULT_LIMIT]:
+        title = candidates._markdown(visible_by_id[job.candidate_id]["title"]) if note else job.job_id
+        text += ["", f"### 調査・返信案の結果 {title}", "", fence(job.result)]
+        if note and service.cfg.get("ui_approve") is True:
+            text += metadata_button("結果を確認済みにする", f"today_done_{job.job_id}", result_version(job))
+    if len(results) > RESULT_LIMIT:
+        text += ["", f"ほか {len(results)-RESULT_LIMIT} 件（確認後に次の結果を表示します）"]
     for row in offers[:OFFER_LIMIT]:
         text += ["", candidates.render_preview([row])]
         text += source_lines(row, now, allowed_hosts, "根拠")
         ref, version = row["candidate_id"], row["version"]
-        text += ["", f"受付用ID: `{ref}` ／ 表示版: `{version}`"]
+        if not note:
+            text += ["", f"受付用ID: `{ref}` ／ 表示版: `{version}`"]
         if service.cfg.get("ui_approve") is True:
             text += metadata_button("OK（表示した案を依頼）", f"today_ok_{ref[6:]}", version, style="primary")
     if service.cfg.get("ui_approve") is True:
         needs_check = [r for r in rows if r not in verified
                        and jobs.get((r["candidate_id"], r["version"])) not in TERMINAL
                        and not handled_for_kind(r, evidence)
-                       and service._matches(r["source_revisions"], now)]
+                       and service._matches(r["source_revisions"], now) and service._criteria_current(r)]
         if needs_check:
             text += ["", "## 元の会話を確認", "", "元の会話を確認してから押してください。次の同期で反映され、未対応の候補に OK が出ます。"]
         # A click buffered while Obsidian is offline cannot manufacture fresh
@@ -151,28 +169,26 @@ def render(service, requests=None, *, note=None):
         for row in needs_check[:OFFER_LIMIT]:
             ref, version = row["candidate_id"], row["version"]
             text += ["", "### " + candidates._markdown(row["title"])]
+            due = [now[key].get("due_at", "")[:10] for key in row["source_ids"]]
+            dates = [d for d in due if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", d)]
+            if dates:
+                text += ["期限 " + min(dates)]
             text += source_lines(row, now, allowed_hosts, "元の会話", identify_unlinked=True)
             for outcome, label in (("open", "未対応を確認"), ("replied", "返信済み"), ("done", "対応済み")):
                 text += metadata_button(label, f"today_check_{ref[6:]}", f"{version}:{issued}:{outcome}")
         if len(needs_check) > OFFER_LIMIT:
-            text += ["", f"ほか {len(needs_check) - OFFER_LIMIT} 件（CLIの一覧を参照）"]
+            text += ["", f"ほか {len(needs_check) - OFFER_LIMIT} 件（確認後に次の候補を表示します）"]
         if active:
             text += ["", "## 受付済みの依頼"]
         for job in active[:OFFER_LIMIT]:
-            title = (visible_by_id.get(job.candidate_id) or {}).get("title", job.job_id)
+            title = (visible_by_id.get(job.candidate_id) or {}).get("title", "元の会話の再確認が必要な依頼" if note else job.job_id)
             text += ["", "### " + candidates._markdown(title)]
             text += metadata_button("取り消す", f"today_cancel_{job.job_id}", job.job_id)
         if len(active) > OFFER_LIMIT:
             text += ["", f"ほか {len(active) - OFFER_LIMIT} 件（CLIの一覧を参照）"]
-    if results:
-        text += ["", "## 確認待ちの結果"]
-    for job in results[:RESULT_LIMIT]:
-        text += ["", f"### 調査・返信案の結果 {job.job_id}", "", fence(job.result)]
-    if len(results) > RESULT_LIMIT:
-        text += ["", f"ほか {len(results)-RESULT_LIMIT} 件（確認した結果は `request done` で次へ）"]
     if note and service.cfg.get("ui_approve") is True:
         busy = bool(active or failures or results or alert or line or len(offers) >= OFFER_LIMIT)
-        text += review_section(service, note, busy)
+        text += review_section(service, note, busy or bool(needs_check or warnings), evidence)
     return "\n".join(text).rstrip() + "\n"
 
 def open_note(service):
@@ -196,6 +212,21 @@ def apply_note_actions(service, snapshot):
         state = service.state() if controls or checks or cancels else None
         dismissed = state.dismissed() if state is not None else set()
         catalog = service._catalog()["rows"] if controls or checks else {}
+        acknowledgments = {}
+        for line in snapshot.header.splitlines():
+            if match := DONE_CONTROL.fullmatch(line):
+                job_id, version = match.groups()
+                if job_id in acknowledgments:
+                    raise ValueError("結果の確認欄が重複しています")
+                acknowledgments[job_id] = version
+        if acknowledgments:
+            state = service.state()
+            region = snapshot.body[slice(*snapshot.region)].replace("\r\n", "\n")
+            for job in state.jobs("published"):
+                if (job.result and acknowledgments.get(job.job_id) == result_version(job)
+                        and fence(job.result).replace("\r\n", "\n") in region
+                        and service._refresh(state, service._row(job.candidate_id))):
+                    state.done(job.job_id)
         for job_id in cancels:
             try:
                 service._cancel(job_id)
@@ -229,7 +260,14 @@ def apply_note_actions(service, snapshot):
 def render_note(service, snapshot, requests):
     import obsidian_frontend as ob
     path, before = snapshot.path, snapshot.before
-    text = merge_home(snapshot.bom, snapshot.header, snapshot.body, snapshot.linebreak,
+    body = snapshot.body
+    # Only replace the exact old stock tail. A custom home or a local edit always wins.
+    start = snapshot.region[1] if snapshot.region else len("# 今日")
+    tail = body[start:].lstrip("\r\n").replace("\r\n", "\n")
+    old = tail.replace(snapshot.base.name + "/", "agent/")
+    if hashlib.sha256(old.encode()).hexdigest() == "2781994d1f444cd2648b599cb267ad0ad979be1c499f8973776681142d8e0863":
+        body = body[:start] + snapshot.linebreak * 2 + ob.home_template(snapshot.base).replace("\n", snapshot.linebreak)
+    text = merge_home(snapshot.bom, snapshot.header, body, snapshot.linebreak,
                       snapshot.region, render(service, requests, note=snapshot))
     if len(text.encode()) > MAX_BYTES:
         raise ValueError("書き出すノートが「今日」の上限を超えています")
@@ -403,7 +441,7 @@ def review_lines(item, version):
     return lines
 
 
-def review_section(service, note, busy):
+def review_section(service, note, busy, evidence):
     import goalie
     import judgment_review
     import discovery
@@ -421,7 +459,12 @@ def review_section(service, note, busy):
             return match[1]
 
     try:
-        return judgment_review.daily(service.hub, service.now, busy=busy, answer=answer, display=review_lines)
+        # 元の会話を確認した操作の時刻。毎分の描画や取得結果は数えない。
+        checked = [datetime.fromisoformat(row["checked_at"]) for row in evidence.get("candidates", {}).values()
+                   if isinstance(row, dict) and row.get("coverage_complete") is True
+                   and row.get("auto") is not True and fresh_timestamp(row.get("checked_at"), service.now)]
+        return judgment_review.daily(service.hub, service.now, busy=busy, answer=answer, display=review_lines,
+                                     checked_at=max(checked, default=None))
     except (goalie.Busy, OverflowError, *discovery.SOURCE_ERRORS) as error:
         print(f"vault: 判断の確認を見送ります（{type(error).__name__}）", file=sys.stderr)
         return []

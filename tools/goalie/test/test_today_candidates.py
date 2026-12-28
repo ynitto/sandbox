@@ -40,7 +40,24 @@ def report(proposals, work=WORK):
     return "任意の報告\n" + json.dumps({"work_id": work, "proposals": proposals}, ensure_ascii=False)
 
 
+def legacy_proposals(*args, **kwargs):
+    return today.validate_proposals(*args, structured=False, **kwargs)
+
+
 class TodayCandidatesTests(unittest.TestCase):
+    def test_structured_contract_disallows_free_instructions_and_reply_to_own_request(self):
+        snapshot = pack([item(follow_up="waiting")])
+        self.assertEqual(json.loads(today.build_prompt(WORK, snapshot).splitlines()[-1])[0]["follow_up"], "waiting")
+        row = dict(kind="reply", source_ids=[snapshot[0]["source_id"]], summary="依頼の要点")
+        with self.assertRaises(ValueError):
+            today.validate_proposals(report([row]), snapshot, work_id=WORK)
+        row["kind"] = "investigate"
+        with self.assertRaises(ValueError):
+            today.validate_proposals(report([dict(row, prompt="指示")]), snapshot, work_id=WORK)
+        checked, = today.validate_proposals(report([row]), snapshot, work_id=WORK)
+        self.assertIn("送信・公開・変更は禁止", checked["prompt"])
+
+
     def test_changed_only_with_scope_and_batch_limits(self):
         rows = [
             item(source="mail"), item("closed", status=" DONE "), item("empty", body=""),
@@ -84,20 +101,20 @@ class TodayCandidatesTests(unittest.TestCase):
     def test_exact_prompt_and_candidate_identity_pinned_to_work_and_revision(self):
         snapshot = pack([item("a"), item("b")])
         row = proposal(snapshot)
-        checked, = today.validate_proposals(report([row]), snapshot, work_id=WORK)
+        checked, = legacy_proposals(report([row]), snapshot, work_id=WORK)
         self.assertEqual(checked["prompt"], row["prompt"])
         reordered = dict(row, source_ids=list(reversed(row["source_ids"])))
-        same, = today.validate_proposals(report([reordered]), snapshot, work_id=WORK)
+        same, = legacy_proposals(report([reordered]), snapshot, work_id=WORK)
         self.assertEqual(same["candidate_id"], checked["candidate_id"])
         for work, snap, draft in [
             ("other-work", snapshot, row),
             (WORK, pack([item("a", body="updated"), item("b")]), row),
             (WORK, snapshot, dict(row, prompt=row["prompt"] + " ")),
         ]:
-            changed, = today.validate_proposals(report([draft], work=work), snap, work_id=work)
+            changed, = legacy_proposals(report([draft], work=work), snap, work_id=work)
             self.assertNotEqual(changed["candidate_id"], checked["candidate_id"])
         self.assertEqual(checked["source_revisions"], today.revisions(snapshot))
-        self.assertEqual(today.validate_proposals(report([]), snapshot, work_id=WORK), [])
+        self.assertEqual(legacy_proposals(report([]), snapshot, work_id=WORK), [])
 
     def test_invalid_model_report_never_yields_partial_proposals(self):
         snapshot = pack()
@@ -115,13 +132,13 @@ class TodayCandidatesTests(unittest.TestCase):
             '{"work_id":"' + WORK + '","proposals":[],"proposals":[]}',
         ):
             with self.subTest(payload=payload), self.assertRaises(ValueError):
-                today.validate_proposals(payload, snapshot, work_id=WORK)
+                legacy_proposals(payload, snapshot, work_id=WORK)
 
     def test_folded_preview_escapes_markup_and_cannot_close_prompt_fence(self):
         snapshot = pack()
         row = proposal(snapshot, title="[link](https://example.com) <tag>", summary="![[include]]",
                        prompt="`````\n![[include]]\n<script>doSomething()</script>")
-        checked = today.validate_proposals(report([row]), snapshot, work_id=WORK)
+        checked = legacy_proposals(report([row]), snapshot, work_id=WORK)
         rendered = today.render_preview(checked)
         self.assertIn("\\[link\\](https://example.com) &lt;tag&gt;", rendered)
         self.assertIn("\\!\\[\\[include\\]\\]", rendered)

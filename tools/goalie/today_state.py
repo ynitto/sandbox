@@ -8,6 +8,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+import json
 import sqlite3
 import uuid
 
@@ -55,9 +56,67 @@ class TodayState:
                 PRIMARY KEY (candidate_id, version)
             )""")
 
+            db.execute("CREATE TABLE IF NOT EXISTS initial_scopes (scope TEXT PRIMARY KEY)")
+            db.execute("""CREATE TABLE IF NOT EXISTS initial_items (
+                source_id TEXT PRIMARY KEY, revision TEXT NOT NULL
+            )""")
+
+            db.execute("""CREATE TABLE IF NOT EXISTS reviewed_items (
+                source_id TEXT PRIMARY KEY, revision TEXT NOT NULL
+            )""")
+
+            db.execute("""CREATE TABLE IF NOT EXISTS thread_snapshots (
+                revision TEXT PRIMARY KEY, members TEXT NOT NULL
+            )""")
+
+    def remember_threads(self, previous, selected):
+        """候補と作成中のバッチで参照する会話だけ保持。本文や投稿者は保存しない。"""
+        with self._transaction() as db:
+            obsolete = {row[0] for row in db.execute("SELECT revision FROM thread_snapshots")} - previous
+            db.executemany("DELETE FROM thread_snapshots WHERE revision=?", [(r,) for r in obsolete])
+            db.executemany("INSERT OR IGNORE INTO thread_snapshots VALUES (?, ?)",
+                           [(r, json.dumps(members)) for r, members in selected.items()])
+
+    def thread_members(self, revision):
+        with self._transaction(write=False) as db:
+            row = db.execute("SELECT members FROM thread_snapshots WHERE revision=?", (revision,)).fetchone()
+            return json.loads(row[0]) if row else None
+
+    def initial_items(self, items, committed):
+        """初回に見た古い版だけを除く。全件を小さな候補 JSON に書かない。"""
+        with self._transaction() as db:
+            # 最後の候補確定と一緒に保存された版だけを取り込む。途中終了しても同じ値を再適用できる。
+            db.executemany("""INSERT INTO reviewed_items VALUES (?, ?)
+                               ON CONFLICT(source_id) DO UPDATE SET revision=excluded.revision
+                               WHERE revision<>excluded.revision""", committed.items())
+            known = {row[0] for row in db.execute("SELECT scope FROM initial_scopes")}
+            scopes = {scope for scope, *_ in items} - known
+            db.executemany("INSERT INTO initial_scopes VALUES (?)", [(key,) for key in scopes])
+            db.executemany("INSERT INTO initial_items VALUES (?, ?)",
+                           [(ref, rev) for scope, ref, rev, old in items if scope in scopes and old])
+            ignored = dict(db.execute("SELECT source_id,revision FROM initial_items"))
+            # 一度変更されたら、最初の内容に戻っても新しい版として扱う。
+            changed = [ref for _, ref, rev, old in items
+                       if ref in ignored and (not old or rev != ignored[ref])]
+            db.executemany("DELETE FROM initial_items WHERE source_id=?", [(key,) for key in changed])
+            reviewed = dict(db.execute("SELECT source_id,revision FROM reviewed_items"))
+            return set(ignored).difference(changed) | {
+                ref for _, ref, rev, _ in items if reviewed.get(ref) == rev}
+
     def dismissed(self) -> set[tuple[str, str]]:
         with self._transaction(write=False) as db:
             return {tuple(row) for row in db.execute("SELECT candidate_id, version FROM dismissed")}
+
+    def released(self, candidate_id: str, version: str) -> bool:
+        """見送りと取り消しは別経路からの再依頼を許す。実行の有無が不明なら重複を防ぐ。"""
+        with self._transaction(write=False) as db:
+            return db.execute("""
+                SELECT 1 FROM dismissed WHERE candidate_id=? AND version=?
+                UNION ALL
+                SELECT 1 FROM jobs LEFT JOIN job_stops USING(job_id)
+                WHERE candidate_id=? AND version=? AND status='cancelled'
+                AND COALESCE(reason, '') <> 'execution_unknown'
+            """, (candidate_id, version, candidate_id, version)).fetchone() is not None
 
     def dismiss(self, candidate_id: str, version: str) -> None:
         with self._transaction() as db:

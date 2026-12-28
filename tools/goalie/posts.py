@@ -582,6 +582,22 @@ VERSIONED = ("source", "scope", "external_id", "title", "status", "assignee", "d
 HASH_VERSION = 2
 
 
+def has_commitment(item: dict) -> bool:
+    return bool(item.get("assignee") == "self" or item.get("due_at") or item.get("follow_up"))
+
+
+def scope_key(identity: str) -> str:
+    """初回の範囲を取得元とスコープで識別。各要素内のコロンは scoped_key でエスケープ済み。"""
+    return _hash(identity[:identity.rindex(":") + 1])
+
+
+def initial_backlog(item: dict, horizon: float) -> bool:
+    """初回の既存分だけを抑える。担当・明示期限は日付を問わず点検する。"""
+    posted = _moment(item.get("posted_at") or item.get("updated_at", ""))
+    return bool(posted and posted.timestamp() < horizon
+                and not has_commitment(item))
+
+
 def version_hash(post: dict, body: str) -> str:
     """投稿の版。本文と投稿の属性から作る（ファイル全体ではない。1 投稿の編集で他の投稿が更新扱いにならない）。"""
     data = {key: value for key, value in sorted(post.items())}
@@ -1077,7 +1093,13 @@ def load_marks(hub: Path) -> dict:
     return merged
 
 
-def overlay_marks(items: list[dict], marks: dict) -> list[dict]:
+def mark_context(item, names):
+    """同じ本文でも、発言者・投稿日時・本人の名前が変わると判定し直す。"""
+    me = sorted({n.strip().casefold() for n in names if isinstance(n, str) and n.strip()})
+    return _hash(json.dumps([item.get("author"), item.get("posted_at"), me]))
+
+
+def overlay_marks(items: list[dict], marks: dict, me=()) -> list[dict]:
     """台帳の印を、本文が同じ投稿にだけ重ねる。集約マークダウンに値があればそちらを優先する。"""
     for item in items:
         mark = marks.get(item["identity"])
@@ -1086,6 +1108,10 @@ def overlay_marks(items: list[dict], marks: dict) -> list[dict]:
         if not isinstance(mark, dict) or mark.get("body_hash") != item["body_hash"]:
             continue
         item["visibility"] = visibility(item, mark)
+        if mark.get("context") and mark["context"] != mark_context(item, me):
+            continue
+        if mark.get("follow_up") in ("promised", "waiting"):
+            item["follow_up"] = mark["follow_up"]
         marked = []
         for key in MARKS:
             value = mark.get(key)
@@ -1297,7 +1323,7 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
             derivatives.record_restricted(hub, restricted)
         if _record_warnings(ledger.setdefault("warnings", {}), warnings, places) or changed:
             _atomic_write(path, json.dumps(ledger, ensure_ascii=False).encode())
-    rows = overlay_marks(accepted, load_marks(hub))
+    rows = overlay_marks(accepted, load_marks(hub), block.get("me") or [])
     if restricted:
         _restricted(hub, restricted, rows, warnings, private_ids)
     return rows, warnings, private_ids
@@ -1382,6 +1408,27 @@ def proposal_hashes(row) -> dict[str, str] | None:
         for key in keys:
             hashes[key] = digest if isinstance(digest, str) and hashes.get(key, digest) == digest else ""
     return hashes
+
+
+def reply_key(hashes: dict) -> str:
+    """同じ投稿の集合・同じ版の返信だけを照合。件名・類似度では束ねない。"""
+    if not hashes or not all(hashes.values()):
+        return ""
+    return _hash(json.dumps(sorted(hashes.items())))
+
+
+def proposal_reply(row):
+    evidence = row.get("evidence") or []
+    if isinstance(row.get("reply_key"), str) and row["reply_key"]:
+        return row["reply_key"]
+    if isinstance(evidence, list) and evidence and all(isinstance(e, dict) and e.get("kind") == "post_unanswered" for e in evidence):
+        return reply_key(proposal_hashes(row) or {})
+    return ""
+
+
+def reply_lock(hub):
+    import runner
+    return runner.result_export_lock(Path(hub) / ".goalie/discovery/reply.lock", blocking=True)
 
 
 def scan(hub: Path) -> list[dict]:

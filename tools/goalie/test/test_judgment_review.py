@@ -124,6 +124,20 @@ class ReviewTests(unittest.TestCase):
         self.assertNotIn("納期", criteria.ledger_path(self.ws).read_text(encoding="utf-8"))
         self.assertIn("more", str(criteria.ledger_document(self.ws)["questions"]))
 
+    def test_three_weeks_of_background_sync_never_consume_another_question(self):
+        for scene in ("単価", "納期", "出荷"):
+            for _ in range(3):
+                self.add(scene=scene)
+        self.assertIn("判断の確認", self.sync())
+        for day in range(1, 22):
+            self.add(scene="無人", by="goalie-auto")
+            self.assertNotIn("判断の確認", self.sync(day))
+        self.assertEqual(len(criteria.ledger_document(self.ws)["questions"]), 1)
+        for _ in range(3):
+            self.add(scene="本人からの新しい回答")
+        self.assertIn("判断の確認", self.sync(22))
+        self.assertNotIn("判断の確認", self.sync(23))
+
     def test_budget_and_mute(self):
         for scene in ("発送時刻", "単価確認", "宛先選択", "週報集計"):
             for _ in range(3):
@@ -133,6 +147,8 @@ class ReviewTests(unittest.TestCase):
         self.click("mute")
         self.assertNotIn("判断の確認", self.sync())
         for day in (1, 2, 7):
+            self.p.now = self.now + timedelta(days=day)
+            self.add(scene=f"新規の判断{day}")
             self.assertEqual(self.sync(day).count("判断の確認"), 1)
         self.assertNotIn("判断の確認", self.sync(8))
         for _ in range(3):
@@ -193,7 +209,9 @@ class ReviewTests(unittest.TestCase):
         report = {"findings": [{"kind": "contradiction", "first_seen": self.now.timestamp(),
                                 "machine": "private-report", "runs": ["r1", "r2", "r3"]}]}
         goalie.write_json(self.ws / ".goalie/routines-review.json", report)
-        text = self.sync()
+        self.assertNotIn("定型業務の手戻り", self.sync())
+        self.add()
+        text = self.sync(1)
         self.assertIn("定型業務の手戻り", text)
         self.assertNotIn("private-report", text)
         self.assertNotIn("基準にする", text)
