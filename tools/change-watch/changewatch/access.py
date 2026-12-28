@@ -11,12 +11,15 @@
 from __future__ import annotations
 
 from typing import Any
+import contextlib
+import sqlite3
+import zlib
 
 from . import jpath
 from .config import SourceSpec
 from .fetch import Deferred, Fetcher, load_records
 from .store import Store
-from .util import ConfigError, TransientError, canonical, key_string, now, pack, sha, unpack, warn
+from .util import ConfigError, TransientError, canonical, iso, key_string, now, pack, sha, unpack, warn
 
 INITIAL = ("baseline", "emit")
 
@@ -115,6 +118,10 @@ def changes(store: Store, src: SourceSpec, consumer: str, watch: list[str], init
                 return []
     seen = {r["rkey"]: unpack(r["data"]) for r in
             store.q("SELECT rkey, data FROM consumer_records WHERE consumer=? AND source=?", (consumer, src.name))}
+    return _diff_records(have, seen, watch)
+
+
+def _diff_records(have: dict, seen: dict, watch: list[str]) -> list[dict]:
     out: list[dict] = []
     for k in sorted(set(have) | set(seen), key=key_order):
         before, after = seen.get(k), have.get(k)
@@ -128,6 +135,54 @@ def changes(store: Store, src: SourceSpec, consumer: str, watch: list[str], init
                 out.append({"key": k, "kind": "changed", "record": after, "before": before,
                             "changes": sorted({c["path"] for c in d})})
     return out
+
+
+def preview_changes(cfg, src: SourceSpec, consumer: str, watch: list[str], initial: str) -> dict:
+    """保存済み状態の一貫した読み取りだけで、次の get の件数と状態を点検する。"""
+    _need_key(src, "変化の点検")
+    for path in watch:
+        jpath.parse(path)
+    fingerprint = src.fingerprint(cfg.resolve_connection(src.connection))
+    result = {"source": src.name, "consumer": consumer, "state": "not_fetched",
+              "last_success_at": None, "last_status": None, "counts": None}
+    path = cfg.state_dir / "state.db"
+    if not path.exists():
+        return result
+    try:
+        # Store は初期化・移行・書き込みを伴うため使わない。読み取り用トランザクションで
+        # 取得完了と commit を別時点のデータとして混ぜない。
+        with contextlib.closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            row = db.execute("SELECT * FROM sources WHERE name=?", (src.name,)).fetchone()
+            if row is None:
+                return result
+            if row["fingerprint"] != fingerprint:
+                return dict(result, state="config_changed" if row["fingerprint"] else "not_fetched")
+            result["last_status"] = row["last_status"]
+            epoch = row["epoch"]
+            latest = db.execute("SELECT finished_at FROM fetches WHERE source=? AND epoch=? AND status='complete' "
+                                "ORDER BY id DESC LIMIT 1", (src.name, epoch)).fetchone()
+            if latest is None:
+                return result
+            result["last_success_at"] = iso(latest["finished_at"]) if latest["finished_at"] else None
+            have = {r["rkey"]: unpack(r["data"]) for r in db.execute(
+                "SELECT rkey,data FROM source_records WHERE source=? AND epoch=?", (src.name, epoch))}
+            row = db.execute("SELECT epoch FROM consumers WHERE consumer=? AND source=?",
+                             (consumer, src.name)).fetchone()
+            initial_pending = row is None or row["epoch"] != epoch
+            if initial_pending:
+                seen = have if initial == "baseline" else {}
+            else:
+                seen = {r["rkey"]: unpack(r["data"]) for r in db.execute(
+                    "SELECT rkey,data FROM consumer_records WHERE consumer=? AND source=?", (consumer, src.name))}
+            counts = {"appeared": 0, "changed": 0, "removed": 0}
+            for change in _diff_records(have, seen, watch):
+                counts[change["kind"]] += 1
+            return dict(result, state="initial_pending" if initial_pending else "ready",
+                        initial=initial, counts=dict(counts, total=sum(counts.values())))
+    except (sqlite3.Error, OSError, ValueError, zlib.error) as exc:
+        raise ConfigError("保存済みの状態を読み取れません。通常の status で点検してください") from exc
 
 
 def fetch_item(fetcher: Fetcher, src: SourceSpec, k: str) -> Any:
