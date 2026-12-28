@@ -947,10 +947,12 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
     summaries = {}
     for ident, (event, text, vis, ids) in feed_summaries(hub, sources).items():
         summaries[vis + "|" + ident] = (event, text, vis, frozenset(vis + "|" + i for i in ids))
-    by_id = {}
+    by_id, refs = {}, {}
     for ident, source in sources.items():
         item = source.copy()
-        item["ref"] = source_ref(vault, item)
+        if item["path"] not in refs:   # 実体の確認は Windows で遅いので、投稿ごとではなくファイルごとに 1 回
+            refs[item["path"]] = source_ref(vault, item)
+        item["ref"] = refs[item["path"]]
         item["source_id"] = ident
         item["identity"] = item["visibility"] + "|" + ident
         summary = summaries.get(item["identity"])

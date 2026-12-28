@@ -456,12 +456,10 @@ class PostsTests(unittest.TestCase):
         def row():
             return json.loads(ledger.read_text(encoding="utf-8"))["warnings"][key]
 
-        def failing_walk(root, onerror=None):
-            if onerror:
-                onerror(OSError("dummy"))
-            return iter(())
+        def failing_scan(folder):
+            raise OSError("dummy")
 
-        with patch.object(posts.os, "walk", failing_walk):
+        with patch.object(posts.os, "scandir", failing_scan):
             _, warnings = self.load()
         self.assertIn("root", {w["kind"] for w in warnings})
         self.assertFalse(row()["resolved_at"])
