@@ -1,6 +1,6 @@
 {
   "generated_by": "generate_skill_catalog.py",
-  "total_skills": 101,
+  "total_skills": 102,
   "categories": {
     "integration": 8,
     "orchestration": 9,
@@ -29,11 +29,11 @@
     "evaluation": 1,
     "writing": 1,
     "workflow": 1,
-    "productivity": 1,
-    "knowledge": 1
+    "knowledge": 2,
+    "productivity": 1
   },
   "tiers": {
-    "experimental": 58,
+    "experimental": 59,
     "stable": 21,
     "core": 11,
     "unknown": 9,
@@ -1908,6 +1908,28 @@
       "triggers": [],
       "has_scripts": true,
       "has_references": false
+    },
+    {
+      "name": "tacit-knowledge",
+      "description": "「暗黙知を言語化したい」「ベテランの勘を引き継ぎたい」「違和感の理由をうまく説明できない」「添削の傾向から判断基準を抽出して」「属人化した手順をナレッジ化したい」ときに使う。実例の比較や作業の振り返りから判断の手掛かり・例外を引き出し、別の事例で検証して判断表・見本集・手順にする。",
+      "version": "1.0.0",
+      "tier": "experimental",
+      "category": "knowledge",
+      "tags": [
+        "tacit-knowledge",
+        "interview",
+        "decision-making",
+        "knowledge-transfer"
+      ],
+      "triggers": [
+        "暗黙知を言語化したい",
+        "ベテランの勘を引き継ぎたい",
+        "違和感の理由をうまく説明できない",
+        "添削の傾向から判断基準を抽出して",
+        "属人化した手順をナレッジ化したい"
+      ],
+      "has_scripts": false,
+      "has_references": true
     },
     {
       "name": "team-builder",

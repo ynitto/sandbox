@@ -1,0 +1,36 @@
+# 架空の社内週報で、画面が 0 件のときだけ使う。終端は担当者への提案。送信・更新なし。
+name: 週報のゼロ件表示を確認
+initial_state: inspect
+inputs:
+  period:
+    label: 集計の対象週は週報と一致するか
+    type: choice
+    options: [一致, 不一致, 不明]
+  import_status:
+    label: 全対象の取込状態
+    type: choice
+    options: [完了, 途中, 不明]
+states:
+  inspect:
+    description: 担当者が入力した対象週と取込状態を照合
+  draft_zero:
+    description: 週報の下書きに0件と記載できる
+    terminal: true
+  wait:
+    description: 集計待ちとし、取込完了後に件数を再取得する
+    terminal: true
+  ask:
+    description: 記載を保留し、集計担当に対象週と取込状態を確認する
+    terminal: true
+transitions:
+  - from: inspect
+    to: draft_zero
+    priority: 1
+    condition_rule: "equals:period:一致;equals:import_status:完了"
+  - from: inspect
+    to: wait
+    priority: 2
+    condition_rule: "equals:period:一致;equals:import_status:途中"
+  - from: inspect
+    to: ask
+    priority: 3
