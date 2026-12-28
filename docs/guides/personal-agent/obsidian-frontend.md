@@ -29,7 +29,7 @@
 
 ## 2. 全体の流れ
 
-Obsidian 周りの配線は [Obsidian 配線図（PNG）](obsidian-wiring.png)・[draw.io](obsidian-wiring.drawio) が正。Dagu が毎分呼ぶ goalie のサブコマンド、Copilot の定期実行（15 分間隔）、Vault のノートごとの人の欄と goalie の欄、Teams のクイック承認が同じ採否台帳に入ることを示す。矢印の文字の先頭で「呼ぶ」（プログラムの起動）・「ファイル」「同期」（読み書き・受け渡し）・「人」（人の操作）を分ける。同じ流れを時間の順に並べたものが [Obsidian 時系列図（PNG）](obsidian-swimlane.png)・[draw.io](obsidian-swimlane.drawio) で、提案の判定・依頼と相談・高速レーン・Teams のクイック承認・出来事から提案（フィード起点）・集約マークダウンを置く・集約マークダウンと記録の一生・今日・フィードの規則の監査と採用・ナレッジのまとめ・ナレッジの整理・候補収集・フックと検査の例外登録の 13 の場面で、Dagu・goalie・Copilot がいつ誰を呼び、どのファイルで受け渡すかを示す。全体の構成は[構成図](personal-agent.png)を参照。
+Obsidian 周りの配線は [Obsidian 配線図（PNG）](obsidian-wiring.png)・[draw.io](obsidian-wiring.drawio) が正。場所とコマンドごとに箱を 1 つにまとめ、Dagu・goalie・Copilot・Vault・ハブのつながりを示す。矢印は色で呼び出し（青）・読み書き（橙）・人の操作（灰）を分ける。集約マークダウンとハブは goalie の複数のコマンドが使うので、goalie の枠につなぐ。同じ流れを時間の順に並べたものが [Obsidian 時系列図（PNG）](obsidian-swimlane.png)・[draw.io](obsidian-swimlane.drawio) で、提案の判定・依頼と相談・高速レーン・Teams のクイック承認・出来事から提案（フィード起点）・集約マークダウンを置く・集約マークダウンと記録の一生・今日・フィードの規則の監査と採用・ナレッジのまとめ・ナレッジの整理・候補収集・フックと検査の例外登録の 13 の場面で、Dagu・goalie・Copilot がいつ誰を呼び、どのファイルで受け渡すかを示す。全体の構成は[構成図](personal-agent.png)を参照。
 
 次の mermaid 図は配線図の要約。Obsidian と goalie が互いを呼び出す矢印は存在せず、受け渡しはファイルで行う（高速レーンの Kiro 起動だけは goalie が直接呼ぶ）。
 

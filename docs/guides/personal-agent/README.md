@@ -222,7 +222,7 @@ Wiki（wiki-use の `atom/`・`topic/`）の整理と、長期記憶（ltm-use �
 - 非共有のページと記憶（Vault の記憶は常に非共有）から出た提案は `private/curate/` にだけ書きます。共有側のノートとログには、非共有の本文・題・ID・ファイル名を出しません。混ざりそうなときは書かずに警告を出し、自動採用へ進めない印を台帳に残します。非共有をモデルに渡す許可は `knowledge_curate.allow_private_model` で別に持ちます（今の版はモデルを呼びません）。
 - 台帳（`.goalie/knowledge-curate.json`）が壊れた・ページや記憶を読めない・処理に失敗したときは、「今日」の「ナレッジ整理の警告」に警告 ID・種別・件数だけを出します。見つからなくなったページや記憶は削除扱いにせず、台帳に印を残すだけです。
 
-[Obsidian 時系列図](obsidian-swimlane.png)の（11）、[Obsidian 配線図](obsidian-wiring.png)の「ナレッジ整理」を参照。[設計](../../plans/2026-12-26-goalie-knowledge-curate-design.md)
+[Obsidian 時系列図](obsidian-swimlane.png)の（11）、[Obsidian 配線図](obsidian-wiring.png)の「knowledge」を参照。[設計](../../plans/2026-12-26-goalie-knowledge-curate-design.md)
 
 
 **goalieを外から呼ぶ入口**（構成図の大きい箱）
