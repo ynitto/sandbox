@@ -124,7 +124,7 @@ def first_list(row, *keys):
 
 def status_text(row):
     # ステータスが数値の形式では、文字列の呼び名を statusLabel に持つ。
-    return first_text(row, "status", "statusLabel").casefold()
+    return first_text(row, "status", "statusLabel").strip().casefold()
 
 
 def normalize(row, dag):
@@ -224,7 +224,7 @@ def pending_runs(runs, entry, since):
     seen, waiting = set(previous_ids), set(unknown)
     pending = []
     observed = set()
-    for run in sorted(runs, key=lambda run: run.timestamp, reverse=True):
+    for run in sorted(runs, key=lambda run: (run.timestamp, run.is_failure, not run.is_unconfirmed), reverse=True):
         ident = run.run_id
         if ident in observed:
             continue
@@ -313,6 +313,8 @@ def post(report, timeout):
     token = os.environ.get("GITLAB_TOKEN")
     if not token:
         raise ValueError("GITLAB_TOKEN を設定してください")
+    if not token.isascii() or not token.isprintable():
+        raise ValueError("GITLAB_TOKEN にヘッダーで使用できない文字があります")
     headers = {"PRIVATE-TOKEN": token, "Content-Type": "application/json"}
     payload = json.dumps({"body": report}, ensure_ascii=False).encode("utf-8")
     opener = build_opener(NoRedirect())
@@ -338,6 +340,7 @@ def run(config, cwd, day, dry_run):
         failures = []
         unconfirmed = []
         errors = {}
+        readable = False
         limited_sources = []
         history_limit = config["history_limit"]
         for source, command in config["commands"].items():
@@ -346,6 +349,10 @@ def run(config, cwd, day, dry_run):
             except HistoryError as error:
                 errors[source] = str(error)
                 continue
+            readable = True
+            partial = len(runs) < count
+            if partial:
+                errors[source] = f"履歴のうち {count - len(runs)} 行を実行として読み取れません"
             limited = count >= history_limit
             if limited:
                 limited_sources.append(source)
@@ -353,9 +360,13 @@ def run(config, cwd, day, dry_run):
             failures.extend(run for run in pending if run.is_failure)
             unconfirmed.extend(run for run in pending if not run.is_failure)
             if runs:
-                watermark = min if limited else max
+                watermark = (min if limited else max)(run.timestamp for run in runs)
+                if partial:
+                    # 読めなかった行が次回復旧しても対象から外さない。
+                    previous = sources.get(source)
+                    watermark = parse_time(previous["watermark"]) if previous else config["since"]
                 sources[source] = {
-                    "watermark": watermark(run.timestamp for run in runs).isoformat(),
+                    "watermark": watermark.isoformat(),
                     "reported_ids": reported_ids,
                     "unconfirmed_ids": unconfirmed_ids,
                 }
@@ -374,7 +385,7 @@ def run(config, cwd, day, dry_run):
         else:
             print("投稿対象がないため投稿しません", file=sys.stderr)
 
-        all_failed = len(errors) == len(config["commands"])
+        all_failed = not readable
         if not dry_run and not all_failed:
             try:
                 save_state(path, state)

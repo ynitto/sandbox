@@ -489,3 +489,17 @@ test("auto keeps literal fenced content, but the explicit gutter action remains 
     assert.equal(cleanText(literal, "auto"), literal);
   }
 });
+
+test("auto preserves mixed line endings inside literals", () => {
+  const text = "説明\r\n~~~text\r\na\nb\r\n~~~\r\n次の行";
+  assert.equal(cleanText(text, "auto"), text);
+});
+
+test("reflow handles supplementary Han characters at a wrap", () => {
+  assert.equal(cleanText("日本語の説明𠮷\r\n𠮷野です。", "reflow"), "日本語の説明𠮷𠮷野です。");
+});
+
+test("a sentence ending inside square brackets keeps its line break", () => {
+  const text = "- ［説明はここで終わります。］\r\n  次の文です。";
+  for (const action of ["reflow", "auto"]) assert.equal(cleanText(text, action), text);
+});
