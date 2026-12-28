@@ -63,6 +63,58 @@ class PersonalOpsTest(unittest.TestCase):
             self.assertIn(part, output)
         self.assertNotIn("旧題", output)
 
+    def test_hook_retrigger_ignores_non_commands_and_broken_files(self):
+        hooks = self.hub / ".github/hooks"
+        hooks.mkdir(parents=True)
+        (hooks / "broken.json").write_text("{", encoding="utf-8")
+        (hooks / "nested").mkdir()
+        (hooks / "nested/skip.json").write_text('{"hooks":{"Stop":[{"bash":"claude"}]}}', encoding="utf-8")
+        commands = [
+            "python goalie.py policy hook", "myclaude-tool", "/opt/claude/run.sh", "echo claude",
+            'echo "retry; claude later"', "# on failure; claude is not started\ntrue",
+            "case $x in\n claude) true ;;\nesac", 'bash -c "echo claude"', 'grep -c "claude" file',
+        ]
+        data = {"hooks": {"Stop": [None, {"bash": 1}] + [{"bash": cmd} for cmd in commands]}}
+        (hooks / "other.json").write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(personal_ops.hook_retrigger_line([self.hub]),
+                         "正常 フックの再発火 — エージェントを起動するフックはありません")
+
+    def test_hook_retrigger_wrappers_and_single_handlers(self):
+        hooks = self.hub / ".github/hooks"
+        hooks.mkdir(parents=True)
+        for command in (
+            "/usr/bin/env claude", "sudo claude", "nohup claude", "exec claude",
+            "timeout --preserve-status 5 claude", "bash -c claude", "cmd /c claude",
+            "npx claude", 'bash -c "claude -p x"', 'powershell -Command "claude"',
+        ):
+            with self.subTest(command=command):
+                data = {"hooks": {"Stop": {"bash": command}}}
+                (hooks / "single.json").write_text(json.dumps(data), encoding="utf-8")
+                line = personal_ops.hook_retrigger_line([None, [], "invalid", self.hub])
+                self.assertIn(" 1 件あります（Stop）", line)
+
+    def test_hook_retrigger_missing_folders_and_oversized_file(self):
+        hooks = self.hub / ".github/hooks"
+        hooks.mkdir(parents=True)
+        content = '{"hooks":{"Stop":[{"bash":"claude"}]}}' + " " * (1024 * 1024)
+        (hooks / "large.json").write_text(content, encoding="utf-8")
+        for folders in (None, [None, {}], [self.hub]):
+            self.assertEqual(personal_ops.hook_retrigger_line(folders),
+                             "正常 フックの再発火 — エージェントを起動するフックはありません")
+
+    def test_hook_retrigger_counts_handlers_and_redacts_commands(self):
+        hooks = self.hub / ".github/hooks"
+        hooks.mkdir(parents=True)
+        data = {"hooks": {"Stop": [{"bash": "claude -p secret", "powershell": "copilot.cmd"},
+                                   {"powershell": r'& "C:\Program Files\claude.exe" -p private'},
+                                   {"bash": "true && env X=1 codex"}, {"bash": "echo x | timeout 5 kiro"},
+                                   {"bash": "bash -c \"claude -p secret\""}],
+                          "bad\nname": [{"bash": "true; /usr/local/bin/claude"}]}}
+        (hooks / "other.json").write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(personal_ops.hook_retrigger_line([self.hub, self.hub]),
+                         "警告 フックの再発火 — エージェントを起動するフックが 6 件あります（Stop、その他）。"
+                         "起動したセッションでも同じフックが動くと回り続けるため、回数の上限か再発火しない条件を付けてください")
+
     def test_doctor_reports_all_categories_for_missing_setup(self):
         code, output = self.cli("system", "doctor", "--dir", self.root / "missing")
         self.assertEqual(code, 1)
@@ -168,6 +220,15 @@ class PersonalOpsTest(unittest.TestCase):
             self.assertIn("正常 outbox秘密情報", output)
             self.assertIn("正常 作法フック", output)
             self.assertIn("フォルダに配置済み。稼働済みかは", output)
+            self.assertIn("正常 フックの再発火 — エージェントを起動するフックはありません", output)
+            extra = self.hub / ".github/hooks/extra.json"
+            extra.parent.mkdir(parents=True, exist_ok=True)
+            extra.write_text('{"hooks":{"Stop":[{"bash":"claude -p secret"}]}}', encoding="utf-8")
+            code, output = self.cli("system", "doctor", "--dir", self.hub)
+            self.assertEqual(code, 0, output)
+            self.assertEqual(output.count("フックの再発火"), 1)
+            self.assertIn("警告 フックの再発火 — エージェントを起動するフックが 1 件あります（Stop）", output)
+            self.assertNotIn("secret", output)
             prompt = self.hub / "copilot-automation-prompt.txt"
             prompt.write_text("古いプロンプト", encoding="utf-8")
             (self.box / runner.ENGINE_LEDGER).write_text('{"invalid": {}}', encoding="utf-8")
