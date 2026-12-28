@@ -349,3 +349,56 @@ test("automatic cleanup restores clear wraps and removes decorative emoji, not v
     ["```\n# 🚀\n🚀", "```\n# 🚀\n🚀"],
   ]);
 });
+
+test("bullet normalization keeps nested levels and other list syntax", () => {
+  assert.ok(CLEANERS.some(({id}) => id === "bullets"));
+  check("bullets", [
+    ["• 親\r\n  ● 子\n    ◦ 孫\r    ・孫2\n  ・子2\n1. 番号\n- [x] 済", "- 親\r\n  - 子\n    - 孫\r    - 孫2\n  - 子2\n1. 番号\n- [x] 済"],
+    ["・項目\n・次", "- 項目\n- 次"],
+    ["・親\n ・子\n  ◦ 孫\n ・子2", "- 親\n  - 子\n    - 孫\n  - 子2"],
+    ["• [x] 作業済み", "- [x] 作業済み"],
+    ["中黒・を含む文\n```\n• value\n```", "中黒・を含む文\n```\n• value\n```"],
+    ["    • インデントされたコード", "    • インデントされたコード"],
+    ["A,B\n・値,C", "A,B\n・値,C"],
+  ]);
+  check("auto", [["• 最初\n  ● 次\n・最後", "- 最初\n  - 次\n- 最後"], ["・単独の見出し", "・単独の見出し"]]);
+});
+
+test("space normalization fixes copied prose while preserving formatting and data", () => {
+  assert.ok(CLEANERS.some(({id}) => id === "spaces"));
+  check("spaces", [
+    ["これは  文章　　です。\r\n日 本 語 の 文", "これは文章です。\r\n日本語の文"],
+    ["English  words   here.", "English words here."],
+    ["  -  日 本 語 と  AI   agent  \n次", "  -  日本語と AI agent  \n次"],
+    ["本文  `a  b`  続き https://example.com/a", "本文 `a  b` 続き https://example.com/a"],
+    ["A  B\nC  D", "A  B\nC  D"],
+    ["名前,値\nA  B,C", "名前,値\nA  B,C"],
+    ["a\tb  c\n1\t2", "a\tb  c\n1\t2"],
+    ["```\n日 本 語  \n```\n    code  value", "```\n日 本 語  \n```\n    code  value"],
+    ["2026-12-28  INFO   done", "2026-12-28  INFO   done"],
+  ]);
+  check("auto", [
+    ["日 本 語 の 文です。", "日本語の文です。"],
+    ["説明  文章です。", "説明文章です。"],
+    ["単 語", "単 語"],
+    ["A  B\nC  D", "A  B\nC  D"],
+  ]);
+});
+
+test("decorative rule removal keeps Markdown rules, table borders and code", () => {
+  assert.ok(CLEANERS.some(({id}) => id === "decorative-rules"));
+  check("decorative-rules", [
+    ["前\r\n──────\r\n後\n━━━━━\n最後", "前\r\n後\n最後"],
+    ["前\n---\n後\n***\n___", "前\n---\n後\n***\n___"],
+    ["┌────┐\n│ 名前 │\n──────\n│ 値 │\n└────┘", "┌────┐\n│ 名前 │\n──────\n│ 値 │\n└────┘"],
+    ["```text\n──────\n```\n    ━━━", "```text\n──────\n```\n    ━━━"],
+    ["A ━ B", "A ━ B"],
+  ]);
+  check("auto", [["先です。\n──────\n後です。", "先です。\n後です。"]]);
+});
+
+test("auto combines the agent-copy cleaners without changing the original list structure", () => {
+  check("auto", [
+    ["## 🚀 **概要**\n──────\n• 日 本 語 の説明  です。\n  ● 項目の途中で\n    改行された。✨\n• 次の項目", "## 概要\n- 日本語の説明です。\n  - 項目の途中で改行された。\n- 次の項目"],
+  ]);
+});

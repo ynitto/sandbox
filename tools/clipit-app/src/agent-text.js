@@ -15,7 +15,7 @@ const JAPANESE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー]/u;
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー、。！？「」『』（）]/u;
 const END = /[。！？.!?：:；;][」』）)】”’"']*$/u;
 const HEADING = /^\s*(?:#{1,6}(?:\s|$)|(?:[-*_][ \t]*){3,}$|[=\-]{2,}$|【[^】]+】\s*$)/u;
-const DATA = /^(?:\s*(?:[>|{}\[\]<>]|\/\/|\/\*|\$\s|[A-Za-z_][\w.]*\s*[:=(]|(?:const|let|var|def|class|import|return|function|SELECT|INSERT|UPDATE|DELETE)\s|\d{4}[-/]\d{2}[-/]\d{2}|\d{1,2}:\d{2}(?::\d{2})?\b|(?:ERROR|WARN|INFO|DEBUG|TRACE|FATAL)\b))|\t|\||^\s*[-+]?\d+(?:[.,]\d+)?\s*$/u;
+const DATA = /^(?:\s*(?:[>|{}\[\]<>]|\/\/|\/\*|\$\s|[A-Za-z_][\w.]*\s*[:=(]|(?:const|let|var|def|class|import|return|function|SELECT|INSERT|UPDATE|DELETE)\s|\d{4}[-/]\d{2}[-/]\d{2}|\d{1,2}:\d{2}(?::\d{2})?\b|(?:ERROR|WARN|INFO|DEBUG|TRACE|FATAL)\b))|\t|[|│┃┌┐└┘├┤┬┴┼┏┓┗┛┣┫┳┻╋╔╗╚╝╠╣╦╩╬║]|^\s*[-+]?\d+(?:[.,]\d+)?\s*$/u;
 const FENCE = /^[ \t]*(`{3,}|~{3,})(.*)$/;
 
 // Treat fences (including incomplete copies), setext headings and structured
@@ -140,4 +140,106 @@ function stripEmoji(text, automatic, outsideCode) {
   }).join("");
 }
 
-module.exports = { reflow, stripEmoji };
+// Copied UI bullets have different glyphs. Keep the original indentation,
+// existing numbered/task markers, and all text after the bullet.
+const UI_BULLET = /^([ \t]*)([•●◦・])([ \t]*)(?=\S)/u;
+function normalizeBullets(text, automatic = false) {
+  if (!/[•●◦・]/u.test(text) || isDelimitedTable(text)) return text;
+  const lines = markRows(text);
+  // Use the enclosing nonblank block as evidence that ambiguous glyphs
+  // (particularly Japanese middle dots) are list markers, not headings.
+  let block = [];
+  const flush = () => {
+    const count = block.filter((row) => row.list && !row.fenced && !row.data).length;
+    const levels = [];
+    for (const row of block) {
+      const mark = UI_BULLET.exec(row.text);
+      const isList = row.list && !row.fenced && !row.data;
+      // Unrelated indentation of four or more spaces can be code. A
+      // consistently nested list, however, is still a list.
+      if (!isList) continue;
+      const indent = row.list[1].length;
+      while (levels.length && levels.at(-1).indent > indent) levels.pop();
+      const same = levels.at(-1)?.indent === indent ? levels.pop() : null;
+      const parent = levels.at(-1);
+      const nested = same || (parent && indent - parent.indent <= 4);
+      if (indent >= 4 && !nested) continue;
+      const convert = mark && (!automatic || /[•◦]/u.test(mark[2]) || count > 1);
+      // A one-space child of a UI bullet needs two spaces in Markdown.
+      // Leave already sufficient indentation and all tabs alone.
+      const assigned = parent && parent.changed && !row.list[1].includes("\t")
+        ? Math.max(indent, parent.assigned + parent.width) : indent;
+      const prefix = assigned === indent ? row.list[1] : " ".repeat(assigned);
+      const width = convert ? 2 : row.list[0].replace(/\[[ xX]\][ \t]+$/, "").length - indent;
+      if (convert) row.text = prefix + "- " + row.text.slice(mark[0].length);
+      else if (assigned !== indent) row.text = prefix + row.text.slice(indent);
+      levels.push({ indent, assigned, width, changed: Boolean(convert || assigned !== indent) });
+    }
+    block = [];
+  };
+  for (const row of lines) {
+    if (!row.text.trim() || row.fenced || row.data) flush();
+    else block.push(row);
+  }
+  flush();
+  return lines.map(({ text, ending }) => text + ending).join("");
+}
+
+// Remove only spaces within prose, not indentation, list syntax, or trailing
+// Markdown hard breaks. Auto requires evidence of prose rather than columns.
+const JP_CHAR = String.raw`[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー]`;
+const JP_SPACES = new RegExp(`(?<=${JP_CHAR})[ 　]+(?=${JP_CHAR})`, "gu");
+const JP_WIDE_SPACES = new RegExp(`(?<=${JP_CHAR})[ 　]{2,}(?=${JP_CHAR})`, "gu");
+const JP_LETTER_SPACING = new RegExp(`${JP_CHAR}(?:[ 　]+${JP_CHAR}){2,}`, "gu");
+
+function normalizeSpaces(text, automatic, outsideCode) {
+  if (!/[ 　]{2,}|　| \S/u.test(text) || isDelimitedTable(text)) return text;
+  const lines = markRows(text);
+  // Copied fixed-width tables may use spaces instead of tabs/pipes. Preserve
+  // rows with a repeated aligned column layout, even in manual mode.
+  const columns = new Map();
+  for (const row of lines) {
+    if (row.fenced || row.list || row.data || END.test(row.text.trim())) continue;
+    const gaps = [...row.text.trim().matchAll(/ {2,}(?=\S)/g)].map((match) => match.index + match[0].length);
+    for (const index of gaps) columns.set(index, (columns.get(index) ?? 0) + 1);
+    row.gaps = gaps;
+  }
+  return lines.map((row) => {
+    const original = row.text;
+    const keep = () => original + row.ending;
+    if (row.fenced || (row.data && !HEADING.test(original)) || (!row.list && /^ {4,}\S/.test(original))
+      || row.gaps?.some((gap) => columns.get(gap) > 1)) return keep();
+    const prefix = row.list?.[0] ?? /^[ 　]*/.exec(original)[0];
+    const rest = original.slice(prefix.length);
+    const trailing = /[ 　]*$/.exec(rest)[0];
+    const body = rest.slice(0, rest.length - trailing.length);
+    if (!body) return keep();
+    const prose = JAPANESE.test(body) && body.length >= 5
+      || /[A-Za-z]{2,}[ 　]+[A-Za-z]{2,}[ 　]+[A-Za-z]{2,}/.test(body);
+    if (automatic && !prose) return keep();
+    const cleaned = outsideCode(body, (value) => {
+      let result = automatic
+        ? value.replace(JP_LETTER_SPACING, (spaced) => spaced.replace(/[ 　]/g, "")).replace(JP_WIDE_SPACES, "")
+        : value.replace(JP_SPACES, "");
+      return result.replace(/[ 　]{2,}/g, " ");
+    });
+    return prefix + cleaned + trailing + row.ending;
+  }).join("");
+}
+
+// Unicode horizontal rules are display artefacts. ASCII --- / *** / ___
+// may be Markdown separators or YAML syntax; never remove them here.
+const DECORATIVE_RULE = /^[ 　]*(?:[─━═╌╍┄┅┈┉][ 　]*){3,}$/u;
+const BOX_EDGE = /[┌┐└┘├┤┬┴┼│┃┏┓┗┛┣┫┳┻╋╔╗╚╝╠╣╦╩╬║|]/u;
+function removeDecorativeRules(text) {
+  if (!/[─━═╌╍┄┅┈┉]/u.test(text) || isDelimitedTable(text)) return text;
+  const lines = markRows(text);
+  return lines.map((row, i) => {
+    if (row.fenced || /^ {4,}\S/.test(row.text) || !DECORATIVE_RULE.test(row.text)
+      || BOX_EDGE.test(lines[i - 1]?.text ?? "") || BOX_EDGE.test(lines[i + 1]?.text ?? "")) return row.text + row.ending;
+    // Drop the separator line itself. The preceding line ending is retained.
+    return "";
+  }).join("");
+}
+
+module.exports = { reflow, stripEmoji, normalizeBullets, normalizeSpaces, removeDecorativeRules };

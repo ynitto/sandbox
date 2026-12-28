@@ -128,7 +128,7 @@ test("panel IPC opens a private centered text window, leaves the source alone, a
   const loaded = await invoke("text-editor:load", editor);
   assert.equal(loaded.text, original.text);
   const menu = await invoke("tools:list", panel);
-  for (const id of ["reflow", "emoji", "auto"]) {
+  for (const id of ["reflow", "emoji", "bullets", "spaces", "decorative-rules", "auto"]) {
     assert.ok(loaded.cleaners.some((item) => item.id === id), id);
     assert.ok(menu.cleaners.some((item) => item.id === id), id);
   }
@@ -136,6 +136,9 @@ test("panel IPC opens a private centered text window, leaves the source alone, a
   assert.equal(await invoke("text:edit", editor, { text: wrapped, cleaner: "reflow" }), "説明の途中で改行された。✨");
   assert.equal(await invoke("text:edit", editor, { text: wrapped, cleaner: "emoji" }), "説明の途中で\n改行された。");
   assert.equal(await invoke("text:edit", editor, { text: wrapped, cleaner: "auto" }), "説明の途中で改行された。");
+  assert.equal(await invoke("text:edit", editor, { text: "• 一つ\n・次", cleaner: "bullets" }), "- 一つ\n- 次");
+  assert.equal(await invoke("text:edit", editor, { text: "日 本 語  文", cleaner: "spaces" }), "日本語文");
+  assert.equal(await invoke("text:edit", editor, { text: "前\n──────\n後", cleaner: "decorative-rules" }), "前\n後");
   assert.equal(writes.length, 0);
   assert.equal((await invoke("text-editor:load", panel)).ok, false);
   assert.equal((await invoke("text-editor:load", editor, undefined, {})).ok, false);

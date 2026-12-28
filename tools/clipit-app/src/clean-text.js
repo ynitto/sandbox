@@ -1,7 +1,7 @@
 "use strict";
 
 const { maskSecrets } = require("./mask");
-const { reflow, stripEmoji } = require("./agent-text");
+const { reflow, stripEmoji, normalizeBullets, normalizeSpaces, removeDecorativeRules } = require("./agent-text");
 
 const CLEANERS = Object.freeze([
   { id: "auto", label: "おまかせ", key: "Shift+Enter" },
@@ -13,6 +13,9 @@ const CLEANERS = Object.freeze([
   { id: "blank-lines", label: "空行を取り除く" },
   { id: "reflow", label: "改行位置を整える" },
   { id: "emoji", label: "絵文字を取り除く" },
+  { id: "bullets", label: "箇条書き記号をそろえる" },
+  { id: "spaces", label: "余分なスペースを取り除く" },
+  { id: "decorative-rules", label: "装飾罫線を取り除く" },
   { id: "join", label: "改行をつなげる" },
   { id: "comma", label: "カンマでつなげる" },
   { id: "quote", label: "引用にする" },
@@ -339,8 +342,10 @@ const toHalfwidth = (text) => text
 function autoClean(text) {
   // Restore wraps first, while paragraph breaks and Markdown hard breaks are visible.
   const restored = reflow(text, true);
-  const cleaned = removeEmphasis(removeLeftovers(removeInvisible(restored)));
-  return tidySpace(stripEmoji(cleaned, true, outsideCode), true);
+  const bullets = normalizeBullets(restored, true);
+  const cleaned = removeEmphasis(removeLeftovers(removeInvisible(bullets)));
+  const noEmoji = stripEmoji(cleaned, true, outsideCode);
+  return tidySpace(removeDecorativeRules(normalizeSpaces(noEmoji, true, outsideCode)), true);
 }
 
 const ACTIONS = {
@@ -355,6 +360,9 @@ const ACTIONS = {
   "blank-lines": removeBlankLines,
   reflow,
   emoji: (text) => stripEmoji(text, false, outsideCode),
+  bullets: normalizeBullets,
+  spaces: (text) => normalizeSpaces(text, false, outsideCode),
+  "decorative-rules": removeDecorativeRules,
   join: joinLines,
   comma: (text) => text.split(/[\t\n]/).map((item) => item.trim()).filter(Boolean).join(", "),
   quote: (text) => text.replace(/^\n+|\s+$/g, "").split("\n").map((line) => line.trim() ? "> " + line : ">").join("\n"),
@@ -372,7 +380,7 @@ function cleanText(text, id) {
   if (text.includes("\0")) throw new Error("整えられるテキストではありません。");
   if (text.length > 4 * 1024 * 1024) throw new Error("テキストが大きすぎます。");
   // These actions preserve the line endings of untouched lines, including mixed endings.
-  if (["blank-lines", "reflow", "emoji"].includes(id)) return ACTIONS[id](text);
+  if (["blank-lines", "reflow", "emoji", "bullets", "spaces", "decorative-rules"].includes(id)) return ACTIONS[id](text);
   const result = ACTIONS[id](text.replaceAll("\r\n", "\n"));
   return text.includes("\r\n") ? result.replaceAll("\n", "\r\n") : result;
 }
