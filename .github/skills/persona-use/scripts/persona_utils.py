@@ -30,7 +30,8 @@ def _get_agent_home() -> Path:
     """scripts/ から3階層上がエージェントホームかを確認し、なければ標準パスへフォールバック。"""
     scripts_dir = Path(__file__).resolve().parent
     candidate = scripts_dir.parent.parent.parent
-    if candidate.name in _AGENT_DIR_NAMES:
+    kiro_home = os.environ.get("KIRO_HOME")
+    if candidate.name in _AGENT_DIR_NAMES or (kiro_home and candidate == Path(kiro_home).expanduser().resolve()):
         return candidate
     home = Path(os.path.expanduser("~"))
     for d in (".claude", ".copilot", ".kiro", ".codex"):

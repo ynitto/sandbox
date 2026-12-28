@@ -95,7 +95,8 @@ def _get_agent_home() -> Path:
     scripts_dir = Path(__file__).resolve().parent
     # scripts/ -> wiki-use/ -> skills/ -> agent_home/
     candidate = scripts_dir.parent.parent.parent
-    if candidate.name in _AGENT_DIR_NAMES:
+    kiro_home = os.environ.get("KIRO_HOME")
+    if candidate.name in _AGENT_DIR_NAMES or (kiro_home and candidate == Path(kiro_home).expanduser().resolve()):
         return candidate
     # 標準エージェントホームを順に確認（skill-registry.json が存在する最初のパス）
     home = Path(os.path.expanduser("~"))

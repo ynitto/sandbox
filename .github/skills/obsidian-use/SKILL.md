@@ -19,7 +19,7 @@ metadata:
 Obsidian のボルト操作の実行と運用を担うスキル。ボルトを知識 wiki として育て、
 セッションのフックでプロジェクト・環境のメモを集める。
 
-**書式の正本は公式スキル**（Obsidian 公式の `obsidianmd/obsidian-skills`。このリポジトリに版を固定して導入済み）。
+**書式の正本は公式スキル**（`obsidianmd/obsidian-skills`）。goalie の初期設定では公式の配布元から導入・更新する。
 ノートの記法・Bases・Canvas・CLI の使い方は公式スキル（`obsidian-markdown` / `obsidian-bases` / `json-canvas` /
 `obsidian-cli` / `obsidian-headless` / `defuddle` / `knap`）に従い、このスキルは実行コード（`scripts/vault.py`）、
 wiki 運用、markitdown 変換パイプライン、フックに特化する（PR #1139 §5.3 の決定）。

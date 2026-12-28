@@ -26,6 +26,7 @@ sandbox リポジトリの install.py の「外部ツール」部分（手順 7�
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -186,6 +187,7 @@ class Ctx:
     force: bool = False
     dry_run: bool = False
     os_name: str = field(default_factory=detect_os)
+    keep_extra_files: bool = False
     _repo_cache: dict[tuple[str, str], tuple[Path, str | None]] = field(default_factory=dict)
     _head_cache: dict[tuple[str, str], str | None] = field(default_factory=dict)
     _tmp: tempfile.TemporaryDirectory | None = None
@@ -460,6 +462,27 @@ def adapt_skill_md(text: str, folder: str, install_dir: PurePath, agent: str) ->
     return f"---\n{new_fm}\n---\n{body}", notes
 
 
+def merge_skill_files(src: Path, dest: Path) -> None:
+    """配布ファイルだけを置き換え、配置先にしかない設定を残す。リンク先には書かない。"""
+    dest.mkdir(exist_ok=True)
+    info = dest.lstat()
+    if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_reparse_tag", 0) in (0xA0000003, 0xA000000C):
+        raise ValueError(f"配置先が通常のディレクトリではありません: {dest}")
+    for item in src.iterdir():
+        target = dest / item.name
+        if item.is_symlink():
+            raise ValueError(f"配布ファイルにリンクがあります: {item}")
+        if item.is_dir():
+            merge_skill_files(item, target)
+        else:
+            if os.path.lexists(target) and not stat.S_ISREG(target.lstat().st_mode):
+                raise ValueError(f"配置先が通常のファイルではありません: {target}")
+            with tempfile.TemporaryDirectory(dir=dest) as tmp:
+                staged = Path(tmp) / item.name
+                shutil.copy2(item, staged)
+                os.replace(staged, target)
+
+
 def place_skill(src: Path, name: str, agent: str, ctx: Ctx) -> list[str]:
     """src のスキルフォルダを整えてからエージェントのスキル置き場へ置く。"""
     dest = skill_dir(agent, name)
@@ -476,6 +499,9 @@ def place_skill(src: Path, name: str, agent: str, ctx: Ctx) -> list[str]:
     shutil.copytree(src, staged, ignore=shutil.ignore_patterns(".git"))
     write_text_lf(staged / "SKILL.md", new_text)
     dest.parent.mkdir(parents=True, exist_ok=True)
+    if ctx.keep_extra_files:
+        merge_skill_files(staged, dest)
+        return notes
     if dest.is_symlink():
         dest.unlink()
     elif dest.exists():
@@ -568,6 +594,20 @@ def fetch_repo_path(repo: str, branch: str, path: str, ctx: Ctx, commit: str | N
     return base / path
 
 
+def has_pinned_obsidian_source(folder: Path) -> bool:
+    """固定版 9c9560a の配布時の出典メモだけを識別する。個人の追記やリンクは残す。"""
+    path = folder / "SOURCE.md"
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+            return False
+        # 7本で異なる取得元のフォルダ名と、チェックアウト時の改行を揃える。
+        text = path.read_text(encoding="utf-8").replace(f"/{folder.name}/", "/{name}/")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return hashlib.sha256(text.encode()).hexdigest() == "24e609a00c5a72ddc4efee6b5ea04ad680c56da096f239e4e534e2bac39eb331"
+
+
 def install_repo_skill(spec: dict[str, str], ctx: Ctx) -> bool:
     name = spec["name"]
     targets = [a for a in ctx.agents if a in spec.get("agents", AGENTS)]
@@ -575,6 +615,7 @@ def install_repo_skill(spec: dict[str, str], ctx: Ctx) -> bool:
     if key not in ctx._head_cache:  # 同じリポジトリの複数スキルで照会を 1 回にする
         ctx._head_cache[key] = remote_head(*key)
     latest = ctx._head_cache[key]
+    migrate_obsidian = ctx.keep_extra_files and spec.get("group") == "obsidian"
     todo = []
     for agent in targets:
         installed = (skill_dir(agent, name) / "SKILL.md").is_file()
@@ -586,6 +627,9 @@ def install_repo_skill(spec: dict[str, str], ctx: Ctx) -> bool:
             todo.append(agent)
         elif latest is None:
             log(f"✓ {agent}: 導入済み（配布元を確かめられないため現状維持）")
+        elif migrate_obsidian and has_pinned_obsidian_source(skill_dir(agent, name)):
+            log(f"{agent}: Obsidian 固定版の出典が残っているため公式版を再配置")
+            todo.append(agent)
         elif recorded == latest:
             log(f"✓ {agent}: 最新 ({latest[:7]})")
         else:
@@ -613,10 +657,13 @@ def install_repo_skill(spec: dict[str, str], ctx: Ctx) -> bool:
             shutil.copy2(license_src, src / "LICENSE")
         for agent in todo:
             notes = place_skill(src, name, agent, ctx)
+            dest = skill_dir(agent, name)
+            if migrate_obsidian and not (src / "SOURCE.md").exists() and has_pinned_obsidian_source(dest):
+                (dest / "SOURCE.md").unlink()
             save_lock_entry(agent, name, {"repo": spec["repo"], "path": spec["path"],
                                           "commit": latest}, ctx)
             extra = f"（{'、'.join(notes)}）" if notes else ""
-            log(f"✓ {agent}: {skill_dir(agent, name)}{extra}")
+            log(f"✓ {agent}: {dest}{extra}")
         return True
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
         log(f"✗ {name} の取得・配置に失敗: {exc}")
@@ -1506,6 +1553,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--skip", nargs="+", metavar="NAME", choices=choices, default=[],
                    help="指定したものを除く")
     p.add_argument("--force", action="store_true", help="最新でも入れ直す")
+    p.add_argument("--keep-extra-files", action="store_true", help="スキルのコピー時に配置先だけにあるファイルを残す")
     p.add_argument("--dry-run", action="store_true", help="何をするかだけ表示する")
     p.add_argument("--install-drawio-desktop", action="store_true",
                    help="draw.io Desktop が無ければ winget / brew / snap で入れる")
@@ -1540,7 +1588,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     skip = expand_names(args.skip)
     names = [n for n in expand_names(args.only or ALL_NAMES) if n not in skip]
-    ctx = Ctx(agents=agents, force=args.force, dry_run=args.dry_run)
+    ctx = Ctx(agents=agents, force=args.force, dry_run=args.dry_run, keep_extra_files=args.keep_extra_files)
     print(f"外部スキル・ツール  [エージェント: {', '.join(agents)} / OS: {ctx.os_name}]"
           + ("  (dry-run)" if ctx.dry_run else ""))
     failed: list[str] = []
