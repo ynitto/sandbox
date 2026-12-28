@@ -131,6 +131,25 @@ class UnifiedHooks(unittest.TestCase):
         self.assertTrue(ledger["tool_evidence"][0]["ok"])
         self.assertIsNotNone(discipline.g0(self.state, self.ws, "bash", {"command": "rm -rf discipline/bindings"}))
 
+    def test_human_settings_cannot_be_written_by_tools(self):
+        def g0(name, cwd=self.ws, **args):
+            return discipline.g0(self.state, cwd, name, args)
+
+        config = self.ws / ".goalie/config"
+        for name in ("goalie.json", "auto-update-source.json"):
+            with self.subTest(name=name):
+                self.assertIsNotNone(g0("edit", path=f".goalie/config/{name}"))
+                self.assertIsNotNone(g0("edit", cwd=config, path=name))
+                self.assertIsNotNone(g0("edit", path=f".goalie\\config\\{name}"))
+                self.assertIsNotNone(g0("bash", command=f"echo x > .goalie/config/{name}"))
+                self.assertIsNotNone(g0("bash", command=f"cd .goalie/config && echo x > {name}"))
+                self.assertIsNone(g0("view", path=f".goalie/config/{name}"))
+        self.assertIsNotNone(g0("bash", command="python tools/goalie/setup_wizard.py --yes"))
+        self.assertIsNotNone(g0("bash", command="cd tools/goalie && python setup_wizard.py"))
+        self.assertIsNone(g0("bash", command="cat tools/goalie/setup_wizard.py"))
+        self.assertIsNone(g0("edit", path="docs/goalie.json"))
+        self.assertIsNone(g0("bash", command="cat goalie.json"))
+
     def test_finish_report_is_checked_like_finish_and_other_reports_are_not(self):
         import report_ticket
 

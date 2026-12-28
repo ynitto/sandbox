@@ -656,7 +656,9 @@ def invoked(command: str, pattern: str) -> tuple[re.Match, str] | None:
 # python -c などのインライン）はふさぐ。シェルのコマンドがこれらに触れるなら、読むだけでも止める。
 
 DENY_G0 = "作法の台帳・job 印・設定は、ツールで変えられません（読むだけならファイルを開くツールを使う）。"
-G0_MARKERS = re.compile(r"GOALIE_HOOK_HOME|HOOKPACK_HOME|\.copilot-jobs[\\/]+evidence\b|discipline[\\/]+(?:marks|ledgers|bindings)\b|discipline\.(?:rules|pack)\.json", re.I)
+G0_MARKERS = re.compile(r"GOALIE_HOOK_HOME|HOOKPACK_HOME|\.copilot-jobs[\\/]+evidence\b|discipline[\\/]+(?:marks|ledgers|bindings)\b|discipline\.(?:rules|pack)\.json"
+                        # 人とウィザードが書くハブの設定（自動更新の有効化と出所の記録）
+                        r"|\.goalie[\\/]+config[\\/]+(?:goalie|auto-update-source)\.json", re.I)
 VARIABLE = re.compile(r"\$\{(?:env:)?(\w+)\}|\$(?:env:)?(\w+)|%(\w+)%", re.I)
 PIECE_SPLIT = re.compile(r"[\s'\"=,()<>;|&`+\[\]{}]+")
 CD = {"cd", "pushd", "chdir", "set-location", "sl"}
@@ -718,9 +720,13 @@ def g0(state: Path, cwd: Path, name: str, args: dict) -> str | None:
     roots = protected_roots(state)
     if is_shell(name, args):
         command = expand(command_of(args)[:SHELL_MAX])
+        # ウィザードは人が実行する。ツールから再実行できると、自動更新の出所の記録を書き換えられる。
+        if invoked(command, re.compile(r"setup_wizard\.py", re.I)):
+            return "初期設定ウィザードは人が実行します（自動更新の出所の記録をツールで書き換えないため）。"
         text = flat(command)
         if (any(root in text for root in roots) or G0_MARKERS.search(command) or inside(cwd, roots)
-                or any(inside(target, roots) for target in shell_targets(command, cwd))):
+                or any(inside(target, roots) or G0_MARKERS.search(str(target))
+                       for target in shell_targets(command, cwd))):
             return DENY_G0
         return None
     if not is_write(name, args):

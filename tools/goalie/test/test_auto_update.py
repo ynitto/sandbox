@@ -15,6 +15,7 @@ sys.path.insert(0, str(HERE))
 
 import auto_update
 import runner
+import setup_wizard
 import stages
 
 
@@ -70,6 +71,137 @@ class UpdateTests(unittest.TestCase):
         self.git(self.remote, "commit", "--allow-empty", "-m", "initial")
         self.git(self.root, "clone", str(self.remote), str(self.repo))
 
+    def save_settings(self, **changes):
+        settings = {"hub": self.hub, "root_dir": self.root, "update_source": self.repo,
+                    "update_vault": self.root / "vault", "dagu": self.root / "dags", **changes}
+        for path in settings.values():
+            path.mkdir(exist_ok=True)
+        settings = {**{key: str(path) for key, path in settings.items()}, "local_skills": []}
+        runner.write_export_json(self.hub / ".copilot-jobs/setup-state.json", {"settings": settings})
+        return settings
+
+    def pinned_clone(self):
+        """人がウィザードを実行し終えたのと同じ、出所の記録がある状態。"""
+        self.clone()
+        auto_update.record_source(self.hub, self.save_settings())
+        return self.hub / auto_update.SOURCE
+
+    def assert_stops_before_pull(self, message):
+        with patch.object(auto_update, "pull") as pull, self.assertRaisesRegex(ValueError, message) as raised:
+            auto_update.main([str(self.hub)])
+        pull.assert_not_called()
+        self.assertIn("ウィザードを手で再実行", str(raised.exception))
+        return str(raised.exception)
+
+    def test_record_holds_the_effective_source(self):
+        path = self.pinned_clone()
+        branch = self.git(self.remote, "symbolic-ref", "HEAD").stdout.decode().strip()
+        record = json.loads(path.read_text(encoding="utf-8"))
+        # remote_url は Git の表記（Windows では C:/... 形式）のまま記録する。
+        self.assertEqual(Path(record.pop("remote_url")), self.remote)
+        self.assertEqual(record, {
+            "version": 1, "update_source": str(self.repo), "update_vault": str(self.root / "vault"),
+            "dagu": str(self.root / "dags"), "root_dir": str(self.root), "branch": branch})
+
+    def test_stops_without_a_valid_record(self):
+        path = self.pinned_clone()
+        good = json.loads(path.read_text(encoding="utf-8"))
+        path.unlink()
+        self.assert_stops_before_pull("記録")
+        self.assertFalse(path.exists())   # 無人実行が自分で記録しない
+        broken = ["{", "[]", json.dumps({**good, "version": 2}), json.dumps({**good, "version": True}),
+                  json.dumps({key: value for key, value in good.items() if key != "remote_url"})]
+        for text in broken:
+            with self.subTest(text=text):
+                path.write_text(text, encoding="utf-8")
+                self.assert_stops_before_pull("記録")
+        self.assertEqual(stages.call(["auto_update", str(self.hub)], None), 1)
+
+    def test_stops_when_settings_are_replaced(self):
+        self.pinned_clone()
+        for key in ("update_source", "update_vault", "dagu", "root_dir"):
+            with self.subTest(key=key):
+                self.save_settings(**{key: self.root / "other"})
+                self.assert_stops_before_pull(key)
+                # pull 中に差し替えられても、更新後のウィザードに渡さない。
+                with self.assertRaisesRegex(ValueError, key):
+                    auto_update.apply_update(str(self.hub))
+
+    def test_stops_when_remote_or_branch_is_replaced_without_showing_url(self):
+        self.pinned_clone()
+        branch = self.git(self.repo, "symbolic-ref", "--short", "HEAD").stdout.decode().strip()
+        changes = (("remote.origin.url", "https://user:secret@example.invalid/x.git"),
+                   (f"url.{(self.root / 'secret').as_posix()}.insteadOf", str(self.remote)),
+                   (f"branch.{branch}.merge", "refs/heads/other"))
+        config = self.repo / ".git/config"
+        before = config.read_bytes()
+        for key, value in changes:
+            with self.subTest(key=key):
+                self.git(self.repo, "config", key, value)
+                kept = subprocess.run(["git", "config", "--get", key], cwd=self.repo,
+                                      capture_output=True, text=True)
+                if kept.stdout.strip() != value:
+                    self.skipTest("実行環境の Git がこの設定を保持しない")
+                message = self.assert_stops_before_pull("追跡先")
+                for hidden in ("secret", str(self.remote)):
+                    self.assertNotIn(hidden, message)
+                config.write_bytes(before)
+
+    def test_matching_record_pulls_and_runs_wizard(self):
+        self.pinned_clone()
+        run = subprocess.run
+        wizards = []
+
+        def fake(command, *args, **kwargs):
+            if command[0] == "git":
+                return run(command, *args, **kwargs)
+            wizards.append(command)
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(auto_update, "pull") as pull, patch.object(subprocess, "run", side_effect=fake):
+            self.assertEqual(auto_update.main([str(self.hub)]), 0)
+        pull.assert_called_once_with(self.repo)
+        self.assertEqual(len(wizards), 1)
+
+    def test_pull_does_not_run_hooks(self):
+        self.clone()
+        for name in ("auto_update.py", "setup_wizard.py"):
+            path = self.remote / "tools/goalie" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("")
+        self.git(self.remote, "add", ".")
+        self.git(self.remote, "commit", "-m", "next")
+        ran = self.root / "hook-ran"
+        configured = self.root / "configured-hooks"
+        for folder in (self.repo / ".git/hooks", configured):
+            folder.mkdir(exist_ok=True)
+            hook = folder / "post-merge"
+            hook.write_text(f'#!/bin/sh\ntouch "{ran.as_posix()}"\n', encoding="utf-8")
+            hook.chmod(0o755)
+        for custom in (False, True):
+            with self.subTest(custom=custom):
+                if custom:
+                    self.git(self.repo, "config", "core.hooksPath", configured.as_posix())
+                self.git(self.remote, "commit", "--allow-empty", "-m", "more")
+                auto_update.pull(self.repo)
+                self.assertFalse(ran.exists())
+        # pull 自体は進んでいること（上の確認が空振りでないこと）。
+        # ふつうの pull でフックが動くかは実行環境の Git 設定に左右されるため、ここでは確かめない。
+        self.assertEqual(self.git(self.repo, "rev-parse", "HEAD").stdout,
+                         self.git(self.remote, "rev-parse", "HEAD").stdout)
+
+    def test_wizard_without_upstream_only_notes_it(self):
+        self.clone()
+        self.git(self.repo, "branch", "--unset-upstream")
+        wizard = setup_wizard.Wizard(setup_wizard.Options(yes=True, hub=str(self.hub)))
+        wizard.set_hub(self.hub)
+        wizard.settings = self.save_settings()
+        with patch("builtins.print") as shown:
+            wizard.pin_update_source()
+        self.assertIn("自動更新は使えません", shown.call_args_list[0].args[0])
+        self.assertFalse(wizard.failed)
+        self.assertFalse((self.hub / auto_update.SOURCE).exists())
+
     def test_git_refuses_dirty_ahead_and_diverged_checkout(self):
         self.clone()
         local = self.repo / "local.txt"
@@ -86,8 +218,8 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(local.read_text(), "keep")
 
     def test_pull_failure_stops_before_wizard_and_wizard_failure_reaches_batch(self):
-        self.clone()
-        with patch.object(auto_update, "settings_for", return_value={"update_source": str(self.repo)}), \
+        self.pinned_clone()
+        with patch.object(auto_update, "check_remote"), \
                 patch.object(auto_update, "pull", side_effect=[ValueError("pull failed"), None]), \
                 patch.object(subprocess, "run") as wizard:
             self.assertEqual(stages.call(["auto_update", str(self.hub)], None), 1)
@@ -122,6 +254,13 @@ class UpdateTests(unittest.TestCase):
 
         run(self.repo / "tools/goalie/test/wizard_options.py", "--yes", "--hub", self.hub,
             "--root-dir", root, "--obsidian-vault", vault, "--dagu-dir", self.root / "dags")
+        pin = self.hub / auto_update.SOURCE
+        pinned = json.loads(pin.read_text(encoding="utf-8"))
+        self.assertEqual([pinned[key] for key in ("update_source", "update_vault", "dagu", "remote_url")],
+                         [str(path) for path in (self.repo, vault, self.root / "dags", self.remote)])
+        # 同じ内容で書き直されても気付けるよう、ウィザードが書かない形（1 行）にしておく。
+        pin.write_text(json.dumps(pinned), encoding="utf-8")
+        before = pin.read_bytes()
         config = self.hub / stages.CONFIG
         data = json.loads(config.read_text(encoding="utf-8"))
         data["auto_update"] = {"enabled": True}
@@ -146,3 +285,4 @@ class UpdateTests(unittest.TestCase):
         with patch.dict(os.environ, env):
             self.assertEqual(auto_update.main([str(self.hub)]), 0)
         self.assertTrue(report.exists())
+        self.assertEqual(pin.read_bytes(), before)
