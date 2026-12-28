@@ -38,9 +38,9 @@ test("the default clean-up fixes spacing and leftovers but keeps the structure",
     ["結論です。:contentReference[oaicite:1]{index=1} 次【12†source】 citeturn0search0", "結論です。 次"],
     ["https://a.com/?utm_source=chatgpt.com https://a.com/?utm_source=chatgpt.com&b=1 https://a.com/?b=1&utm_source=openai",
       "https://a.com/ https://a.com/?b=1 https://a.com/?b=1"],
-    // Another site's own campaign name only starts with the same word.
+    // Tracking cleanup now deliberately removes UTM keys, independently of their values.
     ["https://a.com/?utm_source=openai-blog&b=1 https://a.com/?utm_source=openai_news https://a.com/?utm_source=chatgpt.com.au",
-      "https://a.com/?utm_source=openai-blog&b=1 https://a.com/?utm_source=openai_news https://a.com/?utm_source=chatgpt.com.au"],
+      "https://a.com/?b=1 https://a.com/ https://a.com/"],
     ["参照: https://a.com/?utm_source=chatgpt.com. 次", "参照: https://a.com/. 次"],
     ["\ta\tb\t\n\tc\td\t", "\ta\tb\t\n\tc\td\t"],
     ["  a  \r\n  b", "a\r\nb"],
@@ -401,4 +401,59 @@ test("auto combines the agent-copy cleaners without changing the original list s
   check("auto", [
     ["## 🚀 **概要**\n──────\n• 日 本 語 の説明  です。\n  ● 項目の途中で\n    改行された。✨\n• 次の項目", "## 概要\n- 日本語の説明です。\n  - 項目の途中で改行された。\n- 次の項目"],
   ]);
+});
+
+test("gutter removal requires sequential numbers and leaves ordinary numbered lists", () => {
+  assert.ok(CLEANERS.some(({id}) => id === "gutter"));
+  check("gutter", [
+    ["  12 | const x = 1;\r\n  13 |   next();\n  14 |", "const x = 1;\r\n  next();\n"],
+    ["1│ alpha\n2│ beta", "alpha\nbeta"],
+    ["1. 一つ\n2. 二つ", "1. 一つ\n2. 二つ"],
+    ["1 | A\n3 | B", "1 | A\n3 | B"],
+    ["1 | A\n2 | B\n5 | C\n6 | D", "1 | A\n2 | B\n5 | C\n6 | D"],
+    ["| 1 | A |\n| 2 | B |", "| 1 | A |\n| 2 | B |"],
+    ["番号 | 説明\n--- | ---\n1 | const x=1;\n2 | return x;\n3 | let y=2;", "番号 | 説明\n--- | ---\n1 | const x=1;\n2 | return x;\n3 | let y=2;"],
+  ]);
+  check("auto", [
+    ["12 | const x = 1;\n13 |   next();\n14 | return x;", "const x = 1;\n  next();\nreturn x;"],
+    ["1 | A\n2 | B\n3 | C", "1 | A\n2 | B\n3 | C"],
+    ["番号 | 説明\n--- | ---\n1 | const x=1;\n2 | return x;\n3 | let y=2;", "番号 | 説明\n--- | ---\n1 | const x=1;\n2 | return x;\n3 | let y=2;"],
+    ["1 | INFO received\n2 | WARN pending\n3 | INFO done", "INFO received\nWARN pending\nINFO done"],
+  ]);
+});
+
+test("duplicate prose removes adjacent exact repeats, never global duplicates or structured rows", () => {
+  assert.ok(CLEANERS.some(({id}) => id === "duplicate-prose"));
+  check("duplicate-prose", [
+    ["同じ説明\r\n同じ説明\n別の説明\r同じ説明", "同じ説明\n別の説明\r同じ説明"],
+    ["最初の文。\n二番目の文。\n\n最初の文。\n二番目の文。\n\n最後", "最初の文。\n二番目の文。\n\n最後"],
+    ["same\n\nsame", "same"],
+    ["- same\n- same", "- same\n- same"],
+    ["INFO retry\nINFO retry", "INFO retry\nINFO retry"],
+    ["```\n同じ説明\n同じ説明\n```", "```\n同じ説明\n同じ説明\n```"],
+    ["A\tB\nA\tB", "A\tB\nA\tB"],
+  ]);
+  check("auto", [
+    ["これは十分に長い説明の文章です。\nこれは十分に長い説明の文章です。", "これは十分に長い説明の文章です。"],
+    ["はい。\nはい。", "はい。\nはい。"],
+    ["- これは十分に長い説明の文章です。\n- これは十分に長い説明の文章です。", "- これは十分に長い説明の文章です。\n- これは十分に長い説明の文章です。"],
+  ]);
+});
+
+test("tracking cleanup works across prose links while keeping signed links and code", () => {
+  assert.ok(CLEANERS.some(({id}) => id === "tracking"));
+  const signed = "https://example.com/a?utm_source=chatgpt.com&X-Amz-Signature=abc";
+  const source = "参考 https://example.com/a?utm_medium=x&keep=%E3%81%82#frag。\r\n[資料](https://example.org/Foo_(bar)?fbclid=123&x=2).\n" + signed;
+  const expected = "参考 https://example.com/a?keep=%E3%81%82#frag。\r\n[資料](https://example.org/Foo_(bar)?x=2).\n" + signed;
+  check("tracking", [[source, expected],
+    ["Reference: https://example.net/?UTM_Campaign=ab&keep=1", "Reference: https://example.net/?keep=1"],
+    ["`https://example.org/?utm_source=x` と https://example.org/?utm_id=x", "`https://example.org/?utm_source=x` と https://example.org/"],
+    ["```\nhttps://example.org/?utm_source=x\n```", "```\nhttps://example.org/?utm_source=x\n```"],
+    ["https://example.com/?utm_source=x&sig[0]=y", "https://example.com/?utm_source=x&sig[0]=y"],
+    [signed, signed],
+    ["https://example.com/?utm_source=x&amp;keep=y", "https://example.com/?utm_source=x&amp;keep=y"],
+    ["https://example.com/?utm_x=ok&myutm_source=value#section", "https://example.com/?myutm_source=value#section"],
+  ]);
+  check("auto", [[source, expected.replace(/\r?\n/g, "\r\n")], [signed, signed]]);
+  check("tracking", [["前 https://example.com/?utm_source=x，後", "前 https://example.com/，後"]]);
 });

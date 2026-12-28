@@ -242,4 +242,103 @@ function removeDecorativeRules(text) {
   }).join("");
 }
 
-module.exports = { reflow, stripEmoji, normalizeBullets, normalizeSpaces, removeDecorativeRules };
+// Gutter numbers from copied source/log viewers are distinct from list
+// numbering. Require a contiguous sequence; auto also requires code/log evidence.
+const GUTTER = /^[ \t]*(\d{1,7})[ \t]*[|│](?: ?)(.*)$/u;
+const CODE_LOG = /^(?:[ \t]*(?:const|let|var|def|class|import|return|function|if|for|while|SELECT|INSERT|UPDATE|DELETE|INFO|WARN|ERROR|DEBUG|TRACE|FATAL)\b|[ \t]*[A-Za-z_$][\w.$]*\s*\(|[ \t]*[{}]|[ \t]*\d{4}[-/]\d{2}[-/]\d{2})|[;{}]\s*$/u;
+function removeGutter(text, automatic = false) {
+  if (!/[|│]/u.test(text) || isDelimitedTable(text)) return text;
+  const lines = rows(text);
+  let inTable = false, asciidoc = false;
+  for (const row of lines) {
+    if (/^\s*\|===\s*$/.test(row.text)) {
+      asciidoc = !asciidoc; row.table = true; inTable = false; continue;
+    }
+    if (asciidoc) { row.table = true; continue; }
+    if (/^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?\s*$/.test(row.text)) inTable = true;
+    else if (!row.text.includes("|")) inTable = false;
+    row.table = inTable;
+  }
+  for (let start = 0; start < lines.length;) {
+    const first = !lines[start].table && GUTTER.exec(lines[start].text);
+    if (!first) { start++; continue; }
+    let end = start + 1;
+    const matches = [first];
+    while (end < lines.length) {
+      const next = !lines[end].table && GUTTER.exec(lines[end].text);
+      if (!next) break;
+      matches.push(next); end++;
+    }
+    // A second pipe in the contents is ambiguous with a table. Favour
+    // leaving it alone unless the run has recognisable code/log contents.
+    const sequence = matches.every((m, i) => Number(m[1]) === Number(first[1]) + i);
+    const code = matches.some((m) => CODE_LOG.test(m[2]));
+    const table = (matches.some((m) => /[|│]/u.test(m[2])) && !code)
+      || /[┌┐└┘├┤┬┴┼╔╗╚╝╠╣╦╩╬]/u.test((lines[start - 1]?.text ?? "") + (lines[end]?.text ?? ""));
+    if (sequence && !table && matches.length >= (automatic ? 3 : 2) && (!automatic || code)) {
+      for (let i = start; i < end; i++) lines[i].text = matches[i - start][2];
+    }
+    start = end;
+  }
+  return lines.map(({ text, ending }) => text + ending).join("");
+}
+
+function duplicateEligible(row, automatic) {
+  const value = row.text.trim();
+  if (row.protected || row.list || /^ {4,}\S/.test(row.text) || !value) return false;
+  if (!automatic) return true;
+  // Short repetitions can be intentional (e.g. yes, yes), so auto only
+  // acts on complete, substantive sentences.
+  return END.test(value) && value.length >= (JAPANESE.test(value) ? 10 : 20);
+}
+
+function removeDuplicateProse(text, automatic = false) {
+  if (!/[\r\n]/.test(text) || isDelimitedTable(text)) return text;
+  const source = markRows(text);
+  const lines = [];
+  for (const row of source) {
+    const previous = lines.at(-1);
+    if (previous && previous.text === row.text && duplicateEligible(row, automatic)
+      && duplicateEligible(previous, automatic)) previous.ending = row.ending;
+    else lines.push(row);
+  }
+  // Adjacent identical paragraphs, separated by one or more blank rows.
+  // Retain the first instance and the last separator (including final EOL).
+  const output = [];
+  let prior = null;
+  for (let i = 0; i < lines.length;) {
+    if (!lines[i].text.trim()) { output.push(lines[i++]); prior = null; continue; }
+    const start = i;
+    while (i < lines.length && lines[i].text.trim()) i++;
+    const body = lines.slice(start, i);
+    const sepStart = i;
+    while (i < lines.length && !lines[i].text.trim()) i++;
+    const separators = lines.slice(sepStart, i);
+    const eligible = body.every((row) => duplicateEligible(row, false))
+      && (!automatic || duplicateEligible(body.at(-1), true));
+    const key = eligible ? body.map((row) => row.text).join("\n") : null;
+    if (key !== null && prior?.key === key) {
+      output.length = prior.end;
+      output.at(-1).ending = body.at(-1).ending;
+    } else {
+      for (const row of body) output.push(row);
+      prior = key === null ? null : { key, end: output.length };
+    }
+    for (const row of separators) output.push(row);
+  }
+  return output.map(({ text, ending }) => text + ending).join("");
+}
+
+// Transform URLs only in prose; the callback protects inline code and
+// understands URL punctuation. A bare URL or a Markdown link can open a line.
+function mapProseLinks(text, transform) {
+  if (!/https?:\/\//i.test(text) || isDelimitedTable(text)) return text;
+  return markRows(text).map((row) => {
+    const body = row.list ? row.text.slice(row.list[0].length) : row.text;
+    const urlStart = /^\s*(?:https?:\/\/|!?\[[^\]\n]+\]\(https?:\/\/|<https?:\/\/|(?:link|url|reference|source|docs|see)\s*:\s*https?:\/\/)/i.test(body);
+    if (row.fenced || /[|│]/u.test(row.text) || (!row.list && /^ {4,}\S/.test(row.text)) || (row.data && !urlStart)) return row.text + row.ending;
+    return transform(row.text) + row.ending;
+  }).join("");
+}
+
+module.exports = { reflow, stripEmoji, normalizeBullets, normalizeSpaces, removeDecorativeRules, removeGutter, removeDuplicateProse, mapProseLinks };
