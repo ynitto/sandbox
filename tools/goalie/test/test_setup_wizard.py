@@ -106,14 +106,16 @@ class PersonaReaderUpgradeTest(unittest.TestCase):
             old.write_bytes(b"shipped\r\n")
             new.write_bytes(b"shipped --read-only\n")
             fingerprint = hashlib.sha256(b"shipped\n").hexdigest()
-            with patch.object(setup_wizard, "PERSONA_LEGACY_READER", fingerprint):
-                self.assertEqual(setup_wizard.upgrade_persona_reader(new, old, True), "未設定")
-                self.assertEqual(old.read_bytes(), b"shipped\r\n")
-                self.assertEqual(setup_wizard.upgrade_persona_reader(new, old, False), "更新済")
-                self.assertEqual(old.read_bytes(), new.read_bytes())
-                old.write_bytes(b"custom")
-                self.assertEqual(setup_wizard.upgrade_persona_reader(new, old, False), "要確認")
-                self.assertEqual(old.read_bytes(), b"custom")
+            def upgrade(preview):
+                return setup_wizard.upgrade_safe_reader(new, old, preview, b"--read-only", fingerprint)
+
+            self.assertEqual(upgrade(True), "未設定")
+            self.assertEqual(old.read_bytes(), b"shipped\r\n")
+            self.assertEqual(upgrade(False), "更新済")
+            self.assertEqual(old.read_bytes(), new.read_bytes())
+            old.write_bytes(b"custom")
+            self.assertEqual(upgrade(False), "要確認")
+            self.assertEqual(old.read_bytes(), b"custom")
 
 
     def test_every_shipped_reader_without_safe_flag_is_known(self):
@@ -2473,6 +2475,7 @@ class LegacyCleanupTests(unittest.TestCase):
             ({"command": sys.executable, "args": [goalie, "status-page"]}, True),
             ({"command": "goalie obsidian --dir hub"}, True),
             ({"command": sys.executable, "args": ["/opt/goalie/knowledge_curate.py", "run"]}, True),
+            ({"command": sys.executable, "args": ["/opt/goalie/feed_events.py", "--dir", "hub", "stats"]}, True),
             ({"command": sys.executable, "args": [goalie, "work", "cycle", "--dir", "hub"]}, False),
             ({"command": sys.executable, "args": [goalie, "job", "status", "--dir", "hub"]}, False),
             ({"command": sys.executable, "args": ["change-watch.pyz", "get", "--agent", "goalie", "event"]}, False),

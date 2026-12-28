@@ -1,4 +1,4 @@
-"""Canonical domain interfaces; delegate existing domain operations without parallel state."""
+"""ドメイン別 CLI の振り分け。状態は持たず、選んだコマンドを各ドメインの処理に渡す。"""
 from __future__ import annotations
 
 import argparse
@@ -7,8 +7,19 @@ from pathlib import Path
 import sqlite3
 import sys
 
-# These are wrappers, not a second implementation of any state transition.
-SYSTEM = {"doctor", "e2e", "drift", "backup", "restore", "status-page", "status", "hooks"}
+ACTIONS = {
+    "posts": ("event", "harvest", "list", "check", "mark", "stats"),
+    "knowledge": ("curate", "digest", "audit", "undo", "selfcheck"),
+    "goal": ("init", "show", "tick", "act", "review"),
+    "work": ("add", "list", "bind", "archive", "check", "resolve-send", "cycle", "pattern"),
+    "policy": ("simulate", "report", "criteria", "hook", "ack"),
+    "system": ("backup", "derivatives", "doctor", "drift", "e2e", "hooks", "restore", "status", "status-page"),
+}
+# さらに操作を選ぶもの
+GROUPS = {
+    "work pattern": ("revise", "rejudge"),
+    "policy criteria": ("candidates", "list", "show", "approve", "reject", "import"),
+}
 KINDS = ("discovery", "today", "pattern")
 
 
@@ -36,11 +47,11 @@ def help_main():
     print("""usage: goalie <command> [options]
 
 管理対象:
-  posts      投稿・出来事（event・harvest・list・check・mark preview/run）
+  posts      投稿・出来事（event・harvest・list・check・mark preview/run・stats）
   knowledge  ナレッジ（curate・digest・audit・undo・selfcheck）
   proposal   候補・提案の確認と採否
   request    承認済みの依頼
-  goal       目標の初期化・表示
+  goal       目標（init・show・tick・act・review）
   work       継続する仕事・パターン
   policy     ポリシーと承認の見直し
 
@@ -60,71 +71,44 @@ def main(argv, dispatch):
     domain, *arguments = argv
     if domain == "proposal":
         return proposal(arguments, dispatch)
-    if domain == "policy":
-        if usage("policy", ("simulate", "report", "criteria", "hook", "ack"), arguments):
+    command, actions = domain, ACTIONS[domain]
+    path, rest = [], arguments
+    while actions:
+        if usage(command, actions, rest):
             return 0
-        if arguments[0] in {"report", "hook", "ack"}:
-            return dispatch([{"report": "approval-report", "hook": "hook", "ack": "policy-ack"}[arguments[0]], *arguments[1:]], f"policy {arguments[0]}")
-        if arguments[0] == "criteria":
-            if usage("policy criteria", ("candidates", "list", "show", "approve", "reject", "import"), arguments[1:]):
-                return 0
-            path, remaining = _split_dir(arguments[1:])
-            if not remaining:
-                return fail("policy criteria", "an action is required")
-            return dispatch(["criteria", *remaining, *path], f"policy criteria {remaining[0]}")
-        if arguments[0] == "simulate":
-            return dispatch(argv)
-        return fail(domain, "unknown action")
-    if domain == "work":
-        if usage("work", ("add", "list", "bind", "archive", "check", "resolve-send", "cycle", "pattern"), arguments):
-            return 0
-        if arguments[0] == "cycle":
-            return dispatch(arguments, "work cycle")
-        if arguments[0] != "pattern":
-            return dispatch(argv)
-        remaining = arguments[1:]
-        if usage("work pattern", ("revise", "rejudge"), remaining):
-            return 0
-        path, remaining = _split_dir(remaining)
-        if not remaining or remaining[0] not in {"revise", "rejudge"}:
-            return fail("work pattern", "expected revise or rejudge")
-        return dispatch(["patterns", *remaining, *path], f"work pattern {remaining[0]}")
-    actions = {
-        "goal": {"init": "init", "show": "status", "tick": "tick", "act": "act", "review": "review"},
-        "posts": {"event": "event", "harvest": "harvest", "list": None, "check": None, "mark": None},
-        "knowledge": dict.fromkeys(("curate", "digest", "audit", "undo", "selfcheck")),
-        "system": {**{key: key for key in sorted(SYSTEM)}, "derivatives": None},
-    }[domain]
-    if usage(domain, actions, arguments):
-        return 0
-    path, arguments = _split_dir(arguments)
-    if not arguments:
-        return fail(domain, "an action is required")
-    action, *rest = arguments
-    if action not in actions:
-        return fail(domain, f"unknown action: {action}")
-    if actions[action]:
-        return dispatch([actions[action], *path, *rest], f"{domain} {action}")
+        if not path:
+            path, rest = _split_dir(rest)
+        if not rest:
+            return fail(command, "an action is required")
+        action, *rest = rest
+        if action not in actions:
+            return fail(command, f"unknown action: {action}")
+        command = f"{command} {action}"
+        actions = GROUPS.get(command)
     if domain == "knowledge":
         if action == "digest":
             import knowledge_digest
             return knowledge_digest.main([*path, "run", *rest])
         import knowledge_curate
-        command = {"curate": ["run"], "audit": ["run", "--audit-only"]}.get(action, [action])
-        return knowledge_curate.main([*path, *command, *rest])
-    if domain == "system":
+        operation = {"curate": ["run"], "audit": ["run", "--audit-only"]}.get(action, [action])
+        return knowledge_curate.main([*path, *operation, *rest])
+    if command == "system derivatives":
         import derivatives
-        if usage("system derivatives", ("run", "status"), rest):
+        if usage(command, ("run", "status"), rest):
             return 0
         return derivatives.main([rest[0], *path, *rest[1:]])
-    if action == "mark":
+    if command == "posts mark":
         import posts_mark
-        if usage("posts mark", ("preview", "run"), rest):
+        if usage(command, ("preview", "run"), rest):
             return 0
         return posts_mark.main([*path, *rest])
-    import posts
-
-    return posts.main([*path, action, *rest])
+    if command == "posts stats":
+        import feed_events
+        return feed_events.main([*path, *rest])
+    if command in ("posts list", "posts check"):
+        import posts
+        return posts.main([*path, action, *rest])
+    return dispatch(command, [*path, *rest])
 
 
 def fail(domain, error):
@@ -156,7 +140,7 @@ def proposal(argv, dispatch):
     if action in {"export", "import-decisions"}:
         if kind and kind != "discovery":
             return fail("proposal", "proposal transport only supports Discovery")
-        return dispatch(["proposals", action, *path, *args], f"proposal {action}")
+        return dispatch(f"proposal {action}", [*path, *args])
     if action != "list" and args and args[0].startswith("-") and args[0] not in {"-h", "--help"}:
         return fail("proposal", "place the reference immediately after the action")
     if action != "list" and args and not args[0].startswith("-"):
@@ -175,7 +159,7 @@ def proposal(argv, dispatch):
     if kind != "today":
         if action == "check-source":
             return fail("proposal", "only Today candidates expose source verification")
-        return dispatch(["patterns" if kind == "pattern" else "proposals", action, *path, *args], f"proposal {action} --kind {kind}")
+        return dispatch(f"proposal {action}" + (" --kind pattern" if kind == "pattern" else ""), [*path, *args])
     return today_proposal(action, [*path, *args])
 
 

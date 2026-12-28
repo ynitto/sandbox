@@ -1,4 +1,4 @@
-"""Canonical operator command routes through the same stores as the legacy CLI."""
+"""利用者が打つコマンドが、決めた名前だけで各ドメインの処理に届くこと。"""
 import json
 import os
 from pathlib import Path
@@ -40,10 +40,31 @@ class DomainCliTests(unittest.TestCase):
 
     def test_help_shows_the_public_command_names(self):
         for command in (("knowledge", "curate"), ("knowledge", "digest"), ("knowledge", "undo"),
-                        ("posts", "mark", "run"), ("job", "run"), ("vault",), ("run",), ("batch",)):
+                        ("posts", "mark", "run"), ("posts", "stats"), ("job", "run"), ("vault",), ("run",), ("batch",)):
             with self.subTest(command=command):
                 name = " ".join(command)
                 self.assertRegex(self.okay(*command, "--help"), rf"^usage: goalie {name}\s")
+
+    def test_every_parser_is_a_public_command(self):
+        # 引数の定義に、利用者が打てない内部だけのコマンド名を残さない。
+        import argparse
+        import domain_cli
+        import goalie
+        parser = goalie.build_parser()
+        commands = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction)).choices
+        for name in commands:
+            with self.subTest(command=name):
+                self.assertIn(f"usage: goalie {name} ", self.okay(*name.split(), "--help").replace("\n", " "))
+        public = {f"{group} {action}" for table in (domain_cli.ACTIONS, domain_cli.GROUPS)
+                  for group, actions in table.items() for action in actions}
+        self.assertEqual({name for name in commands if not name.startswith("proposal ")} - public,
+                         {"run", "batch", "vault"})
+
+    def test_modules_are_not_run_directly(self):
+        # 手で動かす入口は goalie。直接動かすのは受け箱の runner と、初期設定・夜間メニュー・フックの入口だけ。
+        direct = {path.name for path in GOALIE.glob("*.py") if '__name__ == "__main__"' in path.read_text(encoding="utf-8")}
+        self.assertEqual(direct, {"goalie.py", "runner.py", "setup_wizard.py", "nightly_menu.py", "discipline.py",
+                                  "job_token.py"})
 
     def test_read_only_system_commands_do_not_write_bytecode(self):
         env = {key: value for key, value in os.environ.items() if not key.startswith("PYTHON")}

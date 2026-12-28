@@ -299,10 +299,6 @@ def upgrade_safe_reader(source: Path, destination: Path, preview: bool, flag: by
     return "更新済"
 
 
-def upgrade_persona_reader(source: Path, destination: Path, preview: bool) -> str:
-    return upgrade_safe_reader(source, destination, preview, b"--read-only", PERSONA_LEGACY_READER)
-
-
 def same_bytes(source: Path, destination: Path) -> bool:
     try:
         return destination.read_bytes() == source.read_bytes()
@@ -1056,21 +1052,6 @@ class Wizard:
                     return names
         self.sources[key] = ""
         return []
-
-    def known_vault(self) -> Path | None:
-        """自動検出は使わず、選択・渡された値・前回・ハブの Obsidian 設定から vault を知る。"""
-        if self.picked.get("obsidian"):
-            return path_for(self.picked["obsidian"])
-        if self.args.obsidian_vault:
-            return path_for(self.args.obsidian_vault)
-        saved = self.settings.get("obsidian")
-        if isinstance(saved, str) and saved:
-            return path_for(saved)
-        try:
-            vault = read_object(layout.place(self.hub, "obsidian.json"), {}).get("vault")
-        except (OSError, ValueError):
-            return None
-        return path_for(vault) if isinstance(vault, str) and vault else None
 
     def existing_goalie_hooks(self) -> list[tuple[Path, Path]]:
         """ウィザードが確認できる既存のフック。手編集済みでも読み書きしない。"""
@@ -3642,7 +3623,7 @@ OLD_COMMANDS = ("intake", "derivatives", "obsidian", "init", "event", "tick", "a
 OLD_GOALIE_CLI = re.compile(
     r"(?:(?:(?:^|[/\\\s])goalie\.(?:py|cmd)|^(?:\S*[/\\])?goalie)\s+(?:" + "|".join(OLD_COMMANDS) + r")"
     r"|(?:^|[/\\\s])goalie\s+(?:intake|derivatives)"
-    r"|(?:^|[/\\\s])(?:posts|posts_mark|knowledge_curate|knowledge_digest|derivatives)\.py)(?:\s|$)", re.I)
+    r"|(?:^|[/\\\s])(?:posts|posts_mark|knowledge_curate|knowledge_digest|derivatives|feed_events|feed_triage)\.py)(?:\s|$)", re.I)
 
 
 def old_cli_invocation(command, args) -> bool:

@@ -6,7 +6,7 @@
 
 | 管理対象 | コマンド | 所有する責務 |
 |---|---|---|
-| 投稿・出来事 | `posts` | 集約md の検査・一覧・候補収集と印付け（`event`・`harvest`・`list`・`check`・`mark preview/run`）。取得・集約は外部で行う |
+| 投稿・出来事 | `posts` | 集約md の検査・一覧・候補収集と印付け（`event`・`harvest`・`list`・`check`・`mark preview/run`）と出来事の計測（`stats`）。取得・集約は外部で行う |
 | ナレッジ | `knowledge` | Wiki の整理と記憶からの切り出し（`curate`）、共有境界の監査と回答処理（`audit`）、話題ごとのまとめ（`digest`）、取り消し（`undo`）とセルフチェック（`selfcheck`）。自動反映・まとめて承認・個別確認 |
 | 提案 | `proposal` | 候補を確認し、採否を決める。Today の元資料確認・候補生成もここ |
 | 本人の依頼 | `request` | 承認済みの指示、実行待ち、取消、結果の確認。現在の CLI は調査・返信案の承認台帳を扱う |

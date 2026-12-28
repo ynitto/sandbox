@@ -6,18 +6,18 @@
 
 | 名前 | 扱う対象 |
 |---|---|
-| `posts` | 集約マークダウンの投稿・出来事（`event`、`harvest`、`list`、`check`、印付けの `mark preview` / `mark run`） |
+| `posts` | 集約マークダウンの投稿・出来事（`event`、`harvest`、`list`、`check`、印付けの `mark preview` / `mark run`、計測の `stats`） |
 | `knowledge` | ナレッジの整理とまとめ（`curate`、`digest`、`audit`、`undo`、`selfcheck`） |
 | `proposal` | 採否前の提案（`list`、`show`、`approve`、`reject`、`check-source`） |
 | `request` | 受付後の依頼（`list`、`show`、`cancel`、`done`） |
-| `goal` | 目標・ワークスペース（`init`、`show`） |
+| `goal` | 目標・ワークスペース（`init`、`show`、定期実行が呼ぶ `tick`・`act`・`review`） |
 | `work` | 作業の実行・管理。パターンの改訂・再判定は `work pattern` |
 | `policy` | 判定方針と、判断基準（`criteria`） |
 | `job` | Copilot などと依頼・結果をやり取りする受け箱 |
 | `system` | 診断・疎通・設定の保全。派生物の出典の棚卸しは `system derivatives`（`run`、`status`） |
 | `vault today` | 候補と依頼をまとめたホームの表示診断。内部の同期は `vault today-sync` |
 
-以前の入口（`goalie intake`・`goalie derivatives`・`goalie e2e` などのトップレベルのコマンドと、`posts_mark.py`・`knowledge_curate.py` などの直接実行）は使えません（互換の入口はありません）。上の表のコマンドを使います。例: `goalie posts …`・`goalie system derivatives …`・`goalie system e2e`・`goalie posts mark …`・`goalie knowledge curate`。
+以前の入口（`goalie intake`・`goalie derivatives`・`goalie e2e` などのトップレベルのコマンドと、`posts_mark.py`・`knowledge_curate.py`・`feed_events.py` などの直接実行）は使えません（互換の入口はありません）。上の表のコマンドを使います。例: `goalie posts …`・`goalie system derivatives …`・`goalie system e2e`・`goalie posts mark …`・`goalie knowledge curate`。
 
 CLI 更新時はウィザードを再実行し、DAG・設定・Copilot プロンプトを更新する。手編集のあるファイルは上書きせず、`.new` の差分を確認して必要な変更を取り込む。Dagu は `run`・`batch`、Copilot 自動実行は既存の `job` を使用する。受け箱の作業記録と、利用者が承認・取り消しする対象は別に扱う。
 
@@ -900,7 +900,7 @@ python goalie.py posts mark run --dir C:/work/hub --me "山田 太郎" --me "@ya
                          "idle_days_to_daily": 3,
                          "allow_private_model": false}  // 非共有をモデルに渡す許可（posts.allow_private_copilot とは別。今の版はモデルを呼ばない）
     ```
-- 段階 2・3 の判断に使う計測を `python feed_events.py --dir C:/work/hub stats`（`--days 14`、`--json` も可）で表示します。取り込みから表示までの時間、方向性あり・なし別の選択率（提案を作る・見送る・放置）、同じ内容が別の出来事になった重複、フィードから作った提案の承認率を、ハブの状態だけから集計します。本文・題・方向性の文面は使いません。直近 7 日の 1 行要約は `feed/計測.md` に書き、`today.md` の「未読の出来事」に出します。
+- 段階 2・3 の判断に使う計測を `python goalie.py posts stats --dir C:/work/hub`（`--days 14`、`--json` も可）で表示します。取り込みから表示までの時間、方向性あり・なし別の選択率（提案を作る・見送る・放置）、同じ内容が別の出来事になった重複、フィードから作った提案の承認率を、ハブの状態だけから集計します。本文・題・方向性の文面は使いません。直近 7 日の 1 行要約は `feed/計測.md` に書き、`today.md` の「未読の出来事」に出します。
 
 動作確認の手順（実機の Copilot app・Dagu では未検証）:
 

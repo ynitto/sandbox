@@ -1504,7 +1504,7 @@ def write_stats_note(hub: Path, g, base: Path, now: dt.datetime) -> None:
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         ob.create(path, dict(note_type="goalie-feed-stats", summary=line, updated_at=stamp(now)),
-                  "%% goalie が毎分の巡回で書き換えます。詳しくは feed_events.py stats。 %%")
+                  "%% goalie が毎分の巡回で書き換えます。詳しくは goalie posts stats。 %%")
         return
     note = ob.Note(path)
     if note.fields.get("summary") != line:
@@ -1513,12 +1513,11 @@ def write_stats_note(hub: Path, g, base: Path, now: dt.datetime) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     import argparse
-    parser = argparse.ArgumentParser(description="出来事のフィードの計測を表示する（段階 2・3 の判断に使う）")
+    parser = argparse.ArgumentParser(prog="goalie posts stats",
+                                     description="出来事の一覧の、直近の表示までの時間・選択率・重複・承認率を表示する")
     parser.add_argument("--dir", required=True, help="ハブのフォルダ")
-    commands = parser.add_subparsers(dest="command", required=True)
-    show = commands.add_parser("stats", help="直近の表示までの時間・選択率・重複・承認率を表示する")
-    show.add_argument("--days", type=int, default=STATS_DAYS, help=f"集計する日数（既定 {STATS_DAYS}）")
-    show.add_argument("--json", action="store_true", help="JSON で表示")
+    parser.add_argument("--days", type=int, default=STATS_DAYS, help=f"集計する日数（既定 {STATS_DAYS}）")
+    parser.add_argument("--json", action="store_true", help="JSON で表示")
     args = parser.parse_args(argv)
     try:
         if not 1 <= args.days <= 90:
@@ -1529,7 +1528,3 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as exc:
         print(exc, file=sys.stderr)
         return 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())

@@ -60,8 +60,8 @@ from collections import Counter
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-PERSONAL_OPS = {"doctor": "doctor", "e2e": "e2e", "drift": "drift", "backup": "backup",
-                "restore": "restore", "status-page": "status_page"}
+PERSONAL_OPS = {"system doctor": "doctor", "system e2e": "e2e", "system drift": "drift",
+                "system backup": "backup", "system restore": "restore", "system status-page": "status_page"}
 
 if __name__ == "__main__" and sys.argv[1:2] and sys.argv[1] in ("system", "policy"):
     sys.dont_write_bytecode = True
@@ -7112,6 +7112,7 @@ def cmd_approval_report(a) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """コマンドごとの引数。名前は利用者が打つとおり（「goal init」）で、振り分けは domain_cli が行う。"""
     parser = argparse.ArgumentParser(prog="goalie", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -7138,7 +7139,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dir", required=True, help="ハブフォルダ")
     p.set_defaults(func=cmd_batch)
 
-    doctor = sub.add_parser("doctor", help="パーソナルエージェントのローカル設定を一括診断する")
+    doctor = sub.add_parser("system doctor", help="パーソナルエージェントのローカル設定を一括診断する")
     doctor.add_argument("--dir", required=True, help="ハブフォルダ")
     for option in ("dag", "sync-dir", "artifact-dir", "prompt"):
         doctor.add_argument(f"--{option}")
@@ -7146,28 +7147,28 @@ def build_parser() -> argparse.ArgumentParser:
     doctor.add_argument("--trace-test-event", nargs="?", const="setup-wizard-test", metavar="REQUEST_ID",
                         help="テストイベントが同期 inbox から outbox までどこで止まったかを追う（既定 setup-wizard-test）")
 
-    e2e = sub.add_parser("e2e", help="合成データで依頼・フィード・提案の方向性・集約マークダウンの読み取りを確認する")
+    e2e = sub.add_parser("system e2e", help="合成データで依頼・フィード・提案の方向性・集約マークダウンの読み取りを確認する")
     e2e.add_argument("--dir", help="ハブフォルダ（ウィザードのツールパスを参照する場合）")
     e2e.add_argument("--change-watch", help="change-watch の実行ファイル、.pyz または .py")
     e2e.add_argument("--bridge", help="teams_bridge.py のパス")
 
-    drift = sub.add_parser("drift", help="ウィザード生成物と現在の設定ファイルの差分を表示する（読み取りのみ）")
+    drift = sub.add_parser("system drift", help="ウィザード生成物と現在の設定ファイルの差分を表示する（読み取りのみ）")
     drift.add_argument("--dir", required=True, help="ハブフォルダ")
     drift.add_argument("--dag", help="Dagu に登録した agent-cycle の YAML（既定はウィザードの出力先）")
     drift.add_argument("--stay", type=int, help="Copilot プロンプトの待機時間（分。既定はウィザードの記録）")
     drift.add_argument("--max-lines", type=int, default=40, help="ファイルごとの差分の表示行数（0 で差分を省略）")
 
-    backup = sub.add_parser("backup", help="設定一式を zip に控える（秘密情報と待ち行列は含めない）")
+    backup = sub.add_parser("system backup", help="設定一式を zip に控える（秘密情報と待ち行列は含めない）")
     backup.add_argument("--dir", required=True, help="ハブフォルダ")
     backup.add_argument("--output", help="出力する zip（既定は <ルート>/backups/personal-agent-settings-<日時>.zip）")
 
-    restore = sub.add_parser("restore", help="backup の zip から設定一式を復元する")
+    restore = sub.add_parser("system restore", help="backup の zip から設定一式を復元する")
     restore.add_argument("--dir", required=True, help="復元先のハブフォルダ")
     restore.add_argument("--input", required=True, help="backup で作った zip")
     restore.add_argument("--overwrite", action="store_true", help="内容の違う既存ファイルを確認せずに退避して上書きする")
     restore.add_argument("--dry-run", action="store_true", help="書き戻す予定だけを表示する")
 
-    page = sub.add_parser("status-page", help="待ち行列・直近の実行・クレジット消費の状態ページを HTML で書き出す")
+    page = sub.add_parser("system status-page", help="待ち行列・直近の実行・クレジット消費の状態ページを HTML で書き出す")
     page.add_argument("--dir", required=True, help="ハブフォルダ")
     page.add_argument("--box", help="受け箱の場所（既定は ハブ/.copilot-jobs）")
     page.add_argument("--workspace", help="仕事の inbox / outbox を併記する Goalie ワークスペース")
@@ -7176,17 +7177,15 @@ def build_parser() -> argparse.ArgumentParser:
     page.add_argument("--days", type=int, default=7, help="クレジット消費を表示する日数")
     page.add_argument("--threshold-sec", type=float, default=3600, help="長く待っている依頼として目立たせる秒数")
 
-    work = sub.add_parser("work", help="ワークスペースの仕事を扱う")
-    operations = work.add_subparsers(dest="operation", required=True)
     for operation, description in (
         ("add", "仕事を登録する"), ("list", "仕事を一覧にする"),
         ("bind", "仕事に issue を結び付ける"), ("archive", "完了した仕事を保管する"),
         ("resolve-send", "結果不明の返信送信を照合する"),
         ("check", "受け入れチェックの判定を記録する"),
     ):
-        p = operations.add_parser(operation, help=description)
+        p = sub.add_parser(f"work {operation}", help=description)
         p.add_argument("--dir", required=True, help="ワークスペース")
-        p.set_defaults(func=cmd_work)
+        p.set_defaults(func=cmd_work, operation=operation)
         if operation in ("bind", "archive", "resolve-send", "check"):
             p.add_argument("--id", required=True, help="仕事 ID")
         if operation == "check":
@@ -7211,14 +7210,13 @@ def build_parser() -> argparse.ArgumentParser:
             intake.add_argument("--no-intake", dest="intake", action="store_const", const="skipped",
                                 help="受け付け確認を省く")
 
-
-    p = sub.add_parser("init", help="目標のフォルダを作る")
+    p = sub.add_parser("goal init", help="目標のフォルダを作る")
     p.add_argument("--dir", required=True, help="目標のフォルダ")
     p.add_argument("--name", help="名前（ハブの issue で【名前】と呼ぶ。既定はフォルダ名）")
     p.add_argument("--workspace", action="store_true", help="ワークスペースを作る")
     p.set_defaults(func=cmd_init)
 
-    p = sub.add_parser("event", help="出来事を inbox に置く")
+    p = sub.add_parser("posts event", help="出来事を inbox に置く")
     p.add_argument("--dir", help="目標またはワークスペースのフォルダ")
     p.add_argument("--workspace", help="仕事への配送先のワークスペース")
     p.add_argument("--work", help="--text / --file で直接届ける仕事の ID")
@@ -7231,46 +7229,46 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_event)
 
     for name, func, help_text in (
-        ("cycle", cmd_cycle, "ワークスペースの仕事を巡回する"),
-        ("tick", cmd_tick, "起こすかを決め、起こすなら依頼文を書く"),
-        ("act", cmd_act, "outbox の提案を片付け、承認されたものを実行する"),
-        ("review", cmd_review, "業務の実行記録を見直す"),
-        ("harvest", cmd_harvest, "許可されたソースから候補を集める"),
+        ("work cycle", cmd_cycle, "ワークスペースの仕事を巡回する"),
+        ("goal tick", cmd_tick, "起こすかを決め、起こすなら依頼文を書く"),
+        ("goal act", cmd_act, "outbox の提案を片付け、承認されたものを実行する"),
+        ("goal review", cmd_review, "業務の実行記録を見直す"),
+        ("posts harvest", cmd_harvest, "許可されたソースから候補を集める"),
     ):
         p = sub.add_parser(name, help=help_text)
         p.add_argument("--dir", required=True, help="目標のフォルダ")
         p.add_argument("--now", type=float, help=argparse.SUPPRESS)
         p.set_defaults(func=func)
 
-    p = sub.add_parser("hook", help="Copilot の全イベントを処理（権限・作法）")
+    p = sub.add_parser("policy hook", help="Copilot の全イベントを処理（権限・作法）")
     p.add_argument("--dir", help="目標またはワークスペースのフォルダ（既定はフックの cwd から探す）")
     p.add_argument("--event", choices=COPILOT_HOOK_EVENTS, default="preToolUse")
     p.add_argument("--state", help="Goalie の作法フック状態フォルダ")
     p.set_defaults(func=cmd_hook)
 
-    p = sub.add_parser("policy-ack", help="作法を省く理由を記録する")
+    p = sub.add_parser("policy ack", help="作法を省く理由を記録する")
     p.add_argument("kind")
     p.add_argument("--reason", required=True)
     p.set_defaults(func=cmd_policy_ack)
 
-    p = sub.add_parser("hooks", help="フックの設定を置く")
+    p = sub.add_parser("system hooks", help="フックの設定を置く")
     p.add_argument("--dir", required=True, help="目標またはワークスペースのフォルダ（.github/hooks/ に置く）")
     p.add_argument("--python", help="フックを動かす Python（既定はこのコマンドを動かした Python）")
     p.add_argument("--state", help="作法フックの状態フォルダ（既定は profile.json のある既定の状態フォルダ）")
     p.set_defaults(func=cmd_hooks)
 
-    p = sub.add_parser("status", help="いまの状態を出す")
-    p.add_argument("--dir", required=True, help="目標のフォルダまたはワークスペース")
-    p.set_defaults(func=cmd_status)
+    for name in ("goal show", "system status"):
+        p = sub.add_parser(name, help="いまの状態を出す")
+        p.add_argument("--dir", required=True, help="目標のフォルダまたはワークスペース")
+        p.set_defaults(func=cmd_status)
 
-    p = sub.add_parser("approval-report", help="人の承認・回答と推奨を照らし合わせる")
+    p = sub.add_parser("policy report", help="人の承認・回答と推奨を照らし合わせる")
     p.add_argument("--dir", required=True, help="目標のフォルダ")
     p.set_defaults(func=cmd_approval_report)
 
-    p = sub.add_parser("proposals", help="Discovery の提案を見て採否を記録する")
-    proposals = p.add_subparsers(dest="operation", required=True)
+    # 提案（Discovery）
     for operation in ("list", "show", "approve", "reject"):
-        p = proposals.add_parser(operation)
+        p = sub.add_parser(f"proposal {operation}")
         p.add_argument("--dir", required=True, help="目標のフォルダ")
         if operation != "list":
             p.add_argument("id", help="提案 ID")
@@ -7280,26 +7278,22 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--reason", required=True, help="判断の理由")
         if operation == "list":
             p.add_argument("--status", choices=(*PROPOSAL_STATUSES, "all"), default="pending")
-        p.set_defaults(func=cmd_proposals)
+        p.set_defaults(func=cmd_proposals, operation=operation)
     for operation, option in (("export", "--outbox"), ("import-decisions", "--inbox")):
-        p = proposals.add_parser(operation)
+        p = sub.add_parser(f"proposal {operation}")
         p.add_argument("--dir", required=True, help="目標またはワークスペースのフォルダ")
         if operation == "import-decisions":
             p.add_argument("--source", choices=("teams", "obsidian"), default="teams")
         p.add_argument(option, required=True, help="同期フォルダ")
-        p.set_defaults(func=cmd_proposals)
-    p = sub.add_parser("policy", help="承認履歴で候補ポリシーを比較する")
-    policy = p.add_subparsers(dest="operation", required=True)
-    p = policy.add_parser("simulate", help="現行と候補の判定を読み取り専用で比較する")
+        p.set_defaults(func=cmd_proposals, operation=operation)
+    p = sub.add_parser("policy simulate", help="現行と候補の判定を読み取り専用で比較する")
     p.add_argument("--dir", required=True, help="ハブまたは目標のフォルダ")
     p.add_argument("--candidate", required=True, help="候補ポリシーの JSON ファイル")
     p.set_defaults(func=cmd_policy_simulate)
-    p = sub.add_parser("criteria", help="判断基準の取り込み・承認と、判断が割れた組の一覧")
-    criteria = p.add_subparsers(dest="operation", required=True)
     for operation, text in (("import", "判断基準のファイルを仮説として取り込む"), ("list", "判断基準の一覧"),
                             ("show", "判断基準の全文"), ("approve", "いまの内容で使う"), ("reject", "使わない"),
                             ("candidates", "似た状況で判断が割れた組（読み取り専用）")):
-        p = criteria.add_parser(operation, help=text)
+        p = sub.add_parser(f"policy criteria {operation}", help=text)
         p.add_argument("--dir", required=True, help="ワークスペースのフォルダ")
         if operation == "import":
             p.add_argument("file", help="判断基準の Markdown ファイル")
@@ -7312,11 +7306,10 @@ def build_parser() -> argparse.ArgumentParser:
         if operation == "candidates":
             p.add_argument("--explain", action="store_true", help="内容と理由も出す")
             p.add_argument("--limit", type=int, choices=range(1, 101), default=20, metavar="件数", help="1〜100（既定 20）")
-        p.set_defaults(func=cmd_criteria)
-    p = sub.add_parser("patterns", help="パターン候補の採否、登録済みパターンの改訂と再判定")
-    patterns = p.add_subparsers(dest="operation", required=True)
+        p.set_defaults(func=cmd_criteria, operation=operation)
+    # パターン候補の採否と、登録済みパターンの改訂・再判定
     for operation in ("list", "show", "approve", "reject"):
-        p = patterns.add_parser(operation)
+        p = sub.add_parser(f"proposal {operation} --kind pattern")
         p.add_argument("--dir", required=True, help="ワークスペースのフォルダ")
         if operation != "list":
             p.add_argument("id", help="パターン候補 ID")
@@ -7330,9 +7323,9 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--counterpart", help="返信予約の相手")
             p.add_argument("--form", choices=("state-machine", "hybrid"), default="state-machine",
                            help="形態卒業の変換先")
-        p.set_defaults(func=cmd_patterns)
+        p.set_defaults(func=cmd_patterns, operation=operation)
     for operation in ("revise", "rejudge"):
-        p = patterns.add_parser(operation)
+        p = sub.add_parser(f"work pattern {operation}")
         p.add_argument("--dir", required=True, help="ワークスペースのフォルダ")
         p.add_argument("id", help="仕事 ID")
         if operation == "revise":
@@ -7343,7 +7336,7 @@ def build_parser() -> argparse.ArgumentParser:
             p.add_argument("--revision", type=int, help="再判定するパターンの改訂番号")
             p.add_argument("--branch", help="手動で選んだ分岐キー（該当なしは空文字列）")
             p.add_argument("--reason", help="手動で分岐を選んだ理由")
-        p.set_defaults(func=cmd_patterns)
+        p.set_defaults(func=cmd_patterns, operation=operation)
     return parser
 
 
@@ -7400,31 +7393,23 @@ def _route(argv) -> int:
 
         return runner.main(argv[1:], prog="goalie job")
     if argv[0] in {"run", "batch", "vault"}:
-        return _dispatch(argv)
+        return _dispatch(argv[0], argv[1:])
     return domain_cli.fail("", f"unknown command: {argv[0]}")
 
 
-def _dispatch(argv, public=None):
-    """Private parser for the already-selected implementation."""
+def _dispatch(command, argv):
+    """選ばれたコマンド（「goal init」など）の引数を読んで実行する。"""
     parser = build_parser()
-    if public and argv:
-        subparsers = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
-        leaf = subparsers.choices[argv[0]]
-        if len(argv) > 1:
-            for action in leaf._actions:
-                if isinstance(action, argparse._SubParsersAction) and argv[1] in action.choices:
-                    leaf = action.choices[argv[1]]
-                    break
-        leaf.prog = f"goalie {public}"
-        # A canonical route must not leak the private operation parser in errors.
-        parser.error = leaf.error
-    args = parser.parse_args(argv)
+    commands = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
+    # 余分な引数のエラーでも、全コマンドの一覧ではなくそのコマンドの使い方を出す。
+    parser.error = commands.choices[command].error
+    args = parser.parse_args([command, *argv])
     if args.command in PERSONAL_OPS:
         import personal_ops
 
         args.goalie = Path(__file__).resolve()
         return getattr(personal_ops, PERSONAL_OPS[args.command])(args)
-    if args.command == "event" and args.change is not None and not (args.dir or args.root or args.workspace):
+    if args.command == "posts event" and args.change is not None and not (args.dir or args.root or args.workspace):
         print("--change では --dir、--root、--workspace のいずれかを指定してください", file=sys.stderr)
         return EXIT_USAGE
     try:
