@@ -2,7 +2,7 @@
 
 const { maskSecrets } = require("./mask");
 const { reflow, stripEmoji, normalizeBullets, normalizeSpaces, removeDecorativeRules,
-  removeGutter, removeDuplicateProse, mapProseLinks } = require("./agent-text");
+  removeGutter, removeDuplicateProse, mapProseLinks, protectLiteralLines } = require("./agent-text");
 const { cleanLink } = require("./one-step-text");
 
 const CLEANERS = Object.freeze([
@@ -355,11 +355,12 @@ function stripTracking(text) {
 
 function autoClean(text) {
   // Restore wraps first, while paragraph breaks and Markdown hard breaks are visible.
-  const restored = reflow(removeDuplicateProse(text, true), true);
+  const literal = protectLiteralLines(text);
+  const restored = reflow(removeDuplicateProse(literal.text, true), true);
   const bullets = normalizeBullets(restored, true);
   const cleaned = removeEmphasis(removeCitations(removeInvisible(stripTracking(bullets))));
   const noEmoji = stripEmoji(cleaned, true, outsideCode);
-  return removeGutter(tidySpace(removeDecorativeRules(normalizeSpaces(noEmoji, true, outsideCode)), true), true);
+  return literal.restore(removeGutter(tidySpace(removeDecorativeRules(normalizeSpaces(noEmoji, true, outsideCode)), true), true));
 }
 
 const ACTIONS = {
