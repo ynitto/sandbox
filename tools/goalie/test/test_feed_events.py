@@ -848,10 +848,12 @@ class FeedTests(unittest.TestCase):
         import contextlib, io
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            self.assertEqual(fe.main(["--dir", str(self.ws), "stats", "--json"]), 0)
+            self.assertEqual(fe.main(["--dir", str(self.ws), "--json"]), 0)
         self.assertEqual(json.loads(out.getvalue())["events"], 0)
         with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(fe.main(["--dir", str(self.ws), "stats", "--days", "0"]), 1)
+            with self.assertRaises(SystemExit) as stopped:
+                fe.main(["--dir", str(self.ws), "--days", "0"])
+        self.assertEqual(stopped.exception.code, 2)
 
     def test_bad_feed_setting_does_not_stop_requests(self):
         self.prepare()

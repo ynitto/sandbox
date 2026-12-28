@@ -1058,8 +1058,10 @@ class DigestTests(unittest.TestCase):
     def test_cli(self):
         self.post("a1", "デプロイの件", day=1)
         self.post("a2", "デプロイの件", day=2)
-        self.assertEqual(kd.main(["--dir", str(self.ws), "run"]), 0)
-        self.assertEqual(kd.main(["--dir", str(self.ws), "run", "--max-topics", "0"]), 1)
+        self.assertEqual(kd.main(["--dir", str(self.ws)]), 0)
+        with self.assertRaises(SystemExit) as stopped:
+            kd.main(["--dir", str(self.ws), "--max-topics", "0"])
+        self.assertEqual(stopped.exception.code, 2)
 
     def test_shrink_does_not_inherit_outside_handwriting_to_shared_note(self):
         self.post("keep", "デプロイの件")

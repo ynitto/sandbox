@@ -51,21 +51,23 @@ def select_route(routes, ref) -> Route:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="goalie request", description="承認が必要な依頼を操作する")
-    parser.add_argument("--dir", type=Path, required=True, help="ハブフォルダ")
     actions = parser.add_subparsers(dest="action", required=True)
-    cancel = actions.add_parser("cancel", help="承認済みの依頼を取り消す（着手済みなら結果を採用しない）")
-    cancel.add_argument("ref", metavar="依頼ID")
-    actions.add_parser("list", help="承認済みの依頼と状態を一覧する")
-    actions.add_parser("show", help="承認した指示と状態をローカルに表示する").add_argument("ref")
-    actions.add_parser("done", help="結果を確認済みにする（返信・送信はしない）").add_argument("ref")
-    actions.add_parser("start", help="承認済み依頼を手動で開始する診断口").add_argument("ref")
-    finish = actions.add_parser("finish", help="手動実行の結果を記録する診断口")
-    finish.add_argument("ref")
-    finish.add_argument("result", type=Path)
+    for name, text in (("list", "承認済みの依頼と状態を一覧する"),
+                       ("show", "承認した指示と状態をローカルに表示する"),
+                       ("cancel", "承認済みの依頼を取り消す（着手済みなら結果を採用しない）"),
+                       ("done", "結果を確認済みにする（返信・送信はしない）"),
+                       ("start", "承認済みの依頼を手動で開始する（診断用）"),
+                       ("finish", "手動で実行した結果を記録する（診断用）")):
+        action = actions.add_parser(name, help=text)
+        action.add_argument("--dir", type=Path, required=True, help="ハブのフォルダ")
+        if name != "list":
+            action.add_argument("ref", metavar="ID", help="依頼 ID")
+        if name == "finish":
+            action.add_argument("result", type=Path, metavar="結果", help="結果のファイル")
     from domain_cli import _split_dir
 
     path, rest = _split_dir(list(sys.argv[1:] if argv is None else argv))
-    args = parser.parse_args([*path, *rest])
+    args = parser.parse_args([*rest[:1], *path, *rest[1:]])
     try:
         if args.action == "list":
             outcome = today_requests(args.dir).list_jobs()
@@ -98,4 +100,4 @@ def main(argv=None) -> int:
         return 0
     except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
         print(f"request: {error}", file=sys.stderr)
-        return 2
+        return 1

@@ -964,7 +964,7 @@ def load_state(hub: Path) -> dict:
     except FileNotFoundError:
         data = {}
     except (OSError, ValueError):
-        print("derivatives: 棚卸しの状態を読めないので作り直します", file=sys.stderr)
+        print("system derivatives: 棚卸しの状態を読めないので作り直します", file=sys.stderr)
         data = {}
     if not isinstance(data, dict) or data.get("version") != VERSION:
         data = {}
@@ -1482,13 +1482,15 @@ def today_lines(hub: Path, now: dt.datetime | None = None) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="goalie system derivatives", description="派生物の出典IDの棚卸し（分割・再開可能）")
     commands = parser.add_subparsers(dest="command", required=True)
-    go = commands.add_parser("run", help="棚卸しを chunk 件まで進める（続きは次の回）")
+    go = commands.add_parser("run", help="棚卸しを --chunk 件まで進める（続きは次の回）")
     go.add_argument("--dir", required=True, help="ハブのフォルダ")
     go.add_argument("--chunk", type=int, default=CHUNK, help=f"1 回に照合する件数（既定 {CHUNK}）")
     go.add_argument("--if-due", action="store_true", help="未完走か期限超過のときだけ進める（毎分の段）")
     show = commands.add_parser("status", help="未照合・最終完了・保留（理由別）・連続失敗を表示する（読むだけ）")
     show.add_argument("--dir", required=True, help="ハブのフォルダ")
     args = parser.parse_args(argv)
+    if args.command == "run" and args.chunk < 1:
+        parser.error("--chunk は 1 以上にしてください")
     hub = Path(args.dir).expanduser().resolve()
     try:
         if args.command == "status":
@@ -1498,22 +1500,16 @@ def main(argv: list[str] | None = None) -> int:
             print(f"保留 {s['holds']} 件" + (f"（{_reason_text(s['reasons'])}）" if s["holds"] else ""))
             print(f"照合の失敗 {s['failures']} 件 / 連続失敗 {s['consecutive_failures']} 回")
             return 0
-        if args.chunk < 1:
-            raise ValueError("--chunk は 1 以上にしてください")
         result = run(hub, chunk=args.chunk, if_due=args.if_due)
         if result["state"] == "not_due" or (result["state"] == "busy" and args.if_due):
             return 0
         if result["state"] == "busy":
-            print("derivatives: ほかの棚卸しが動いています。次の回に再試行してください", file=sys.stderr)
+            print("system derivatives: ほかの棚卸しが動いています。次の回に再試行してください", file=sys.stderr)
             return 3
-        print(f"derivatives: {'完走' if result['state'] == 'complete' else '途中'}"
+        print(f"system derivatives: {'完走' if result['state'] == 'complete' else '途中'}"
               f"（照合 {result['checked']}・停止 {result['stopped']}・保留 {result['held']}・失敗 {result['failed']}"
               f"・残り {result['remaining']}）", file=sys.stderr)
         return 0 if not result["failed"] else 3
     except (OSError, ValueError) as error:
-        print(f"derivatives: {error}", file=sys.stderr)
+        print(f"system derivatives: {error}", file=sys.stderr)
         return 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())

@@ -78,7 +78,7 @@ class PostsTests(unittest.TestCase):
             for command in ("check", "list"):
                 out, err = io.StringIO(), io.StringIO()
                 with redirect_stdout(out), redirect_stderr(err):
-                    self.assertEqual(posts.main(["--dir", str(self.hub), command]), int(command == "check"))
+                    self.assertEqual(posts.main([command, "--dir", str(self.hub)]), int(command == "check"))
                 warning = (out if command == "check" else err).getvalue()
                 self.assertIn("intake", warning)
                 self.assertIn("ウィザードを再実行", warning)
@@ -680,7 +680,7 @@ class PostsTests(unittest.TestCase):
         for flags in ([], ["--include-private"]):
             out = io.StringIO()
             with redirect_stdout(out), redirect_stderr(io.StringIO()):
-                self.assertEqual(posts.main(["--dir", str(self.hub), "list", *flags]), 0)
+                self.assertEqual(posts.main(["list", "--dir", str(self.hub), *flags]), 0)
             self.assertEqual("秘密" in out.getvalue(), bool(flags))
 
     def test_equal_rank_conflict_and_naive_time(self):
@@ -707,18 +707,18 @@ class PostsTests(unittest.TestCase):
         path = self.hub / posts.CONFIG
         path.write_text(json.dumps({"posts": block}), encoding="utf-8")
         args = ["--dir", str(self.hub)]
-        self.assertEqual(posts.main([*args, "check"]), 0)
+        self.assertEqual(posts.main(["check", *args]), 0)
 
         block.update(soruces={}, extra=True)
         path.write_text(json.dumps({"posts": block}), encoding="utf-8")
         self.assertEqual(self.load()[1], [])
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            self.assertEqual(posts.main([*args, "list"]), 0)
+            self.assertEqual(posts.main(["list", *args]), 0)
         self.assertEqual(json.loads(out.getvalue())[0]["identity"], "teams:general:ok")
         self.assertEqual(err.getvalue(), "")
         with redirect_stdout(io.StringIO()) as warnings:
-            self.assertEqual(posts.main([*args, "check"]), 1)
+            self.assertEqual(posts.main(["check", *args]), 1)
         self.assertIn("soruces", warnings.getvalue())
         self.assertIn("extra", warnings.getvalue())
 
@@ -727,12 +727,12 @@ class PostsTests(unittest.TestCase):
         self.write(self.public, "bad.md", "---\nschema_version: 1\n---\n")
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            self.assertEqual(posts.main(["--dir", str(self.hub), "list"]), 0)
+            self.assertEqual(posts.main(["list", "--dir", str(self.hub)]), 0)
         self.assertEqual([item["identity"] for item in json.loads(out.getvalue())], ["teams:general:ok"])
         self.assertIn("1 件", err.getvalue())
         out = io.StringIO()
         with redirect_stdout(out):
-            self.assertEqual(posts.main(["--dir", str(self.hub), "check"]), 1)
+            self.assertEqual(posts.main(["check", "--dir", str(self.hub)]), 1)
         self.assertIn("bad.md", out.getvalue())
         self.assertIn("source・scope・visibility がありません", out.getvalue())
 
@@ -741,7 +741,7 @@ class PostsTests(unittest.TestCase):
     def check_output(self):
         out = io.StringIO()
         with redirect_stdout(out), redirect_stderr(io.StringIO()):
-            code = posts.main(["--dir", str(self.hub), "check"])
+            code = posts.main(["check", "--dir", str(self.hub)])
         return code, out.getvalue()
 
     def test_inventory_counts_format_drift_without_private_details(self):

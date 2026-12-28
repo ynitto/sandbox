@@ -25,7 +25,7 @@ class TodayStateTests(unittest.TestCase):
         self.assertEqual(self.approve(prompt=prompt), first)
         self.assertEqual(self.state.jobs("queued"), [first])
         self.assertEqual(first.prompt, prompt)
-        with self.assertRaisesRegex(StateError, "approved prompt differs"):
+        with self.assertRaisesRegex(StateError, "承認した指示と内容が違います"):
             self.approve(prompt=prompt.strip())
 
     def test_parallel_approval_creates_one_job_and_only_one_start(self):
@@ -33,29 +33,29 @@ class TodayStateTests(unittest.TestCase):
             ids = list(pool.map(lambda _: self.approve().job_id, range(8)))
         self.assertEqual(len(set(ids)), 1)
         self.assertEqual(self.state.start(ids[0]).status, "running")
-        with self.assertRaisesRegex(StateError, "only queued"):
+        with self.assertRaisesRegex(StateError, "開始できるのは待機中"):
             TodayState(self.path).start(ids[0])
 
     def test_requeue_returns_only_a_running_job_to_the_queue(self):
         job = self.approve()
-        with self.assertRaisesRegex(StateError, "only running"):
+        with self.assertRaisesRegex(StateError, "実行中の依頼だけです"):
             self.state.requeue(job.job_id)
         self.state.start(job.job_id)
         self.assertEqual(self.state.requeue(job.job_id), job)
         self.state.start(job.job_id)
         self.state.publish(job.job_id, "結果")
-        with self.assertRaisesRegex(StateError, "only running"):
+        with self.assertRaisesRegex(StateError, "実行中の依頼だけです"):
             self.state.requeue(job.job_id)
 
     def test_source_evidence_required_to_approve_and_start(self):
-        with self.assertRaisesRegex(StateError, "no longer current"):
+        with self.assertRaisesRegex(StateError, "今の版と違います"):
             self.state.approve("unknown", "v1", "reply", "draft")
         job = self.approve()
         for fresh, verified in ((False, True), (True, False)):
             self.state.observe("event-1", "v1", fresh, verified)
-            with self.assertRaisesRegex(StateError, "fresh and verified"):
+            with self.assertRaisesRegex(StateError, "確認し直してください"):
                 self.state.start(job.job_id)
-            with self.assertRaisesRegex(StateError, "fresh and verified"):
+            with self.assertRaisesRegex(StateError, "確認し直してください"):
                 self.approve(kind="investigate")
         self.state.observe("event-1", "v1", True, True)
         self.assertEqual(self.state.start(job.job_id).status, "running")
@@ -63,7 +63,7 @@ class TodayStateTests(unittest.TestCase):
     def test_source_rechecked_when_result_returns(self):
         job = self.state.start(self.approve().job_id)
         self.state.observe("event-1", "v1", False, True)
-        with self.assertRaisesRegex(StateError, "fresh and verified"):
+        with self.assertRaisesRegex(StateError, "確認し直してください"):
             self.state.publish(job.job_id, "保留中")
         self.assertIsNone(self.state.get(job.job_id).result)
         self.state.observe("event-1", "v1", True, True)
@@ -97,7 +97,7 @@ class TodayStateTests(unittest.TestCase):
         self.state.start(job.job_id)
         result = self.state.publish(job.job_id, "確認用")
         self.assertEqual(self.state.publish(job.job_id, "確認用"), result)
-        with self.assertRaisesRegex(StateError, "differs from the published"):
+        with self.assertRaisesRegex(StateError, "記録済みの結果と内容が違います"):
             self.state.publish(job.job_id, "異なる結果")
         self.assertEqual(self.state.get(job.job_id).status, "published")
         done = self.state.done(job.job_id)
@@ -107,11 +107,11 @@ class TodayStateTests(unittest.TestCase):
 
     def test_sender_commit_and_blank_inputs_refused(self):
         for kind in ("send", "commit", "draft", "Reply"):
-            with self.subTest(kind=kind), self.assertRaisesRegex(StateError, "unsupported kind"):
+            with self.subTest(kind=kind), self.assertRaisesRegex(StateError, "未対応の種類"):
                 self.approve(kind)
-        with self.assertRaisesRegex(StateError, "nonempty text"):
+        with self.assertRaisesRegex(StateError, "空でない文字列"):
             self.approve(prompt=" \n")
-        with self.assertRaisesRegex(StateError, "must be boolean"):
+        with self.assertRaisesRegex(StateError, "true か false"):
             self.state.observe("event-1", "v1", "yes", True)
         self.assertEqual(self.state.jobs(), [])
 

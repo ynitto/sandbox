@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Goalie の作法フック実行系（権限制御とは別の判定）。
+"""goalie の作法フック実行系（権限制御とは別の判定）。
 
 設計: docs/plans/2026-12-10-hooks-knowledge-statemachine-design.md
 
@@ -1240,7 +1240,7 @@ def main(argv=None) -> int:
         ap.add_argument("--reason", required=True)
         a = ap.parse_args(argv[1:])
         return cmd_ack(a.kind, a.reason)
-    ap = argparse.ArgumentParser(description="Goalie のフック（作法ガード）")
+    ap = argparse.ArgumentParser(description="goalie のフック（作法ガード）")
     ap.add_argument("event", choices=["start", "pre", "post"])
     ap.add_argument("--client", choices=CLIENTS, default="copilot")
     ap.add_argument("--state", help="状態フォルダ（既定は GOALIE_HOOK_HOME、HOOKPACK_HOME の順、または OS ごとの場所）")

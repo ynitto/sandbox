@@ -1018,7 +1018,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         return
     places = post_store.read_roots(hub)
     if places is None:
-        print("obsidian: フィードには集約マークダウンの置き場所（goalie.json の posts.public・posts.private）が必要です",
+        print("vault: フィードには集約マークダウンの置き場所（goalie.json の posts.public・posts.private）が必要です",
               file=sys.stderr)
         return
     roots = post_store.all_roots(places)
@@ -1026,7 +1026,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
     state = load(hub)
     recurrence = load_recurrence(hub, now)
     found_items, warnings = post_store.load(hub)
-    post_store.report_warnings(warnings, "obsidian")
+    post_store.report_warnings(warnings, "vault")
     scanned = {item["identity"]: item for item in found_items}
     assign(state, scanned, recurrence, now, options["backfill_hours"],
            complete_scan=all(w.get("heartbeat_only") for w in warnings))
@@ -1053,7 +1053,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         try:
             event["note"] = create_note(base, event_id, event, members(event), now)
         except (OSError, ValueError) as exc:
-            print(f"obsidian: 出来事ノートを書けません {event_id}: {exc}", file=sys.stderr)
+            print(f"vault: 出来事ノートを書けません {event_id}: {exc}", file=sys.stderr)
             continue
         event.pop("missing_since", None)
         if recreated:
@@ -1317,7 +1317,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
     try:
         write_stats_note(hub, g, base, now)
     except (OSError, ValueError) as exc:
-        print(f"obsidian: フィードの計測を書けません: {exc}", file=sys.stderr)
+        print(f"vault: フィードの計測を書けません: {exc}", file=sys.stderr)
 
 
 def prune(state: dict, now: dt.datetime) -> None:
@@ -1504,7 +1504,7 @@ def write_stats_note(hub: Path, g, base: Path, now: dt.datetime) -> None:
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         ob.create(path, dict(note_type="goalie-feed-stats", summary=line, updated_at=stamp(now)),
-                  "%% goalie が毎分の巡回で書き換えます。詳しくは feed_events.py stats。 %%")
+                  "%% goalie が毎分の巡回で書き換えます。詳しくは goalie posts stats。 %%")
         return
     note = ob.Note(path)
     if note.fields.get("summary") != line:
@@ -1513,23 +1513,18 @@ def write_stats_note(hub: Path, g, base: Path, now: dt.datetime) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     import argparse
-    parser = argparse.ArgumentParser(description="出来事のフィードの計測を表示する（段階 2・3 の判断に使う）")
+    parser = argparse.ArgumentParser(prog="goalie posts stats",
+                                     description="出来事の一覧の、直近の表示までの時間・選択率・重複・承認率を表示する")
     parser.add_argument("--dir", required=True, help="ハブのフォルダ")
-    commands = parser.add_subparsers(dest="command", required=True)
-    show = commands.add_parser("stats", help="直近の表示までの時間・選択率・重複・承認率を表示する")
-    show.add_argument("--days", type=int, default=STATS_DAYS, help=f"集計する日数（既定 {STATS_DAYS}）")
-    show.add_argument("--json", action="store_true", help="JSON で表示")
+    parser.add_argument("--days", type=int, default=STATS_DAYS, help=f"集計する日数（既定 {STATS_DAYS}）")
+    parser.add_argument("--json", action="store_true", help="JSON で表示")
     args = parser.parse_args(argv)
+    if not 1 <= args.days <= 90:
+        parser.error("--days は 1〜90 で指定してください")
     try:
-        if not 1 <= args.days <= 90:
-            raise ValueError("--days は 1〜90 で指定してください")
         data = stats(Path(args.dir), days=args.days)
         print(json.dumps(data, ensure_ascii=False, indent=2) if args.json else describe_stats(data))
         return 0
     except (OSError, ValueError) as exc:
-        print(exc, file=sys.stderr)
+        print(f"posts stats: {exc}", file=sys.stderr)
         return 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())

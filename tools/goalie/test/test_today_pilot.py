@@ -87,7 +87,7 @@ class TodayPilot(unittest.TestCase):
     def test_cycle6_opt_in_and_no_delta(self):
         tp.write_json(self.conf, {})
         self.assertEqual([s[0] for s in stages.slow_stages(self.hub, {})], ["knowledge_curate", "knowledge_curate_audit"])
-        with self.assertRaisesRegex(ValueError, "disabled"):
+        with self.assertRaisesRegex(ValueError, "停止中"):
             tp.Pilot(self.hub, NOW)
         self.assertFalse(self.p.path.exists())
         tp.write_json(self.conf, self.config)
@@ -150,7 +150,7 @@ class TodayPilot(unittest.TestCase):
         with patch.object(Path, "unlink", side_effect=OSError("simulated interruption")):
             with self.assertRaisesRegex(OSError, "interruption"):
                 self.p.collect(report)
-        with self.assertRaisesRegex(ValueError, "already collected"):
+        with self.assertRaisesRegex(ValueError, "取り込み済み"):
             self.p.collect(report)
         self.assertEqual(self.p.prepare()["state"], "no_new_items")
         self.assertFalse(self.p.pending.exists())
@@ -162,7 +162,7 @@ class TodayPilot(unittest.TestCase):
         proof["checked_at"] = NOW.isoformat()
         proof["candidates"]["other"] = {"checked_at": NOW.isoformat(), "coverage_complete": True}
         tp.write_json(self.p.evidence, proof)
-        with self.assertRaisesRegex(ValueError, "stale"):
+        with self.assertRaisesRegex(ValueError, "確認が古い"):
             self.p.approve(row["candidate_id"], row["version"])
 
     def test_bad_evidence_replaces_previously_rendered_result_with_pending_status(self):
@@ -215,12 +215,12 @@ class TodayPilot(unittest.TestCase):
         row = self.candidate()
         self.proof(row)
         self.assertIn(row["candidate_id"], self.p.render())
-        with self.assertRaisesRegex(ValueError, "version"):
+        with self.assertRaisesRegex(ValueError, "版"):
             self.p.dismiss(row["candidate_id"], "wrong")
         self.p.dismiss(row["candidate_id"], row["version"])
         restart = tp.Pilot(self.hub, NOW)
         self.assertNotIn(row["candidate_id"], restart.render())
-        with self.assertRaisesRegex(ValueError, "dismissed"):
+        with self.assertRaisesRegex(ValueError, "見送った候補"):
             restart.approve(row["candidate_id"], row["version"])
         self.assertFalse(restart.state().jobs())
         self.assertEqual(restart.prepare()["state"], "no_new_items")
@@ -239,11 +239,11 @@ class TodayPilot(unittest.TestCase):
     def test_cycle7_exact_prompt_and_restart(self):
         prompt = "ログを調べてください。\n空欄を再現。\n"
         row = self.candidate(prompt=prompt)
-        with self.assertRaisesRegex(ValueError, "stale"):
+        with self.assertRaisesRegex(ValueError, "確認が古い"):
             self.p.approve(row["candidate_id"], row["version"])
         self.proof(row)
         self.assertIn("空欄を再現。", self.p.render())
-        with self.assertRaisesRegex(ValueError, "version"):
+        with self.assertRaisesRegex(ValueError, "版"):
             self.p.approve(row["candidate_id"], "wrong")
         job = self.p.approve(row["candidate_id"], row["version"])
         next_p = tp.Pilot(self.hub, NOW)
@@ -270,7 +270,7 @@ class TodayPilot(unittest.TestCase):
         self.assertEqual(self.p.state().get(job.job_id).status, "cancelled")
 
         self.proof(row)
-        with self.assertRaisesRegex(ValueError, "cancelled"):
+        with self.assertRaisesRegex(ValueError, "取り消した版"):
             self.p.approve(row["candidate_id"], row["version"])
         self.assertEqual([entry.job_id for entry in self.p.state().jobs()], [job.job_id])
 
@@ -451,7 +451,7 @@ class TodayPilot(unittest.TestCase):
                        ["request", "start", job.job_id],
                        ["proposal", "approve", row["candidate_id"], row["version"]]):
             with self.subTest(action=action):
-                self.assertEqual(goalie.main([*action, "--dir", str(self.hub)]), 2)
+                self.assertEqual(goalie.main([*action, "--dir", str(self.hub)]), 1)
         self.assertEqual(saved(), before)
         # ON に戻すと、止める前の記録から続けられる。
         self.config["today_pilot"]["enabled"] = True
@@ -669,7 +669,7 @@ class TodayPilot(unittest.TestCase):
                     '{"rows":{},"window":"","revisions":{},"bad":"\\ud800"}', '[' * 2000):
             with self.subTest(raw=raw[:20]):
                 self.p.catalog.write_text(raw, encoding="utf-8")
-                self.assertEqual(goalie.main(["vault", "today-sync", "--dir", str(self.hub)]), 2)
+                self.assertEqual(goalie.main(["vault", "today-sync", "--dir", str(self.hub)]), 1)
 
     def test_sync_submits_one_candidate_job_and_replay_adds_none(self):
         self.post()
@@ -907,7 +907,7 @@ class TodayPilot(unittest.TestCase):
         self.config["today_pilot"]["enabled"] = False
         tp.write_json(self.conf, self.config)
         self.post("新しい依頼", ref="next")
-        self.assertEqual(goalie.main(["vault", "today-sync", "--dir", str(self.hub)]), 2)
+        self.assertEqual(goalie.main(["vault", "today-sync", "--dir", str(self.hub)]), 1)
         self.assertEqual(self.every_job(), before)
         self.assertEqual(self.p.state().get(job.job_id).status, "running")
         self.config["today_pilot"]["enabled"] = True
@@ -919,7 +919,7 @@ class TodayPilot(unittest.TestCase):
         self.config["today_pilot"]["enabled"] = False
         tp.write_json(self.conf, self.config)
         self.post()
-        self.assertEqual(goalie.main(["vault", "today-sync", "--dir", str(self.hub)]), 2)
+        self.assertEqual(goalie.main(["vault", "today-sync", "--dir", str(self.hub)]), 1)
         self.assertFalse(runner.box_of(self.hub).exists())
 
     def test_copilot_dispatch_is_explicit_and_runner_gates_existing_work(self):
@@ -1031,7 +1031,7 @@ class TodayPilot(unittest.TestCase):
         self.note.parent.mkdir(exist_ok=True)
         content = f'---\ntoday_ok_{row["candidate_id"][6:]}: "{row["version"]}"\n---\n{tp.SECTION}\n'
         self.note.write_text(content, encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, "damaged"):
+        with self.assertRaisesRegex(ValueError, "壊れています"):
             self.p.write_note()
         self.assertEqual(self.note.read_text(encoding="utf-8"), content)
         self.assertFalse(self.p.state().jobs())
@@ -1052,7 +1052,7 @@ class TodayPilot(unittest.TestCase):
         answer = self.proposals()
         late = tp.Pilot(self.hub, NOW + timedelta(hours=2))
         for fn in (late.model_prompt, lambda: late.collect(answer)):
-            with self.assertRaisesRegex(ValueError, "expired"):
+            with self.assertRaisesRegex(ValueError, "期限切れ"):
                 fn()
         self.assertFalse(late._catalog()["rows"])
 
@@ -1065,7 +1065,7 @@ class TodayPilot(unittest.TestCase):
                                   env={**os.environ, "PYTHONIOENCODING": "utf-8"})
 
         bad = call("proposal", "check-source", row["candidate_id"], "0" * 64, "--outcome", "open")
-        self.assertEqual(bad.returncode, 2)
+        self.assertEqual(bad.returncode, 1)
         self.assertFalse(self.p.evidence.exists())
         result = call("proposal", "check-source", row["candidate_id"], row["version"], "--outcome", "open")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1077,7 +1077,7 @@ class TodayPilot(unittest.TestCase):
         [box_id] = self.waiting()
         other_id = runner.submit(runner.box_of(self.hub), "unrelated")
         result = call("request", "cancel", other_id)
-        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.returncode, 1)
         result = call("request", "cancel", job_id)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["status"], "cancelled")

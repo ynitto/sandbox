@@ -642,7 +642,7 @@ def ideas(hub, g, base, settle, *, export_only=False):
         try:
             row, digest = g.read_sync_proposal(path)
         except ValueError:
-            # Other queue formats are reported by proposals export and must not block chat.
+            # Other queue formats are reported by goalie proposal export and must not block chat.
             continue
         pid = row["id"]
         if export_only and row["status"] != "pending":
@@ -1176,7 +1176,7 @@ def feed_link(hub, ident, category, summary, ref=""):
                                  ref=ref))
         return entry["note"]
     except (OSError, ValueError, KeyError) as error:
-        print(f"obsidian: フィードを予約できません: {error}", file=sys.stderr)
+        print(f"vault: フィードを予約できません: {error}", file=sys.stderr)
         return None
 
 
@@ -1250,7 +1250,7 @@ def import_notes(hub, g, settle=None):
         try:
             feed_events.sync(hub, g, base, config, settle)
         except (OSError, ValueError) as error:
-            print(f"obsidian: 出来事のフィードを更新できません: {error}", file=sys.stderr)
+            print(f"vault: 出来事のフィードを更新できません: {error}", file=sys.stderr)
         ideas(hub, g, base, settle)
     runner.ensure_box(hub / runner.BOX_NAME)
     with runner.result_export_lock(hub / ".goalie/.obsidian.lock"):
@@ -1278,7 +1278,7 @@ def export_notes(hub, g, settle=None):
         try:
             feed_events.link(hub, g, base, config)
         except (OSError, ValueError) as error:
-            print(f"obsidian: 出来事ノートに提案のリンクを書けません: {error}", file=sys.stderr)
+            print(f"vault: 出来事ノートに提案のリンクを書けません: {error}", file=sys.stderr)
     with runner.result_export_lock(hub / ".goalie/.obsidian.lock"):
         inbox = layout.at(hub, FEED_INBOX)
         if inbox.is_symlink():
@@ -1294,12 +1294,12 @@ def export_notes(hub, g, settle=None):
                     if isinstance(row.get(field), str):
                         row[field].encode("utf-8")
             except (OSError, ValueError, RecursionError) as error:
-                print(f"obsidian: feed-inbox を読めません {event.name}: {error}", file=sys.stderr)
+                print(f"vault: feed-inbox を読めません {event.name}: {error}", file=sys.stderr)
                 continue
             if not (isinstance(row, dict) and row.get("category") in ("期限", "通知", "結果")
                     and isinstance(row.get("notification_id"), str) and row["notification_id"].strip()
                     and isinstance(row.get("summary"), str)):
-                print(f"obsidian: feed-inbox の形式が不正です {event.name}", file=sys.stderr)
+                print(f"vault: feed-inbox の形式が不正です {event.name}", file=sys.stderr)
                 continue
             feed(hub, row["notification_id"], row["category"], row["summary"])
 

@@ -203,7 +203,7 @@ class CardTest(JudgmentBase):
             with self.subTest(new=new[:20]):
                 path = self.ws / "bad.md"
                 path.write_text(CARD.replace(old, new), encoding="utf-8")
-                self.assertEqual(self.cli("import", str(path), "--dir", str(self.ws))[0], 2)
+                self.assertEqual(self.cli("import", str(path), "--dir", str(self.ws))[0], 1)
         self.assertFalse((self.ws / "criteria").exists())
 
     def test_editing_an_approved_card_needs_a_new_approval(self):
@@ -289,7 +289,7 @@ class CardTest(JudgmentBase):
                 self.assertNotIn("## 承認済みの判断基準", text)
                 self.assertIn("## やり方", text)
                 self.assertIn("判断基準", err)
-                self.assertEqual(self.cli("approve", ident, "--dir", str(self.ws), "--reason", "x")[0], 2)
+                self.assertEqual(self.cli("approve", ident, "--dir", str(self.ws), "--reason", "x")[0], 1)
                 self.assertEqual(ledger.read_text(encoding="utf-8"), broken)
 
     def test_symlinks_are_not_followed(self):
@@ -301,13 +301,13 @@ class CardTest(JudgmentBase):
             self.skipTest(str(error))
         path = self.ws / "card.md"
         path.write_text(CARD, encoding="utf-8")
-        self.assertEqual(self.cli("import", str(path), "--dir", str(self.ws))[0], 2)
+        self.assertEqual(self.cli("import", str(path), "--dir", str(self.ws))[0], 1)
         self.assertEqual(list(outside.iterdir()), [])
 
     def test_unknown_ids_and_paths_are_refused(self):
         self.add()
         for ident in ("jc-000000000000", "../card", "card"):
-            self.assertEqual(self.cli("show", ident, "--dir", str(self.ws))[0], 2)
+            self.assertEqual(self.cli("show", ident, "--dir", str(self.ws))[0], 1)
 
     def test_approval_levels_do_not_change(self):
         policy = {"actions": {"hub.comment": "ask"}}

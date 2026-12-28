@@ -106,14 +106,16 @@ class PersonaReaderUpgradeTest(unittest.TestCase):
             old.write_bytes(b"shipped\r\n")
             new.write_bytes(b"shipped --read-only\n")
             fingerprint = hashlib.sha256(b"shipped\n").hexdigest()
-            with patch.object(setup_wizard, "PERSONA_LEGACY_READER", fingerprint):
-                self.assertEqual(setup_wizard.upgrade_persona_reader(new, old, True), "未設定")
-                self.assertEqual(old.read_bytes(), b"shipped\r\n")
-                self.assertEqual(setup_wizard.upgrade_persona_reader(new, old, False), "更新済")
-                self.assertEqual(old.read_bytes(), new.read_bytes())
-                old.write_bytes(b"custom")
-                self.assertEqual(setup_wizard.upgrade_persona_reader(new, old, False), "要確認")
-                self.assertEqual(old.read_bytes(), b"custom")
+            def upgrade(preview):
+                return setup_wizard.upgrade_safe_reader(new, old, preview, b"--read-only", fingerprint)
+
+            self.assertEqual(upgrade(True), "未設定")
+            self.assertEqual(old.read_bytes(), b"shipped\r\n")
+            self.assertEqual(upgrade(False), "更新済")
+            self.assertEqual(old.read_bytes(), new.read_bytes())
+            old.write_bytes(b"custom")
+            self.assertEqual(upgrade(False), "要確認")
+            self.assertEqual(old.read_bytes(), b"custom")
 
 
     def test_every_shipped_reader_without_safe_flag_is_known(self):
@@ -707,8 +709,8 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(help_proc.returncode, 0, help_proc.stderr)
         self.assertIn("check-source", help_proc.stdout)
         off = subprocess.run(cmd + ["prepare", "--kind", "today", "--dir", str(self.hub)], encoding="utf-8", capture_output=True, env=env)
-        self.assertEqual(off.returncode, 2)
-        self.assertIn("disabled", off.stderr)
+        self.assertEqual(off.returncode, 1)
+        self.assertIn("停止中", off.stderr)
         self.assertFalse((self.hub / ".goalie/today-pilot").exists())
         config["today_pilot"] = {"enabled": True, "private_hub": True, "sources": ["teams"]}
         original = json.dumps(config, ensure_ascii=False, indent=2)
@@ -2469,6 +2471,14 @@ class LegacyCleanupTests(unittest.TestCase):
             ({"command": sys.executable, "args": [goalie, "system", "derivatives", "run"]}, False),
             ({"command": f"{sys.executable} -B {goalie} posts check"}, False),
             ({"command": "goalie.cmd system derivatives run"}, False),
+            ({"command": sys.executable, "args": [goalie, "cycle", "--dir", "hub"]}, True),
+            ({"command": sys.executable, "args": [goalie, "status-page"]}, True),
+            ({"command": "goalie obsidian --dir hub"}, True),
+            ({"command": sys.executable, "args": ["/opt/goalie/knowledge_curate.py", "run"]}, True),
+            ({"command": sys.executable, "args": ["/opt/goalie/feed_events.py", "--dir", "hub", "stats"]}, True),
+            ({"command": sys.executable, "args": [goalie, "work", "cycle", "--dir", "hub"]}, False),
+            ({"command": sys.executable, "args": [goalie, "job", "status", "--dir", "hub"]}, False),
+            ({"command": sys.executable, "args": ["change-watch.pyz", "get", "--agent", "goalie", "event"]}, False),
         ]
         for step, retired in cases:
             with self.subTest(step=step):

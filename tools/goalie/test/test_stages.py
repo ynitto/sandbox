@@ -770,7 +770,7 @@ class SlowStageTests(unittest.TestCase):
         self.configure(posts={"public": ["C:/aggregated"], "me": ["にっと"]}, schedule={"intake": {"every_min": 1}})
         (_, _, _, rule), = self.configured_stages(self.ws, stages.read_config(self.ws))
         self.assertEqual(rule, {"every_min": 5})
-        self.assertEqual(commands, [["posts_mark", "--dir", str(self.ws), "run", "--me", "にっと"]])
+        self.assertEqual(commands, [["posts_mark", "run", "--dir", str(self.ws), "--me", "にっと"]])
         # 置き場所か本人の呼び名が無ければ段を作らない。旧の取り込み設定（teams など）は読まない。
         for posts in ({"me": ["にっと"]}, {"public": ["C:/aggregated"]}, {"teams": ["C:/raw"], "me": ["にっと"]}):
             self.configure(posts=posts)

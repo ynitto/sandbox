@@ -186,7 +186,7 @@ class CurateTests(unittest.TestCase):
         self.page("ok-page").write_bytes(bytes([255]))
         output = io.StringIO()
         with redirect_stdout(output):
-            kc.main(["--dir", str(self.ws), "run", "--audit-only"])
+            kc.main(["audit", "--dir", str(self.ws)])
         self.assertIn("監査と回答処理のみ", output.getvalue())
         self.assertIn("不明", output.getvalue())
         self.assertIn("次の探索は設定（schedule）", output.getvalue())
@@ -1020,7 +1020,7 @@ class CurateTests(unittest.TestCase):
         self.assertEqual(kc.warning_lines(self.ws), [f"- `{kc.LEDGER_WARNING}` 台帳破損（1 件）"])
         out = io.StringIO()
         with redirect_stdout(out):
-            self.assertEqual(kc.main(["--dir", str(self.ws), "run"]), kc.EXIT_ERROR)
+            self.assertEqual(kc.main(["curate", "--dir", str(self.ws)]), kc.EXIT_ERROR)
 
     # ------------------------------------------------------------ 非共有
 
@@ -1180,7 +1180,7 @@ class CurateTests(unittest.TestCase):
             self.page(name)
         self.index(names)
         with redirect_stdout(io.StringIO()):
-            self.assertEqual(kc.main(["--dir", str(self.ws), "run", "--max-pages", "5"]), 0)
+            self.assertEqual(kc.main(["curate", "--dir", str(self.ws), "--max-pages", "5"]), 0)
         self.assertEqual(self.ledger()["daily"]["pages"], 3)
         self.assertEqual(len(self.ledger()["targets"]), 3)
 
@@ -1796,7 +1796,7 @@ class CurateTests(unittest.TestCase):
         self.assertEqual(memory.read_bytes(), before[memory])
         for key, entry in entries.items():
             self.assertEqual(entry["tier"], "auto")
-            self.assertEqual(kc.main(["--dir", str(self.ws), "undo", key]), 0)
+            self.assertEqual(kc.main(["undo", "--dir", str(self.ws), key]), 0)
         self.assertEqual(before, self.wiki_snapshot())
 
     def test_bulk_learning_and_undo(self):

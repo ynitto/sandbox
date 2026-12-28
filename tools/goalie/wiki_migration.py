@@ -154,7 +154,7 @@ def discover(hub: Path, home: Path) -> Context:
         if vault is None and obsidian.get("vault"):
             vault = Path(obsidian["vault"]).expanduser()
         if obsidian.get("vault") and vault != Path(obsidian["vault"]).expanduser():
-            raise ValueError("エージェントと Goalie の Vault が異なります。誤移行を防ぐため先に確認してください")
+            raise ValueError("エージェントと goalie の Vault が異なります。誤移行を防ぐため先に確認してください")
         if wiki_root := current_root(skills.get("wiki-use", {}), obsidian):
             roots.append(wiki_root)
         if obsidian.get("vault"):
@@ -482,7 +482,7 @@ def build(ctx, target, stage, *, share):
         if updated != text:
             path.write_bytes(updated.encode("utf-8"))
             entries[relative] = file_hash(path)
-    # Preserve handwritten ignore rules, then add Goalie's private boundary.
+    # Preserve handwritten ignore rules, then add goalie's private boundary.
     posts.ensure_gitignore(stage, posts.WIKI_IGNORE)
     posts.ensure_gitignore(stage / "private", posts.INBOX_IGNORE)
     posts.ensure_gitignore(stage / "memory", posts.INBOX_IGNORE)
@@ -518,9 +518,9 @@ def changes_for(ctx, target, mapping, *, share=True):
     changes = {}
     config = object_at(ctx.hub / CONFIG)
     if config != ctx.config:
-        raise ValueError("Goalie の設定が変わりました。最初から確認してください")
+        raise ValueError("goalie の設定が変わりました。最初から確認してください")
     wiki_dir = target.relative_to(ctx.vault).as_posix()
-    # Only clients configured by Goalie. Preserve independent LTM stores.
+    # Only clients configured by goalie. Preserve independent LTM stores.
     for path, registry in ctx.registries.items():
         before = read_bytes(path)
         fresh = object_at(path, {})

@@ -1,6 +1,6 @@
 # DRAGON モデルをパーソナルエージェント／goalie に取り込む設計
 
-> 2026-12-23 更新: 権限判定と作法確認の失敗時の扱いは引き続き分離するが、Goalie 内の単一の Copilot フック入口に統合する。現行の設定は[ドメイン別CLI設計](2026-12-22-goalie-domain-cli.md)を参照。
+> 2026-12-23 更新: 権限判定と作法確認の失敗時の扱いは引き続き分離するが、Goalie 内の単一の Copilot フック入口に統合する。現行の設定は[ドメイン別CLI設計](2026-12-22-goalie-domain-cli.md)を参照。本文のコマンドは当時の名前で、今は `proposals` → `goalie proposal`、`approval-report` → `goalie policy report`、`harvest` → `goalie posts harvest`、`cycle` → `goalie work cycle`、`act`・`review` → `goalie goal act`・`goalie goal review`。
 
 > 作成 2026-12-14 ／ 状態：設計案（実装は本書の範囲外。コードは変更しない）
 > 前提資料: [パーソナルエージェント](../guides/personal-agent/README.md)、[goalie README](../../tools/goalie/README.md)、[投稿と Discovery の接続案（旧設計）](./2026-12-09-information-intake-discovery-design.md)、[Copilot / Kiro 使い分け設計](./2026-12-09-engine-allocation-design.md)、[フックでナレッジ系スキルとステートマシンを使わせる設計](./2026-12-10-hooks-knowledge-statemachine-design.md)
