@@ -346,6 +346,60 @@ class RepoSkillIdempotencyTest(unittest.TestCase):
             self.assertIn("new version", (folder / "SKILL.md").read_text())
             self.assertTrue(ie.lock_matches(agent, "demo", commit="b" * 40))
 
+    def test_obsidian_migrates_pinned_skills_even_with_current_lock(self):
+        head = "b" * 40
+        pinned = Path(ie.__file__).resolve().parents[2] / ".github/skills"
+        for agent in ie.AGENTS:
+            for name in ie.OBSIDIAN_SKILLS:
+                folder = ie.skill_dir(agent, name)
+                folder.mkdir(parents=True)
+                (folder / "SKILL.md").write_text("old")
+                (folder / "settings.json").write_text("custom")
+                memo = (pinned / name / "SOURCE.md").read_text(encoding="utf-8")
+                (folder / "SOURCE.md").write_bytes(memo.replace("\n", "\r\n").encode())
+            if agent == "kiro":
+                lock = {name: {"commit": head} for name in ie.OBSIDIAN_SKILLS}
+                (ie.agent_home(agent) / ie.LOCK_NAME).write_text(json.dumps(lock))
+
+        args = ["--agent", "all", "--keep-extra-files", "--only", "obsidian"]
+        with mock.patch.object(ie, "remote_head", return_value=head):
+            self.assertEqual(ie.main([*args, "--dry-run"]), 0)
+            self.assertEqual(self.fetches, 0)
+            for agent in ie.AGENTS:
+                self.assertTrue((ie.skill_dir(agent, "knap") / "SOURCE.md").exists())
+            self.assertEqual(ie.main(args), 0)
+            self.assertEqual(ie.main(args), 0)
+            self.assertEqual(self.fetches, len(ie.OBSIDIAN_SKILLS))
+        for agent in ie.AGENTS:
+            for name in ie.OBSIDIAN_SKILLS:
+                folder = ie.skill_dir(agent, name)
+                self.assertFalse((folder / "SOURCE.md").exists())
+                self.assertIn("hi", (folder / "SKILL.md").read_text())
+                self.assertEqual((folder / "settings.json").read_text(), "custom")
+                self.assertTrue(ie.lock_matches(agent, name, commit=head))
+
+    def test_obsidian_keeps_edited_source_and_skips_links(self):
+        folder = ie.skill_dir("copilot", "knap")
+        folder.mkdir(parents=True)
+        source = folder / "SOURCE.md"
+        memo = (Path(ie.__file__).resolve().parents[2] / ".github/skills/knap/SOURCE.md").read_bytes()
+        source.write_bytes(memo + b"notes")
+        args = ["--agent", "copilot", "--keep-extra-files", "--only", "knap"]
+        with mock.patch.object(ie, "remote_head", return_value="a" * 40):
+            self.assertEqual(ie.main(args), 0)
+        self.assertEqual(source.read_bytes(), memo + b"notes")
+        source.unlink()
+        target = self.home / "outside"
+        target.write_bytes(memo)
+        try:
+            source.symlink_to(target)
+        except OSError as exc:
+            self.skipTest(str(exc))
+        with mock.patch.object(ie, "remote_head", return_value="b" * 40):
+            self.assertEqual(ie.main(args), 0)
+        self.assertTrue(source.is_symlink())
+        self.assertEqual(target.read_bytes(), memo)
+
     def test_merge_refuses_linked_subfolder(self):
         folder = self.home / ".copilot/skills/demo"
         folder.mkdir(parents=True)

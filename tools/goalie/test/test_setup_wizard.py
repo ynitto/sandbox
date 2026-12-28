@@ -1134,6 +1134,10 @@ class SetupWizardTests(unittest.TestCase):
         self.assertFalse((self.home / ".kiro").exists())
         self.assertEqual(set(wizard.skill_homes.values()), {self.home / ".copilot", custom})
         self.assertEqual(len(wizard.external_skills), 12)
+        official = {"obsidian-markdown", "obsidian-bases", "json-canvas", "obsidian-cli",
+                    "obsidian-headless", "defuddle", "knap"}
+        self.assertTrue(official.issubset(wizard.external_skills))
+        self.assertNotIn("local_obsidian", setup_wizard.FIELDS)
         self.assertIn("graphify", wizard.external_skills)
         self.assertIn("playwright-cli", wizard.external_skills)
         for name, module, function in (("git-skill-manager", "registry", "_agent_home"),
@@ -1147,7 +1151,10 @@ class SetupWizardTests(unittest.TestCase):
                      "PYTHONIOENCODING": "utf-8"}, check=True)
             self.assertEqual(Path(result.stdout.strip()), custom)
         for home in wizard.skill_homes.values():
-            self.assertEqual(len(list((home / "skills").iterdir())), 12)
+            local = {path.name for path in (home / "skills").iterdir()}
+            self.assertEqual(len(local), 12)
+            self.assertIn("obsidian-use", local)
+            self.assertTrue(official.isdisjoint(local))
             registry = home / "skill-registry.json"
             data = setup_wizard.read_object(registry)
             data["skill_configs"]["persona-use"]["persona_home"] = "my-custom-location"
@@ -1268,8 +1275,7 @@ for name in sys.argv[5:]:
         with patch.object(shutil, "which", return_value=None):
             wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
         wizard.runner = runner
-        answers = (edit("routines", str(self.root / "routines")) + edit("codd-gate")
-                   + edit("obsidian-bases") + edit("local_obsidian") + [""])
+        answers = edit("routines", str(self.root / "routines")) + edit("codd-gate") + [""]
         screen = io.StringIO()
         with patch("builtins.input", side_effect=answers), redirect_stdout(screen):
             self.assertTrue(wizard.confirm_settings())
@@ -1283,12 +1289,12 @@ for name in sys.argv[5:]:
         self.assertEqual(self.snapshot(), before)
         wizard.read_only = False
         self.assertEqual(wizard.install_skills(), "済")
-        self.assertEqual(setup_wizard.read_object(lock), {"drawio": {}})
+        self.assertEqual(setup_wizard.read_object(lock), {"obsidian-bases": {}, "drawio": {}})
         skills = self.home / ".copilot/skills"
-        for name in ("git-skill-manager", "skill-selector", "agentic-search", "grill-with-docs",
-                     *setup_wizard.OBSIDIAN_SKILLS):
+        for name in ("git-skill-manager", "skill-selector", "agentic-search", "grill-with-docs", "obsidian-use"):
             self.assertTrue((skills / name / "SKILL.md").is_file(), name)
             self.assertFalse((self.home / ".kiro/skills" / name).exists())
+        self.assertFalse((skills / "obsidian-bases").exists())
         self.assertFalse((skills / "codd-gate").exists())
         with patch.object(subprocess, "run") as run:
             self.assertEqual(wizard.install_external_skills(), "対象なし")

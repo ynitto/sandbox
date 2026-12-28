@@ -79,7 +79,7 @@ change-watch と goalie は、いつも設定ルートの配下（`tools/change-
 | Obsidianに出す機能 | 出来事の一覧（10）、ナレッジのまとめ（新規）、今日のページ（16） |
 | 業務係 | 業務係を使う（6） |
 | 外部スキル | 外部から取得するスキルの選択・解除（0 で全解除） |
-| リポジトリ内スキル | 標準スキルの確認、補助スキルと Obsidian 固定版の選択・解除 |
+| リポジトリ内スキル | 標準スキルの確認、補助スキルの選択・解除 |
 
 **既定で24個のスキルを導入し、再実行時に更新します。** Copilot は `~/.copilot/skills/` に入れます。`KIRO_HOME` が設定されている場合はその配下の `skills/`、それ以外で `~/.kiro/` または PATH 上の `kiro-cli`・`kiro` を検出した場合は `~/.kiro/skills/` にも同じものを入れます。
 
@@ -92,8 +92,9 @@ change-watch と goalie は、いつも設定ルートの配下（`tools/change-
 
 「業務係を使う」で保存先を指定すると、手順の作成に使う `skill-selector` も入り、計25個になります。8 と 9 では番号をカンマで区切って複数選べます。選択は今回だけ有効です。外しても導入済みのスキルは削除しません。
 
-- リポジトリ内のスキルは手元の `.github/skills/` に合わせます。最新のリポジトリを取得してから実行してください。9 で Obsidian の固定版を選ぶと、公式7個はすべてリポジトリから入れます。
-- [外部スキルのインストーラー](../../../tools/skill-installer/README.md)は配布元の版と照合します。`playwright-cli` は npm、`graphify` は PyPI から CLI も導入・更新します。`codd-gate` の CLI や draw.io Desktop は別途導入してください。オフラインでは 8 で `0` を入力し、必要なら 9 で Obsidian 固定版を選びます。
+- `obsidian-use` などリポジトリ内のスキルは手元の `.github/skills/` に合わせます。最新のリポジトリを取得してから実行してください。
+- [外部スキルのインストーラー](../../../tools/skill-installer/README.md)は配布元の版と照合します。`playwright-cli` は npm、`graphify` は PyPI から CLI も導入・更新します。`codd-gate` の CLI や draw.io Desktop は別途導入してください。
+- Obsidian 公式7個は「8. 外部スキル」でのみ扱い、公式の [obsidianmd/obsidian-skills](https://github.com/obsidianmd/obsidian-skills) から取得します。オフラインでは 8 で `0` を入力すると、公式7個を含む外部スキルの導入・更新をスキップします。
 - `skill-registry.json` の既存値は保持し、必要な設定の不足分を補います。配布ファイル（`SKILL.md` やスクリプトなど）は手編集したものも更新対象です。手元だけにある設定ファイルはコピー時に削除しません。
 - 確認（2）は書き込みや外部への照会を行いません。外部スキルは各フォルダの `SKILL.md` の有無で確認します。
 

@@ -26,6 +26,7 @@ sandbox リポジトリの install.py の「外部ツール」部分（手順 7�
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -593,6 +594,20 @@ def fetch_repo_path(repo: str, branch: str, path: str, ctx: Ctx, commit: str | N
     return base / path
 
 
+def has_pinned_obsidian_source(folder: Path) -> bool:
+    """固定版 9c9560a の配布時の出典メモだけを識別する。個人の追記やリンクは残す。"""
+    path = folder / "SOURCE.md"
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+            return False
+        # 7本で異なる取得元のフォルダ名と、チェックアウト時の改行を揃える。
+        text = path.read_text(encoding="utf-8").replace(f"/{folder.name}/", "/{name}/")
+    except (OSError, UnicodeDecodeError):
+        return False
+    return hashlib.sha256(text.encode()).hexdigest() == "24e609a00c5a72ddc4efee6b5ea04ad680c56da096f239e4e534e2bac39eb331"
+
+
 def install_repo_skill(spec: dict[str, str], ctx: Ctx) -> bool:
     name = spec["name"]
     targets = [a for a in ctx.agents if a in spec.get("agents", AGENTS)]
@@ -600,6 +615,7 @@ def install_repo_skill(spec: dict[str, str], ctx: Ctx) -> bool:
     if key not in ctx._head_cache:  # 同じリポジトリの複数スキルで照会を 1 回にする
         ctx._head_cache[key] = remote_head(*key)
     latest = ctx._head_cache[key]
+    migrate_obsidian = ctx.keep_extra_files and spec.get("group") == "obsidian"
     todo = []
     for agent in targets:
         installed = (skill_dir(agent, name) / "SKILL.md").is_file()
@@ -611,6 +627,9 @@ def install_repo_skill(spec: dict[str, str], ctx: Ctx) -> bool:
             todo.append(agent)
         elif latest is None:
             log(f"✓ {agent}: 導入済み（配布元を確かめられないため現状維持）")
+        elif migrate_obsidian and has_pinned_obsidian_source(skill_dir(agent, name)):
+            log(f"{agent}: Obsidian 固定版の出典が残っているため公式版を再配置")
+            todo.append(agent)
         elif recorded == latest:
             log(f"✓ {agent}: 最新 ({latest[:7]})")
         else:
@@ -638,10 +657,13 @@ def install_repo_skill(spec: dict[str, str], ctx: Ctx) -> bool:
             shutil.copy2(license_src, src / "LICENSE")
         for agent in todo:
             notes = place_skill(src, name, agent, ctx)
+            dest = skill_dir(agent, name)
+            if migrate_obsidian and not (src / "SOURCE.md").exists() and has_pinned_obsidian_source(dest):
+                (dest / "SOURCE.md").unlink()
             save_lock_entry(agent, name, {"repo": spec["repo"], "path": spec["path"],
                                           "commit": latest}, ctx)
             extra = f"（{'、'.join(notes)}）" if notes else ""
-            log(f"✓ {agent}: {skill_dir(agent, name)}{extra}")
+            log(f"✓ {agent}: {dest}{extra}")
         return True
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
         log(f"✗ {name} の取得・配置に失敗: {exc}")

@@ -57,11 +57,8 @@ LOCAL_SKILL_FIELDS = {
     "commit-pr-writer": ("commit-pr-writer", "夜間メニューで変更履歴の下書きを作ります。"),
     "doc-drift-detector": ("doc-drift-detector", "文書とコードの食い違いを調べます。"),
     "codd-gate": ("codd-gate", "文書・コード・テストの整合を検査します。CLI は別途必要です。"),
-    "local_obsidian": ("Obsidian 公式7個", "リポジトリに収録した固定版を使います。"),
 }
 LOCAL_SKILLS = tuple(LOCAL_SKILL_FIELDS)
-OBSIDIAN_SKILLS = ("obsidian-markdown", "obsidian-bases", "json-canvas", "obsidian-cli",
-                   "obsidian-headless", "defuddle", "knap")
 WIKI_DIRS = ("memory", "atom", "topic", "memo", "shared", "meta")
 REPORT_HEADING = "# パーソナルエージェント初期設定レポート\n"
 
@@ -823,7 +820,7 @@ class Wizard:
         self.picked_wiki: str | None = None
         self.test_request = bool(getattr(args, "test_request", False))
         self.external_skills = list(getattr(args, "external_skills", EXTERNAL_SKILLS))
-        self.local_skills = [key for key in LOCAL_SKILLS if key != "local_obsidian"]
+        self.local_skills = list(LOCAL_SKILLS)
         self.knowledge_wiki: Path | None = None
         self.vault: Path | None = None
         self.sources: dict[str, str] = {}
@@ -1124,8 +1121,7 @@ class Wizard:
                 "obsidian": vault.as_posix() if vault else "未選択（選んでください）",
                 "wiki_dir": self.wiki_dir,
                 "routines": self.routine_folder.as_posix() if self.routine_folder else "使わない",
-                **{name: ("固定版を使用" if "local_obsidian" in self.local_skills and name in OBSIDIAN_SKILLS else
-                          "選択中" if name in self.external_skills else "未選択") for name in EXTERNAL_SKILLS},
+                **{name: ("選択中" if name in self.external_skills else "未選択") for name in EXTERNAL_SKILLS},
                 **{name: ("選択中" if name in self.local_skills else "未選択") for name in LOCAL_SKILLS},
                 "posts_me": ", ".join(self.posts_me) or "未設定（印付けをしない）",
                 **{key: "; ".join(path.as_posix() for path in self.posts_places[key]) or "未指定"
@@ -1177,7 +1173,7 @@ class Wizard:
                 f"呼び名{'あり' if self.posts_me else 'なし'}、{rows['posts_sources']}、非共有をCopilotに{rows['posts_copilot']}",
                 f"一覧 {rows['feed']}、まとめ {rows['digest']}、今日 {rows['today']}",
                 rows["routines"],
-                "、".join(self.selected_external_skills()) or "選択なし",
+                "、".join(self.external_skills) or "選択なし",
                 f"自動 {len(self.default_local_skills())}個、追加 "
                 + ("、".join(FIELDS[key][0] for key in self.local_skills) or "なし"),
             ]
@@ -1268,9 +1264,6 @@ class Wizard:
         elif key == "routines":
             self.pick("routines", "業務係ワークスペース", [self.root / "routines"], "使わない")
         elif key in EXTERNAL_SKILLS or key in LOCAL_SKILLS:
-            if key in OBSIDIAN_SKILLS and "local_obsidian" in self.local_skills:
-                print(f"配布元の版を使うには {item('local_obsidian')} で固定版を解除してください。")
-                return
             selected = self.external_skills if key in EXTERNAL_SKILLS else self.local_skills
             if key in selected:
                 selected.remove(key)
@@ -2555,10 +2548,7 @@ class Wizard:
         if vault is None:
             raise ValueError("Obsidian の vault を選んでください")
         preview = self.read_only
-        extra = [name for name in self.local_skills if name != "local_obsidian"]
-        if "local_obsidian" in self.local_skills:
-            extra.extend(OBSIDIAN_SKILLS)
-        skills = (*self.default_local_skills(), *extra)
+        skills = (*self.default_local_skills(), *self.local_skills)
         required = [source / name / "SKILL.md" for name in skills]
         required.append(source / "git-skill-manager/scripts/registry.py")
         if self.routine_folder:
@@ -2602,16 +2592,6 @@ class Wizard:
             self.skill_directory(agent)
             skills_dir = agent / "skills"
             self.skill_directory(skills_dir)
-            if "local_obsidian" in self.local_skills and not preview:
-                # 固定版へ切り替えた後に、以前の配布元の版を「最新」と誤認させない。
-                lock = agent / "external-skills.lock.json"
-                if lock.is_symlink():
-                    raise ValueError(f"外部スキルの版の記録にリンクは使えません ({lock})")
-                versions = read_object(lock, {})
-                if versions.keys() & set(OBSIDIAN_SKILLS):
-                    for name in OBSIDIAN_SKILLS:
-                        versions.pop(name, None)
-                    self.runner.write_export_json(lock, versions)
             for name in skills:
                 if not self.copy_skill(source / name, skills_dir / name):
                     ready = False
@@ -2623,13 +2603,8 @@ class Wizard:
             return "未設定"
         return "済"
 
-    def selected_external_skills(self) -> list[str]:
-        # 同じスキルを固定版と配布元の最新版で交互に上書きしない。
-        pinned = OBSIDIAN_SKILLS if "local_obsidian" in self.local_skills else ()
-        return [name for name in self.external_skills if name not in pinned]
-
     def install_external_skills(self) -> str:
-        names = self.selected_external_skills()
+        names = self.external_skills
         if not names:
             return "対象なし"
         manifests = []
@@ -3057,7 +3032,7 @@ class Wizard:
         self.step("10. Copilot 自動実行", self.copilot)
         self.step("11. Power Automate", self.power_automate)
         self.step("12. スキルのインストール・更新", self.install_skills)
-        if self.selected_external_skills():
+        if self.external_skills:
             self.step("12a. 外部スキル", self.install_external_skills)
         self.step("13. 業務係・Discovery", self.routines)
         self.step("14. 実行先切替・Kiro 判断工程", self.engine_setup)
