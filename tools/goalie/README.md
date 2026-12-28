@@ -109,6 +109,22 @@ Obsidian の vault は必ず使います。アプリ設定から自動検出し�
 2. 単独の目標を運用する場合は、[gitlab-issue-hub-agent](../change-watch/agents/gitlab-issue-hub-agent/README.md) を入れて、
    ハブの issue を決めます（その README の「入れ方」の 1〜5）。ハブの issue の通知をオンにしておくと、報告と質問がメールで届きます。
 
+### Git から goalie を自動更新する
+
+1. 信頼できるリポジトリを更新専用の固定フォルダ（例 `C:/work/sandbox`）に clone します。設定ルートとハブはその外に置き、Dagu を動かすユーザーで、更新したいブランチの `git pull --ff-only` が入力なしで成功することを確認します。
+2. その clone のルートで `python tools/goalie/setup_wizard.py` を一度実行し、対象ハブの通常設定を保存します。既存環境でもこの手順で更新元が記録されます。生成された `agent-batch.yaml` を Dagu に登録済みなら、DAG の追加や書き換えは不要です。
+3. ハブの `.goalie/config/goalie.json` の最上位に次の項目を追加します。既定は無効です。
+
+```json
+"auto_update": {"enabled": true}
+```
+
+毎日 06:00（現地時刻）から 12 時間以内に、`agent-batch` の順番が来たら現在のブランチの追跡先から早送りで更新します。時刻を変える場合は既存の `schedule` 内に例えば `"auto_update": {"at": "05:00", "grace_hours": 6}` を追加します。停止するときは最上位の `auto_update.enabled` を `false` にします。
+
+- pull が成功したら、変更がない日も取得先のウィザードを前回のハブ・Vault・Dagu フォルダ・リポジトリ内スキルの選択で非対話実行します。外部スキルや外部 CLI のインストールは行いません。更新中の `goalie run` は終了コード 3 で次の巡回に譲ります。
+- 未コミットの変更（未追跡ファイルを含む）、未送信のコミット、履歴の分岐、認証エラーがある場合はウィザードを起動しません。失敗時は同じ時刻枠で最大 3 回まで試みます。ウィザードが途中で失敗しても Git や配置済みファイルは巻き戻しません。
+- `python tools/goalie/goalie.py run --dir C:/work/hub --show` の `auto_update` と Dagu の実行ログで結果を確認します。ウィザードが正常終了しても、手編集した設定の `.new` や診断で確認が必要な項目が残ることがあります。ハブの `setup-report.md` も確認してください。
+
 ## ワークスペースを作る
 
 ワークスペース内の仕事は、Copilot の自動実行、Dagu の巡回、runner の受け箱、共通の `policy.json` を共有します。
@@ -1462,7 +1478,7 @@ python goalie.py run --dir C:/work/hub --show   # 段ごとの前回・次回・
 - `run` は段の表を見て、番が来た段を呼ぶだけです。段の中身や Obsidian は知りません。毎分の段は `vault import → system derivatives run --if-due → proposal import-decisions/export → work cycle → jobs → vault export → vault today-sync（有効時）` の固定の順で、1 つの段が失敗してもほかの段は動きます（`system derivatives run --if-due` は派生物の出典の棚卸しで、前回の完走から 24 時間たったとき、未完走の続きがあるとき、共有側の残存・反映待ち・停止失敗が残っているときに 1 区切り進めます）。印付けや harvest などのバッチの段は待ちません。
 - 通常のフィード・提案ノートに書くのは vault の段です（[「今日」](../../docs/guides/personal-agent/README.md#今日)の共通ホーム `agent/today.md` では、毎分の vault today-sync が候補・承認・結果の領域を更新します）。`goalie vault import` が Vault の操作（判定・承認・依頼・出来事の選択）をハブに取り込み、`goalie vault export` がハブの状態を Vault に書きます。
 - 本人は `agent/today.md` の Meta Bind 操作で、元スレッド確認後に「未対応を確認」「返信済み」「対応済み」を記録し、未対応なら更新後に OK できます。受付・実行中の「取り消す」も次の `vault today-sync` が反映します。毎分の agent-cycle の「今日」はこのコマンド一つでノートの操作、処理、表示更新まで行います。新規候補のモデル依頼だけ既定15分間隔です。ボタンを使えないとき、`goalie proposal check-source --dir HUB --kind today ID VERSION --outcome open|replied|done` は、本人が元の会話を確認したことを記録します。`goalie request --dir HUB cancel REQUEST_ID` は依頼の取消です。対象は現在「今日」の依頼に限り。`job` は受け箱の実行用、`work` はワークスペースや Issue の確認用で、依頼の操作とは別です。
-- `batch` の段は `marking`（印付け）・`feed_triage`（振り分けと、`goalie knowledge digest` のナレッジのまとめ）・`knowledge_curate`（`goalie knowledge curate`。ナレッジの整理の探索・再訪。既定で有効）・`knowledge_curate_audit`（`goalie knowledge audit`。共有境界の監査と回答処理。15 分ごと）・`harvest`（`goalie posts harvest`）・`derivatives`（`goalie system derivatives run`。派生物の出典照合）です。段の名前と `schedule` のキーは以前のままです。片付けの段はありません。番が来た段のうち前の回と違う種類を優先し、1 回に 1 件だけ前景で動かします。番が無ければすぐ終わります。harvest は目標ごとに 1 件です。
+- `batch` の段は `marking`（印付け）・`feed_triage`（振り分けと、`goalie knowledge digest` のナレッジのまとめ）・`knowledge_curate`（`goalie knowledge curate`。ナレッジの整理の探索・再訪。既定で有効）・`knowledge_curate_audit`（`goalie knowledge audit`。共有境界の監査と回答処理。15 分ごと）・`harvest`（`goalie posts harvest`）・`derivatives`（`goalie system derivatives run`。派生物の出典照合）・`auto_update`（[Git からの自動更新](#git-から-goalie-を自動更新する)、任意）です。段の名前と `schedule` のキーは以前のままです。片付けの段はありません。番が来た段のうち前の回と違う種類を優先し、1 回に 1 件だけ前景で動かします。番が無ければすぐ終わります。harvest は目標ごとに 1 件です。
 - 「今日」では、根拠を確認できた候補のうち、却下もジョブ化もされていないものが `today_pilot.max_unacted_offers`（既定 5、整数 0〜80）に達すると、新規候補の生成を停止し、`agent/today.md` に停止中と表示します。
   表示枠を超えた候補も数えます。停止中は 1 日の生成枠を消費せず、未対応が上限を下回ると生成を再開します。0 でこの制限を無効にできます。
 - 前の回が動いている間に来た回は Dagu が飛ばし、手で重ねて起動しても 2 つ目は何もしません。時間切れで止められた段は、次の回が「結果不明」として記録し、番の規則でやり直します。外へ依頼を出す段（印付け）は送る前に「この ID で送る」を記録し、次の回に受け箱を照合するので、同じ依頼を二重に置きません。
@@ -1473,7 +1489,8 @@ python goalie.py run --dir C:/work/hub --show   # 段ごとの前回・次回・
   - `knowledge_curate_audit`（共有境界の監査と回答処理）は 15 分ごとに固定され、`schedule` では変更できません。
   - `harvest` は毎日 `["06:00", "13:00", "20:00"]`。
   - `derivatives` は毎日 `"04:30"` に派生物の出典の全件照合を開始します。
-- 時刻の段は逃した枠を重ねて回さず、6 時間以内なら直近の枠を 1 回だけ動かします。`at` には時刻 1 つの文字列も書けます（`"HH:MM"`、時は 0〜23、分は 0〜59）。成功した時刻より前の枠は、規則を変えた直後や時計を戻したときもやり直しません。`every_min` の段は時計を戻した直後に 1 回すぐ動きます。`every_min` と `at` を両方書いたときは `every_min` を使います。
+  - `auto_update` は有効にした場合だけ毎日 `"06:00"`、猶予 12 時間です。
+- 時刻の段は逃した枠を重ねて回さず、猶予内（通常 6 時間）なら直近の枠を 1 回だけ動かします。`at` には時刻 1 つの文字列も書けます（`"HH:MM"`、時は 0〜23、分は 0〜59）。成功した時刻より前の枠は、規則を変えた直後や時計を戻したときもやり直しません。`every_min` の段は時計を戻した直後に 1 回すぐ動きます。`every_min` と `at` を両方書いたときは `every_min` を使います。
 - 明示した規則は既定値で補いません。規則が不正な段（規則が `[]`・`null`・`false`・`{}`、`every_min` も `at` もない、`at` が空、`"24:00"`、数でない `every_min`・`grace_hours` など）は、その段だけを `batch.json` に「設定不正」の失敗として残し、ほかの段は続けます（同じ理由の間は連続失敗を毎分は数えません。直せば通常どおり番になります）。記録は毎分の段が `.goalie/schedule.json`（`run` だけが書く）、バッチの段が `.goalie/batch.json`（`batch` だけが書く）です。待った秒数と動いた秒数も残します。
 - 次の番を決めるのは `batch.json` だけです。これとは別に、`batch` が実際に動かした段の開始と終了を `.goalie/batch-runs/YYYY-MM-DD.jsonl`（置き場所を移行したハブでは `.goalie/log/batch-runs/`。日付ごと、30 日分。ルーチンの実行記録 `.goalie/runs/` とは別）に 1 行ずつ足していき、あとから何をしたかを確かめられます。番の段が無い回は残しません。設定不正は理由が変わったときだけ 1 行残します。各行に残すのは段・時刻・結果・秒数と決まった結果の区分だけで、理由の文やファイル名は残しません。この履歴を書けなくても `batch` は止まりません。`run --show` は段ごとの状態に加えて、直近 24 時間のバッチの結果ごとの回数（成功・対象なし・再試行・失敗・結果不明）と直近の実行数件を表示します。開始だけで終了の記録が無い実行は「結果不明」として数えます（いま動いている実行は除く）。
 - バッチの段を足すとき（Redmine の取り込みなど）は段の表に足すだけで、agent-batch の DAG は変えません。

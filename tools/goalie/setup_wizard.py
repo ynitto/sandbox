@@ -38,7 +38,7 @@ GOALIE_MODULES = (
     "goalie.py", "setup_wizard.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
     "personal_ops.py", "posts.py", "posts_mark.py", "feed_events.py",
-    "stages.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py", "knowledge_digest.py",
+    "stages.py", "auto_update.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py", "knowledge_digest.py",
     "knowledge_curate.py", "feed_switch.py", "derivatives.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py", "layout.py", "report_ticket.py",
     "machine_steps.py", "check_gate.py", "execution_exceptions.py", "criteria.py", "judgment_review.py",
@@ -2992,6 +2992,10 @@ class Wizard:
         if not self.read_only:
             # DAG と作法フックに埋め込む Python。drift が同じ内容を再現するために記録する。
             self.settings["python"] = str(self.python)
+            # 配置したコピーからも、初期設定に使った clone と選択内容を特定できるようにする。
+            self.settings["update_source"] = str(REPO)
+            self.settings["update_vault"] = str(self.vault)
+            self.settings["local_skills"] = self.local_skills
             for key, path in (("goalie_path", self.goalie_path), ("change_watch_path", self.change_watch)):
                 self.settings[key] = str(path)
                 # 以前の「既存を使う」の記録は使わない。
