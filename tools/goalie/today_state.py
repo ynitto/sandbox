@@ -82,6 +82,15 @@ class TodayState:
             row = db.execute("SELECT members FROM thread_snapshots WHERE revision=?", (revision,)).fetchone()
             return json.loads(row[0]) if row else None
 
+    def scopes_ready(self) -> bool:
+        with self._transaction(write=False) as db:
+            return db.execute("SELECT 1 FROM initial_scopes LIMIT 1").fetchone() is not None
+
+    def remember_scopes(self, scopes) -> None:
+        with self._transaction() as db:
+            db.executemany("INSERT OR IGNORE INTO initial_scopes VALUES (?)",
+                           [(key,) for key in scopes])
+
     def initial_items(self, items, committed):
         """初回に見た古い版だけを除く。全件を小さな候補 JSON に書かない。"""
         with self._transaction() as db:

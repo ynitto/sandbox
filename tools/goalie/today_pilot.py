@@ -238,6 +238,15 @@ class Pilot:
             initial.append((posts.scope_key(item["identity"]), ref, item["scan_revision"],
                             ref not in prior and posts.initial_backlog(item, horizon)))
         state = self.state()
+        # 更新前の台帳には SQLite の初回範囲が無い。記録済みの投稿から既知の範囲を戻す。
+        if (prior or cat["rows"] or cat.get("collected_batch")) and not state.scopes_ready():
+            used = set(prior)
+            for row in cat["rows"].values():
+                used.update(row.get("source_ids") or ())
+            restored = {posts.scope_key(item["identity"]) for item in items
+                        if candidates.source_key(item) in used}
+            # 範囲を復元できないときは、古い一般投稿を初回履歴として隠さない。
+            state.remember_scopes(restored or {scope for scope, *_ in initial})
         ignored = state.initial_items(initial, prior)
         # 基準を撤回した未依頼の候補は選び直す。既に実行・見送り・対応済みの分は再起案しない。
         stale = [r for r in cat["rows"].values() if self._criteria_current(r) is False]
@@ -410,11 +419,24 @@ class Pilot:
         if "contract" not in data:  # 更新前の prepare には SQLite への反映がない
             state.initial_items([], cat["revisions"])
         resolved = state.dismissed() | {(j.candidate_id, j.version) for j in state.jobs() if j.status in TERMINAL}
+        handled = state.dismissed() | {(j.candidate_id, j.version) for j in state.jobs()}
+        evidence = self._read_evidence()
         before = {}
         for key, row in cat["rows"].items():
-            if self._known_change(row["source_revisions"], current) or self._criteria_current(row) is False:
+            changed = self._known_change(row["source_revisions"], current)
+            stale = self._criteria_current(row) is False
+            if changed or stale:
                 state.observe(key, "!changed", False, False)
-            elif (key, row["version"]) not in resolved:
+            if changed:
+                continue
+            if stale:
+                # 上限で今回のバッチに入らなかった未対応の候補は、実際に選び直すまで残す。
+                if ((row["candidate_id"], row["version"]) not in handled
+                        and not today_view.handled_for_kind(row, evidence)
+                        and not all(ref in revision for ref in row["source_ids"])):
+                    before[key] = row
+                continue
+            if (key, row["version"]) not in resolved:
                 before[key] = row
         if data.get("contract") == 2:
             for row in checked:
