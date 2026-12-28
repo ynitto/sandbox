@@ -64,7 +64,7 @@ class TodayState:
             active = db.execute("SELECT 1 FROM jobs WHERE candidate_id=? AND version=?",
                                 (candidate_id, version)).fetchone()
             if active is not None:
-                raise StateError("a job already exists for this candidate")
+                raise StateError("この候補の依頼は既にあります")
             db.execute("INSERT OR IGNORE INTO dismissed VALUES (?, ?)", (candidate_id, version))
 
     @contextmanager
@@ -84,24 +84,24 @@ class TodayState:
     @staticmethod
     def _required(value: str, name: str) -> None:
         if not isinstance(value, str) or not value.strip():
-            raise StateError(f"{name} must be nonempty text")
+            raise StateError(f"{name} には空でない文字列を指定してください")
 
     @staticmethod
     def _guard(db, candidate_id, version, kind) -> None:
         row = db.execute("SELECT * FROM sources WHERE candidate_id=?", (candidate_id,)).fetchone()
         if row is None or row["version"] != version:
-            raise StateError("candidate version is no longer current")
+            raise StateError("候補の版が今の版と違います")
         if not (row["fresh"] and row["verified"]):
-            raise StateError("source must be fresh and verified")
+            raise StateError("元の投稿を確認し直してください")
         if kind == "reply" and row["withdrawn"]:
-            raise StateError("reply is no longer needed")
+            raise StateError("返信は不要になりました")
 
     def observe(self, candidate_id: str, version: str, fresh: bool, verified: bool,
                 withdrawn: bool = False) -> None:
         self._required(candidate_id, "candidate_id")
         self._required(version, "version")
         if not all(type(value) is bool for value in (fresh, verified, withdrawn)):
-            raise StateError("source flags must be boolean")
+            raise StateError("元の投稿の状態は true か false で指定してください")
         with self._transaction() as db:
             db.execute("""INSERT INTO sources VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT(candidate_id) DO UPDATE SET version=excluded.version, fresh=excluded.fresh,
@@ -115,7 +115,7 @@ class TodayState:
     def _get(db, job_id: str) -> Job:
         row = db.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
         if row is None:
-            raise StateError("unknown job")
+            raise StateError("依頼 ID がありません")
         return Job(**dict(row))
 
     def get(self, job_id: str) -> Job:
@@ -135,18 +135,18 @@ class TodayState:
         self._required(version, "version")
         self._required(prompt, "prompt")
         if kind not in ("reply", "investigate"):
-            raise StateError("unsupported kind; only local reply or investigation drafts are allowed")
+            raise StateError("未対応の種類です。作れるのは返信案と調査だけです")
         with self._transaction() as db:
             if db.execute("SELECT 1 FROM dismissed WHERE candidate_id=? AND version=?",
                           (candidate_id, version)).fetchone():
-                raise StateError("candidate was dismissed")
+                raise StateError("見送った候補です")
             row = db.execute("SELECT * FROM jobs WHERE candidate_id=? AND version=? AND kind=?",
                              (candidate_id, version, kind)).fetchone()
             if row is not None:
                 if row["status"] == "cancelled":
-                    raise CancelledApprovalError("approval was cancelled; this version cannot be re-used")
+                    raise CancelledApprovalError("承認を取り消した版は使えません")
                 if row["prompt"] != prompt:
-                    raise StateError("approved prompt differs from this prompt")
+                    raise StateError("承認した指示と内容が違います")
                 return Job(**dict(row))
             self._guard(db, candidate_id, version, kind)
             job_id = uuid.uuid4().hex
@@ -158,7 +158,7 @@ class TodayState:
         with self._transaction() as db:
             job = self._get(db, job_id)
             if job.status != "queued":
-                raise StateError("only queued jobs can start")
+                raise StateError("開始できるのは待機中の依頼だけです")
             self._guard(db, job.candidate_id, job.version, job.kind)
             db.execute("UPDATE jobs SET status='running' WHERE job_id=?", (job_id,))
             return self._get(db, job_id)
@@ -167,7 +167,7 @@ class TodayState:
         """Return a failed or lost run to the queue; the approval itself is unchanged."""
         with self._transaction() as db:
             if self._get(db, job_id).status != "running":
-                raise StateError("only running jobs can be requeued")
+                raise StateError("待機に戻せるのは実行中の依頼だけです")
             db.execute("UPDATE jobs SET status='queued' WHERE job_id=?", (job_id,))
             return self._get(db, job_id)
 
@@ -176,11 +176,11 @@ class TodayState:
         with self._transaction() as db:
             job = self._get(db, job_id)
             if job.status not in ("running", "published"):
-                raise StateError("only a running job can publish a local result")
+                raise StateError("結果を記録できるのは実行中の依頼だけです")
             self._guard(db, job.candidate_id, job.version, job.kind)
             if job.status == "published":
                 if job.result != result:
-                    raise StateError("result differs from the published result")
+                    raise StateError("記録済みの結果と内容が違います")
                 return job
             db.execute("UPDATE jobs SET status='published', result=? WHERE job_id=?", (result, job_id))
             return self._get(db, job_id)
@@ -191,7 +191,7 @@ class TodayState:
             if job.status == "cancelled":
                 return job
             if job.status not in ("queued", "running"):
-                raise StateError("only a queued or running job can stop")
+                raise StateError("止められるのは待機中か実行中の依頼だけです")
             db.execute("UPDATE jobs SET status='cancelled', result=NULL WHERE job_id=?", (job_id,))
             db.execute("INSERT INTO job_stops VALUES (?, ?)", (job_id, reason))
             return self._get(db, job_id)
@@ -207,6 +207,6 @@ class TodayState:
             if job.status == "done":
                 return job
             if job.status != "published":
-                raise StateError("only a published local result can be marked done")
+                raise StateError("確認済みにできるのは結果を記録した依頼だけです")
             db.execute("UPDATE jobs SET status='done' WHERE job_id=?", (job_id,))
             return self._get(db, job_id)

@@ -668,8 +668,8 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(help_proc.returncode, 0, help_proc.stderr)
         self.assertIn("check-source", help_proc.stdout)
         off = subprocess.run(cmd + ["prepare", "--kind", "today", "--dir", str(self.hub)], encoding="utf-8", capture_output=True, env=env)
-        self.assertEqual(off.returncode, 2)
-        self.assertIn("disabled", off.stderr)
+        self.assertEqual(off.returncode, 1)
+        self.assertIn("停止中", off.stderr)
         self.assertFalse((self.hub / ".goalie/today-pilot").exists())
         config["today_pilot"] = {"enabled": True, "private_hub": True, "sources": ["teams"]}
         original = json.dumps(config, ensure_ascii=False, indent=2)
@@ -2631,6 +2631,14 @@ class LegacyCleanupTests(unittest.TestCase):
             ({"command": sys.executable, "args": [goalie, "system", "derivatives", "run"]}, False),
             ({"command": f"{sys.executable} -B {goalie} posts check"}, False),
             ({"command": "goalie.cmd system derivatives run"}, False),
+            ({"command": sys.executable, "args": [goalie, "cycle", "--dir", "hub"]}, True),
+            ({"command": sys.executable, "args": [goalie, "status-page"]}, True),
+            ({"command": "goalie obsidian --dir hub"}, True),
+            ({"command": sys.executable, "args": ["/opt/goalie/knowledge_curate.py", "run"]}, True),
+            ({"command": sys.executable, "args": ["/opt/goalie/feed_events.py", "--dir", "hub", "stats"]}, True),
+            ({"command": sys.executable, "args": [goalie, "work", "cycle", "--dir", "hub"]}, False),
+            ({"command": sys.executable, "args": [goalie, "job", "status", "--dir", "hub"]}, False),
+            ({"command": sys.executable, "args": ["change-watch.pyz", "get", "--agent", "goalie", "event"]}, False),
         ]
         for step, retired in cases:
             with self.subTest(step=step):

@@ -1,6 +1,9 @@
 "use strict";
 
 const { maskSecrets } = require("./mask");
+const { reflow, stripEmoji, normalizeBullets, normalizeSpaces, removeDecorativeRules,
+  removeGutter, removeDuplicateProse, mapProseLinks } = require("./agent-text");
+const { cleanLink } = require("./one-step-text");
 
 const CLEANERS = Object.freeze([
   { id: "auto", label: "おまかせ", key: "Shift+Enter" },
@@ -10,6 +13,14 @@ const CLEANERS = Object.freeze([
   { id: "emphasis", label: "強調だけ外す" },
   { id: "indent", label: "インデントをそろえる" },
   { id: "blank-lines", label: "空行を取り除く" },
+  { id: "reflow", label: "改行位置を整える" },
+  { id: "emoji", label: "絵文字を取り除く" },
+  { id: "bullets", label: "箇条書き記号をそろえる" },
+  { id: "spaces", label: "余分なスペースを取り除く" },
+  { id: "decorative-rules", label: "装飾罫線を取り除く" },
+  { id: "gutter", label: "行番号を取り除く" },
+  { id: "duplicate-prose", label: "重複する行・段落を取り除く" },
+  { id: "tracking", label: "リンクの追跡情報を取り除く" },
   { id: "join", label: "改行をつなげる" },
   { id: "comma", label: "カンマでつなげる" },
   { id: "quote", label: "引用にする" },
@@ -31,7 +42,7 @@ const DEFAULT_PROMPTS = Object.freeze([
 // The lookahead stops a long run of marks on the last line from being retried at every length.
 const FENCE = /^([ \t]*)(?=[^\n]*\n)(`{3,}|~{3,})[^\n]*\n(?:([\s\S]*?)\n)??[ \t]*\2[`~]*[ \t]*$/gm;
 const INLINE_CODE = /(?<!`)(`+)(?!`)([^\n]*?[^`\n])\1(?!`)/g;
-const URL = /https?:\/\/[^\s<>"'|[\]（）「」『』【】。、！？]+/g;
+const URL = /https?:\/\/[^\s<>"'|[\]（）「」『』【】〔〕［］｛｝。、，．！？：；]+/gi;
 
 // Where an address ends: before a ")" it did not open, and before Markdown closers and punctuation that follow it.
 function addressEnd(url, highlighted = true) {
@@ -49,7 +60,7 @@ function addressEnd(url, highlighted = true) {
 }
 
 // Symbols inside code and URLs are data, not decoration. NUL cannot occur in a clip that can be pasted.
-function outsideCode(text, action, restoreCode = (code) => code) {
+function outsideCode(text, action, restoreCode = (code) => code, transformUrl = (url) => url) {
   const kept = [];
   const indexes = new Map();
   // Equal values share a number, so a link whose label is its own address can be recognised.
@@ -59,10 +70,14 @@ function outsideCode(text, action, restoreCode = (code) => code) {
   };
   let result = text
     .replace(FENCE, (code, _indent, _fence, body = "") => hide(restoreCode(code, body)))
+    .replace(/^[ \t]*(?:`{3,}|~{3,})[^\n]*(?:\n[\s\S]*)?$/m, hide)
     .replace(INLINE_CODE, (code, _ticks, body) => hide(restoreCode(code, body)))
-    .replace(URL, (url) => {
+    .replace(URL, (url, offset, input) => {
       const end = addressEnd(url);
-      return hide(url.slice(0, end)) + url.slice(end);
+      const value = url.slice(0, end);
+      // A raw bracket may be part of a query key; do not change a partial URL.
+      const transformed = /[\[|]/.test(input[offset + url.length] ?? "") ? value : transformUrl(value);
+      return hide(transformed) + url.slice(end);
     });
   result = action(result);
   while (/\0\d+\0/.test(result)) result = result.replace(/\0(\d+)\0/g, (_, index) => kept[index]);
@@ -106,10 +121,11 @@ function removeMarks(text, wrap = (_size, body) => body) {
 const removeEmphasis = (text) => outsideCode(text, (body) => removePictures(removeMarks(body)));
 
 // Citation tokens and tracking parameters that chat tools leave in copied answers.
-const removeLeftovers = (text) => text
+const removeCitations = (text) => text
   .replace(/[ \t]?:?contentReference\[oaicite:\d+\](?:\{index=\d+\})?/g, "")
   .replace(/[^\n]*/g, "")
-  .replace(/【\d+(?::\d+)?†[^】\n]*】/g, "")
+  .replace(/【\d+(?::\d+)?†[^】\n]*】/g, "");
+const removeLeftovers = (text) => removeCitations(text)
   .replace(/([?&])utm_source=(?:chatgpt\.com|openai|copilot\.com)(?![\w%-]|\.\w)(&?)/g, (_, start, more) => more ? start : "");
 
 const removeInvisible = (text) => text.replace(/[​⁠﻿­]/g, "").replace(/[   ]/g, " ");
@@ -332,8 +348,22 @@ const toHalfwidth = (text) => text
   .replace(/[！-～]/g, (char) => String.fromCharCode(char.charCodeAt(0) - 0xFEE0))
   .replaceAll("　", " ");
 
+function stripTracking(text) {
+  return mapProseLinks(text, (line) => outsideCode(line, (body) => body, (code) => code,
+    (url) => cleanLink(url) ?? url));
+}
+
+function autoClean(text) {
+  // Restore wraps first, while paragraph breaks and Markdown hard breaks are visible.
+  const restored = reflow(removeDuplicateProse(text, true), true);
+  const bullets = normalizeBullets(restored, true);
+  const cleaned = removeEmphasis(removeCitations(removeInvisible(stripTracking(bullets))));
+  const noEmoji = stripEmoji(cleaned, true, outsideCode);
+  return removeGutter(tidySpace(removeDecorativeRules(normalizeSpaces(noEmoji, true, outsideCode)), true), true);
+}
+
 const ACTIONS = {
-  auto: (text) => tidySpace(removeEmphasis(removeLeftovers(removeInvisible(text))), true),
+  auto: autoClean,
   outer: trimOuterOnly,
   // Dedent first: removing markers from an indented heading would hide the shared indentation.
   plain: (text) => tidySpace(removeMarkdown(tidySpace(removeLeftovers(removeInvisible(text))))),
@@ -342,6 +372,14 @@ const ACTIONS = {
   emphasis: removeEmphasis,
   indent: alignIndent,
   "blank-lines": removeBlankLines,
+  reflow,
+  emoji: (text) => stripEmoji(text, false, outsideCode),
+  bullets: normalizeBullets,
+  spaces: (text) => normalizeSpaces(text, false, outsideCode),
+  "decorative-rules": removeDecorativeRules,
+  gutter: removeGutter,
+  "duplicate-prose": removeDuplicateProse,
+  tracking: stripTracking,
   join: joinLines,
   comma: (text) => text.split(/[\t\n]/).map((item) => item.trim()).filter(Boolean).join(", "),
   quote: (text) => text.replace(/^\n+|\s+$/g, "").split("\n").map((line) => line.trim() ? "> " + line : ">").join("\n"),
@@ -358,8 +396,8 @@ function cleanText(text, id) {
   if (!Object.hasOwn(ACTIONS, id)) throw new Error("整え方が不明です。");
   if (text.includes("\0")) throw new Error("整えられるテキストではありません。");
   if (text.length > 4 * 1024 * 1024) throw new Error("テキストが大きすぎます。");
-  // This action changes only the empty lines, including in text with mixed line endings.
-  if (id === "blank-lines") return ACTIONS[id](text);
+  // These actions preserve the line endings of untouched lines, including mixed endings.
+  if (["blank-lines", "reflow", "emoji", "bullets", "spaces", "decorative-rules", "gutter", "duplicate-prose", "tracking"].includes(id)) return ACTIONS[id](text);
   const result = ACTIONS[id](text.replaceAll("\r\n", "\n"));
   return text.includes("\r\n") ? result.replaceAll("\n", "\r\n") : result;
 }

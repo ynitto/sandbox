@@ -337,7 +337,7 @@ def priorities(hub: Path, groups: dict[str, list[dict]], now: dt.datetime) -> di
     try:
         return _learning_priorities(hub, groups, now)
     except Exception as exc:
-        print(f"knowledge_digest: 学習の補助点を使えません ({type(exc).__name__})", file=sys.stderr)
+        print(f"knowledge digest: 学習の補助点を使えません ({type(exc).__name__})", file=sys.stderr)
         return {}
 
 
@@ -1219,26 +1219,20 @@ def describe(result: dict) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="集約マークダウンから話題のまとめを Wiki に少しずつ書く")
+    parser = argparse.ArgumentParser(prog="goalie knowledge digest", description="集約マークダウンから話題のまとめを Wiki に少しずつ書く")
     parser.add_argument("--dir", required=True, help="ハブのフォルダ")
-    commands = parser.add_subparsers(dest="command", required=True)
-    go = commands.add_parser("run", help="未処理の投稿を上限まで話題ごとのまとめに反映する")
-    go.add_argument("--max-topics", type=int, help=f"1 回に更新するまとめの数（既定 {MAX_TOPICS}）")
-    go.add_argument("--max-posts", type=int, help=f"1 回に取り込む投稿の数（既定 {MAX_POSTS}）")
-    go.add_argument("--json", action="store_true")
+    parser.add_argument("--max-topics", type=int, help=f"1 回に更新するまとめの数（既定 {MAX_TOPICS}）")
+    parser.add_argument("--max-posts", type=int, help=f"1 回に取り込む投稿の数（既定 {MAX_POSTS}）")
+    parser.add_argument("--json", action="store_true", help="JSON で表示")
     args = parser.parse_args(argv)
+    for name, value in (("max_topics", args.max_topics), ("max_posts", args.max_posts)):
+        _, low, high = LIMITS[name]
+        if value is not None and not low <= value <= high:
+            parser.error(f"--{name.replace('_', '-')} は {low}〜{high} で指定してください")
     try:
-        for name, value in (("max_topics", args.max_topics), ("max_posts", args.max_posts)):
-            _, low, high = LIMITS[name]
-            if value is not None and not low <= value <= high:
-                raise ValueError(f"--{name.replace('_', '-')} は {low}〜{high} で指定してください")
         result = run(Path(args.dir), max_topics=args.max_topics, max_posts=args.max_posts)
         print(json.dumps(result, ensure_ascii=False, indent=2) if args.json else describe(result))
         return EXIT_LOCKED if result["state"] == "locked" else EXIT_OK
     except (OSError, ValueError) as exc:
-        print(exc, file=sys.stderr)
+        print(f"knowledge digest: {exc}", file=sys.stderr)
         return EXIT_ERROR
-
-
-if __name__ == "__main__":
-    sys.exit(main())

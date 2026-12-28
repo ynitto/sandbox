@@ -250,7 +250,7 @@ def slow_stages(hub: Path, config: dict, now: dt.datetime | None = None) -> list
     # 取り込み（取得と集約マークダウンづくり）は外の仕組みが行う。goalie の段は、集約マークダウンを読んで
     # 担当・期限・返信待ちの印を台帳に付ける印付け（marking の段）だけ（本人の呼び名があるとき）。
     if (block.get("public") or block.get("private")) and block.get("me"):
-        mark = ["posts_mark", "--dir", d, "run"]
+        mark = ["posts_mark", "run", "--dir", d]
         for name in block["me"]:
             mark += ["--me", name]
         specs.append(("marking", "marking", [mark], rules.get("marking", {"every_min": 5})))

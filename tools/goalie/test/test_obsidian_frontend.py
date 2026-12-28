@@ -919,7 +919,7 @@ class VaultTests(unittest.TestCase):
             self.sync()
         path, = (self.base / "feed").rglob("*.md")
         self.assertIn("届いた", path.read_text(encoding="utf-8"))
-        self.assertEqual(err.getvalue().count("obsidian: feed-inbox"), 6)
+        self.assertEqual(err.getvalue().count("vault: feed-inbox"), 6)
 
     @unittest.skipIf(os.name == "nt", "symlink creation may require privileges")
     def test_markdown_symlink_loop_does_not_stop_sync(self):

@@ -125,7 +125,24 @@ test("panel IPC opens a private centered text window, leaves the source alone, a
   assert.equal(editor.isVisible(), true);
   assert.equal(panel.isVisible(), false);
   assert.equal(writes.length, 0);
-  assert.equal((await invoke("text-editor:load", editor)).text, original.text);
+  const loaded = await invoke("text-editor:load", editor);
+  assert.equal(loaded.text, original.text);
+  const menu = await invoke("tools:list", panel);
+  for (const id of ["reflow", "emoji", "bullets", "spaces", "decorative-rules", "gutter", "duplicate-prose", "tracking", "auto"]) {
+    assert.ok(loaded.cleaners.some((item) => item.id === id), id);
+    assert.ok(menu.cleaners.some((item) => item.id === id), id);
+  }
+  const wrapped = "説明の途中で\n改行された。✨";
+  assert.equal(await invoke("text:edit", editor, { text: wrapped, cleaner: "reflow" }), "説明の途中で改行された。✨");
+  assert.equal(await invoke("text:edit", editor, { text: wrapped, cleaner: "emoji" }), "説明の途中で\n改行された。");
+  assert.equal(await invoke("text:edit", editor, { text: wrapped, cleaner: "auto" }), "説明の途中で改行された。");
+  assert.equal(await invoke("text:edit", editor, { text: "• 一つ\n・次", cleaner: "bullets" }), "- 一つ\n- 次");
+  assert.equal(await invoke("text:edit", editor, { text: "日 本 語  文", cleaner: "spaces" }), "日本語文");
+  assert.equal(await invoke("text:edit", editor, { text: "前\n──────\n後", cleaner: "decorative-rules" }), "前\n後");
+  assert.equal(await invoke("text:edit", editor, { text: "12 | const x=1;\n13 | return x;", cleaner: "gutter" }), "const x=1;\nreturn x;");
+  assert.equal(await invoke("text:edit", editor, { text: "説明\n説明", cleaner: "duplicate-prose" }), "説明");
+  assert.equal(await invoke("text:edit", editor, { text: "資料 https://example.com/?utm_source=x", cleaner: "tracking" }), "資料 https://example.com/");
+  assert.equal(writes.length, 0);
   assert.equal((await invoke("text-editor:load", panel)).ok, false);
   assert.equal((await invoke("text-editor:load", editor, undefined, {})).ok, false);
   for (const channel of ["state:get", "clips:delete", "clips:paste", "tools:run", "settings:on-copy"]) {

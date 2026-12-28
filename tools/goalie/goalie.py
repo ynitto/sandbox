@@ -17,19 +17,19 @@ goalie 本体は対話チャネルを持たず、issue とのやりとりは外�
     journal.jsonl    やったこと・捨てたことの記録（追記のみ）
     .goalie/            作業用（依頼文・送るコメント・取りかかり中の出来事・ロック）
 
-コマンド:
-    init    目標のフォルダ、または --workspace でワークスペースを作る
-    work    ワークスペースの仕事を登録・一覧表示・issue に結び付け・保管する（add / list / bind / archive）
-    event   出来事を届ける（仕事の issue またはハブの issue の変化 JSON、または文）。承認・却下・質問への返事もここで受ける
-    tick    起こすかを決め、起こすなら依頼文を .goalie/prompt.md に書いて理由を 1 行出す（起こさないなら何も出さない）
-    cycle   ワークスペースの仕事を順に tick・job run・act で進める
-    act     outbox の提案を境界と照らして片付け、承認されたものを実行し、ハブに送るコメントがあればそのファイルのパスを出す
-    harvest 許可されたソースから候補を集めて .goalie/discovery/ に保存する
-    patterns  パターン候補を見て採否を記録する（list / show / approve / reject）
-    proposals Discovery の提案を見て採否を記録する（list / show / approve / reject）
-    policy  承認履歴に候補ポリシーを当てはめる（simulate）
-    status  いまの状態を出す
-    job     runner のコマンドを実行する（job --help で一覧を表示）
+コマンド（一覧は goalie.py --help。振り分けは domain_cli.py）:
+    goal       目標・ワークスペース（init / show / tick / act / review）
+    work       ワークスペースの仕事（add / list / bind / archive / check / resolve-send / cycle / pattern）
+    posts      投稿・出来事（event / harvest / list / check / mark）
+    knowledge  ナレッジの整理とまとめ（curate / digest / audit / undo / selfcheck）
+    proposal   候補・提案の確認と採否（list / show / approve / reject / check-source / export / import-decisions）
+    request    承認済みの依頼（list / show / cancel / done）
+    policy     ポリシーと承認の見直し（simulate / report / criteria / hook / ack）
+    system     診断・設定保守（doctor / e2e / drift / backup / restore / status / status-page / hooks / derivatives）
+    vault      Vault の表示・同期
+    job        runner のコマンドを実行する（job --help で一覧を表示）
+    run        毎分の段を順に動かす
+    batch      番が来たバッチの段を 1 件動かす
 
 終了コード: 0 = できた / 1 = 収集・キュー操作の失敗 / 2 = 使い方の誤り /
 3 = ほかの処理が state.json を使っていて待ちきれなかった（やり直してよい）。
@@ -58,16 +58,15 @@ import unicodedata
 import uuid
 from collections import Counter
 from pathlib import Path
-
-import layout
 from urllib.parse import unquote, urlsplit
 
-PERSONAL_OPS = {"doctor": "doctor", "e2e": "e2e", "drift": "drift", "backup": "backup",
-                "restore": "restore", "status-page": "status_page"}
+PERSONAL_OPS = {"system doctor": "doctor", "system e2e": "e2e", "system drift": "drift",
+                "system backup": "backup", "system restore": "restore", "system status-page": "status_page"}
 
-if __name__ == "__main__" and sys.argv[1:2] and sys.argv[1] in (*PERSONAL_OPS, "policy"):
+if __name__ == "__main__" and sys.argv[1:2] and sys.argv[1] in ("system", "policy"):
     sys.dont_write_bytecode = True
 
+import layout
 import discovery
 import routines
 import check_gate
@@ -874,7 +873,7 @@ def workspace_status(ws: Path) -> int:
                                     for (label, status), count in sorted(labels.items())) or "なし"))
     print("状態別: " + ("、".join(f"{status} {count} 件" for status, count in sorted(statuses.items())) or "なし"))
     if pending:
-        print(f"パターン候補: {pending} 件（patterns コマンドで確認）")
+        print(f"パターン候補: {pending} 件（goalie proposal list --kind pattern で確認）")
     return EXIT_OK
 
 
@@ -1747,7 +1746,7 @@ def cmd_tick(a) -> int:
     d = Path(a.dir)
     ts = a.now if a.now is not None else now_ts()
     if is_workspace(d):
-        return usage_error("ワークスペースには cycle を使ってください")
+        return usage_error("ワークスペースには goalie work cycle を使ってください")
     work = d.resolve()
     if is_work_unit(work):
         _tick_work(work, ts)
@@ -2585,7 +2584,7 @@ def reply_channel_allowed(policy: dict, channel) -> bool:
     if (not isinstance(channels, list) or not all(nonblank(item) for item in channels)
             or not nonblank(channel)):
         # 設定が崩れている（文字列・オブジェクトなど）場合は確認必須に倒す。
-        # 検知は approval-report の「承認ポリシー外のため確認に回した返信」で行う。
+        # 検知は goalie policy report の「承認ポリシー外のため確認に回した返信」で行う。
         return False
     # target.channel は登録時に自由記述のため、表記ゆれ（GitLab / gitlab 等）を吸収する。
     allowed = {item.strip().lower() for item in channels}
@@ -2884,7 +2883,7 @@ def cmd_act(a) -> int:
     d = Path(a.dir)
     ts = a.now if a.now is not None else now_ts()
     if is_workspace(d):
-        return usage_error("ワークスペースには cycle を使ってください")
+        return usage_error("ワークスペースには goalie work cycle を使ってください")
     work = d.resolve()
     if is_work_unit(work):
         return _act_work(work, ts)
@@ -5197,7 +5196,7 @@ def folder_hooks(python, script=None, state=None) -> dict:
 
 
 def legacy_folder_hook(data) -> bool:
-    """以前の system hooks --dir が置いた、権限判定だけの Goalie フックそのもの（手を加えていない）か。
+    """以前の system hooks --dir が置いた、権限判定だけの goalie フックそのもの（手を加えていない）か。
 
     コマンドから Python と goalie.py を読み取り、旧生成物を作り直して完全に一致するときだけ真にする。
     PowerShell 側や timeoutSec を変えたものは手編集として扱う。
@@ -5611,7 +5610,7 @@ def cmd_harvest(a) -> int:
             raise discovery.DiscoveryConfigError(f"有効な state.json がありません: {d}")
         config = discovery.parse_policy(read_json(d / "policy.json", {}), d)
     except (OSError, ValueError, OverflowError, RuntimeError) as e:
-        print(f"harvest: {e}", file=sys.stderr)
+        print(f"posts harvest: {e}", file=sys.stderr)
         return EXIT_USAGE
     if not config["enabled"]:
         return EXIT_OK
@@ -5620,17 +5619,17 @@ def cmd_harvest(a) -> int:
     failed = any(event["result"] == "failed" for event in events)
     for event in events:
         if event["result"] == "failed":
-            print(f"harvest: {event['collector']} {event['root']} — {event['why']}", file=sys.stderr)
+            print(f"posts harvest: {event['collector']} {event['root']} — {event['why']}", file=sys.stderr)
     try:
         discovery.index_dir(d)
         with locked(d):
             try:
                 current = discovery.parse_policy(read_json(d / "policy.json", {}), d)
             except (OSError, ValueError, RuntimeError) as e:
-                print(f"harvest: {e}", file=sys.stderr)
+                print(f"posts harvest: {e}", file=sys.stderr)
                 return EXIT_USAGE
             if current != config:
-                print("harvest: 走査中に Discovery の設定が変わりました", file=sys.stderr)
+                print("posts harvest: 走査中に Discovery の設定が変わりました", file=sys.stderr)
                 return 1
             for event in events:
                 try:
@@ -5638,7 +5637,7 @@ def cmd_harvest(a) -> int:
                         raise ValueError("journal.jsonl はシンボリックリンクです")
                     append_journal(d, {"kind": "harvest", **event}, ts)
                 except (OSError, ValueError) as e:
-                    print(f"harvest: journal に記録できません: {e}", file=sys.stderr)
+                    print(f"posts harvest: journal に記録できません: {e}", file=sys.stderr)
                     failed = True
             try:
                 discovery.merge_index(d, observed, candidates, now)
@@ -5647,10 +5646,10 @@ def cmd_harvest(a) -> int:
                     tool_directives.propose_changes(d, config, candidates, iso(ts),
                                                     proposal_remaining(config, proposal_queue(d), ts))
             except (OSError, ValueError, TypeError, RuntimeError) as e:
-                print(f"harvest: 索引を保存できません: {e}", file=sys.stderr)
+                print(f"posts harvest: 索引を保存できません: {e}", file=sys.stderr)
                 failed = True
     except (OSError, ValueError, RuntimeError) as e:
-        print(f"harvest: {e}", file=sys.stderr)
+        print(f"posts harvest: {e}", file=sys.stderr)
         return 1
     return int(failed)
 
@@ -6386,7 +6385,7 @@ def sync_proposals(d: Path, args) -> int:
         if not raw.strip() or (not exporting and not folder.is_dir()):
             raise ValueError("同期フォルダを指定してください。inbox は既存のフォルダである必要があります")
     except (OSError, ValueError) as e:
-        print(f"proposals: {e}", file=sys.stderr)
+        print(f"proposal: {e}", file=sys.stderr)
         return EXIT_USAGE
 
     code = EXIT_OK
@@ -6405,37 +6404,38 @@ def sync_proposals(d: Path, args) -> int:
                     obsidian_frontend.reconcile(d, sys.modules[__name__])
                 except (OSError, ValueError) as e:
                     # Teams の同期は Vault に依存させない。版と提案ハッシュの照合は queue の値で続ける。
-                    print(f"proposals: 提案の版をそろえられません: {e}", file=sys.stderr)
+                    print(f"proposal: 提案の版をそろえられません: {e}", file=sys.stderr)
             if exporting:
                 config = discovery.parse_policy(load_policy(d), d)
                 export_proposals(queue, folder, report, settings=config["check"])
             else:
                 import_proposal_decisions(queue, folder, report, args.source)
     except Busy:
-        print("proposals: ほかの処理が state.json を使っています", file=sys.stderr)
+        print("proposal: ほかの処理が state.json を使っています", file=sys.stderr)
         code = EXIT_BUSY
     except (OSError, ValueError) as e:
-        print(f"proposals: {e}", file=sys.stderr)
+        print(f"proposal: {e}", file=sys.stderr)
         code = 1
     print(json.dumps(report, ensure_ascii=True))
     return code or int(bool(report["conflicts"] or report["invalid"]))
 
 
-def cmd_obsidian(args):
+def vault_sync(args):
+    """vault setup・vault sync。設定（setup のとき）と、Vault との読み書きを 1 回で行う。"""
     import obsidian_frontend
     hub = Path(args.dir).expanduser().resolve()
     try:
         if args.vault:
             result = obsidian_frontend.install(hub, Path(args.vault).expanduser().resolve())
             for name in result["updated"]:
-                print(f"obsidian: 雛形を更新しました {name}（古い内容は {name}.bak）", file=sys.stderr)
+                print(f"vault {args.phase}: 雛形を更新しました {name}（古い内容は {name}.bak）", file=sys.stderr)
             for message in result["skipped"]:
                 if message.startswith("雛形 "):
-                    print(f"obsidian: {message}", file=sys.stderr)
+                    print(f"vault {args.phase}: {message}", file=sys.stderr)
         obsidian_frontend.sync(hub, sys.modules[__name__], args.settle_sec)
         return 0
     except (ValueError, OSError) as error:
-        print(f"obsidian: {error}", file=sys.stderr)
+        print(f"vault {args.phase}: {error}", file=sys.stderr)
         return 1
 
 
@@ -6445,7 +6445,7 @@ def cmd_vault(args):
             return usage_error("vault setup には --vault が必要です")
         if args.phase == "sync" and args.vault:
             return usage_error("--vault を指定する場合は vault setup を使ってください")
-        return cmd_obsidian(args)
+        return vault_sync(args)
     if args.phase in {"today", "today-sync"}:
         import sqlite3
         from today_pilot import Pilot
@@ -6459,7 +6459,7 @@ def cmd_vault(args):
             return 0
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError, RecursionError) as error:
             print(f"vault {args.phase}: {error}", file=sys.stderr)
-            return EXIT_USAGE
+            return 1
     import obsidian_frontend
     hub = Path(args.dir).expanduser().resolve()
     try:
@@ -6477,7 +6477,7 @@ def cmd_run(args):
     import stages
     hub = Path(args.dir).expanduser().resolve()
     if not hub.is_dir():
-        print(f"run: ハブフォルダがありません: {hub}", file=sys.stderr)
+        print(f"run: ハブのフォルダがありません: {hub}", file=sys.stderr)
         return EXIT_USAGE
     if args.show:
         return stages.show(hub)
@@ -6488,7 +6488,7 @@ def cmd_batch(args):
     import stages
     hub = Path(args.dir).expanduser().resolve()
     if not hub.is_dir():
-        print(f"batch: ハブフォルダがありません: {hub}", file=sys.stderr)
+        print(f"batch: ハブのフォルダがありません: {hub}", file=sys.stderr)
         return EXIT_USAGE
     return stages.batch(hub, sys.modules[__name__])
 
@@ -6513,7 +6513,7 @@ def cmd_proposals(a) -> int:
         if desired and not a.reason.strip():
             raise ValueError("--reason に空白以外の文字を指定してください")
     except (OSError, ValueError, RuntimeError) as e:
-        print(f"proposals: {e}", file=sys.stderr)
+        print(f"proposal: {e}", file=sys.stderr)
         return EXIT_USAGE
 
     try:
@@ -6559,7 +6559,7 @@ def cmd_proposals(a) -> int:
             else:
                 raise ValueError(f'{a.id} は {row["status"]} として記録済みです')
     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as e:
-        print(f"proposals: {e}", file=sys.stderr)
+        print(f"proposal: {e}", file=sys.stderr)
         return 1
     return EXIT_OK
 
@@ -6762,8 +6762,8 @@ def cmd_criteria(a) -> int:
             print(f"{row['id']} {criteria.LABELS[row['status']]} {title}" + "".join(f"（{note}）" for note in notes))
         return EXIT_OK
     except (OSError, ValueError, RuntimeError) as e:
-        print(f"criteria: {e}", file=sys.stderr)
-        return EXIT_USAGE
+        print(f"policy criteria: {e}", file=sys.stderr)
+        return 1
 
 
 def show_split_pairs(ws: Path, a, criteria) -> int:
@@ -6827,8 +6827,8 @@ def cmd_patterns(a) -> int:
             row["decision"] = decision
             save_pattern_candidates(ws, rows)
             print(f'{a.id} {row["status"]}')
-    except (OSError, ValueError, RuntimeError, KeyError, TypeError, Busy) as e:
-        print(f"patterns: {e}", file=sys.stderr)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as e:
+        print(f"{'work pattern' if a.operation in ('revise', 'rejudge') else 'proposal'}: {e}", file=sys.stderr)
         return 1
     return EXIT_OK
 
@@ -7112,24 +7112,20 @@ def cmd_approval_report(a) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="goalie.py", description=__doc__.splitlines()[0])
+    """コマンドごとの引数。名前は利用者が打つとおり（「goal init」）で、振り分けは domain_cli が行う。"""
+    parser = argparse.ArgumentParser(prog="goalie", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("obsidian", help="Vault の運用ノートを同期する")
-    p.add_argument("--dir", required=True)
-    p.add_argument("--vault", help="初期設定するローカル Vault")
-    p.add_argument("--settle-sec", type=int)
-    p.set_defaults(func=cmd_obsidian)
     p = sub.add_parser("vault", help="Vault の運用ノートとハブの台帳をつなぐ（Vault に書くのはこの段だけ）")
     p.add_argument("phase", choices=("import", "export", "setup", "sync", "today", "today-sync"),
                    help="setup/sync: 設定・同期 / import/export: 分割同期 / today: 表示 / today-sync: 今日の同期")
-    p.add_argument("--dir", required=True)
-    p.add_argument("--settle-sec", type=int)
-    p.add_argument("--vault")
+    p.add_argument("--dir", required=True, help="ハブのフォルダ")
+    p.add_argument("--settle-sec", type=int, help="保存直後のノートを読まない秒数（既定は obsidian.json）")
+    p.add_argument("--vault", help="設定する Vault のフォルダ（setup で必須）")
     p.set_defaults(func=cmd_vault)
 
     p = sub.add_parser("run", help="毎分の段を固定の順で呼ぶ（vault import → derivatives → proposal → work cycle → job → vault export → vault today-sync）")
-    p.add_argument("--dir", required=True, help="ハブフォルダ")
+    p.add_argument("--dir", required=True, help="ハブのフォルダ")
     p.add_argument("--outbox", help="同期 outbox（結果・提案・滞留の通知の書き出し先）")
     p.add_argument("--proposal-inbox", help="Teams の採否 JSON が届く同期フォルダ")
     p.add_argument("--ledger", help="Teams ブリッジの提出台帳（結果の回収に使う）")
@@ -7140,62 +7136,61 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_run)
 
     p = sub.add_parser("batch", help="バッチの段（印付け・harvest など）の番を決め、1 件だけ動かす（agent-batch が毎分呼ぶ）")
-    p.add_argument("--dir", required=True, help="ハブフォルダ")
+    p.add_argument("--dir", required=True, help="ハブのフォルダ")
     p.set_defaults(func=cmd_batch)
 
-    doctor = sub.add_parser("doctor", help="パーソナルエージェントのローカル設定を一括診断する")
-    doctor.add_argument("--dir", required=True, help="ハブフォルダ")
-    for option in ("dag", "sync-dir", "artifact-dir", "prompt"):
-        doctor.add_argument(f"--{option}")
+    doctor = sub.add_parser("system doctor", help="パーソナルエージェントのローカル設定を一括診断する")
+    doctor.add_argument("--dir", required=True, help="ハブのフォルダ")
+    for option, text in (("dag", "Dagu に登録した agent-cycle の YAML"), ("sync-dir", "同期フォルダ"),
+                         ("artifact-dir", "成果物のフォルダ"), ("prompt", "Copilot の自動実行のプロンプト")):
+        doctor.add_argument(f"--{option}", help=f"{text}（既定はウィザードの記録）")
     doctor.add_argument("--stay", type=int, help="Copilot プロンプトの待機時間（分。既定はウィザードの記録）")
     doctor.add_argument("--trace-test-event", nargs="?", const="setup-wizard-test", metavar="REQUEST_ID",
                         help="テストイベントが同期 inbox から outbox までどこで止まったかを追う（既定 setup-wizard-test）")
 
-    e2e = sub.add_parser("e2e", help="合成データで依頼・フィード・提案の方向性・集約マークダウンの読み取りを確認する")
-    e2e.add_argument("--dir", help="ハブフォルダ（ウィザードのツールパスを参照する場合）")
+    e2e = sub.add_parser("system e2e", help="合成データで依頼・フィード・提案の方向性・集約マークダウンの読み取りを確認する")
+    e2e.add_argument("--dir", help="ハブのフォルダ（ウィザードのツールパスを参照する場合）")
     e2e.add_argument("--change-watch", help="change-watch の実行ファイル、.pyz または .py")
     e2e.add_argument("--bridge", help="teams_bridge.py のパス")
 
-    drift = sub.add_parser("drift", help="ウィザード生成物と現在の設定ファイルの差分を表示する（読み取りのみ）")
-    drift.add_argument("--dir", required=True, help="ハブフォルダ")
+    drift = sub.add_parser("system drift", help="ウィザード生成物と現在の設定ファイルの差分を表示する（読み取りのみ）")
+    drift.add_argument("--dir", required=True, help="ハブのフォルダ")
     drift.add_argument("--dag", help="Dagu に登録した agent-cycle の YAML（既定はウィザードの出力先）")
     drift.add_argument("--stay", type=int, help="Copilot プロンプトの待機時間（分。既定はウィザードの記録）")
     drift.add_argument("--max-lines", type=int, default=40, help="ファイルごとの差分の表示行数（0 で差分を省略）")
 
-    backup = sub.add_parser("backup", help="設定一式を zip に控える（秘密情報と待ち行列は含めない）")
-    backup.add_argument("--dir", required=True, help="ハブフォルダ")
+    backup = sub.add_parser("system backup", help="設定一式を zip に控える（秘密情報と待ち行列は含めない）")
+    backup.add_argument("--dir", required=True, help="ハブのフォルダ")
     backup.add_argument("--output", help="出力する zip（既定は <ルート>/backups/personal-agent-settings-<日時>.zip）")
 
-    restore = sub.add_parser("restore", help="backup の zip から設定一式を復元する")
-    restore.add_argument("--dir", required=True, help="復元先のハブフォルダ")
+    restore = sub.add_parser("system restore", help="backup の zip から設定一式を復元する")
+    restore.add_argument("--dir", required=True, help="復元先のハブのフォルダ")
     restore.add_argument("--input", required=True, help="backup で作った zip")
     restore.add_argument("--overwrite", action="store_true", help="内容の違う既存ファイルを確認せずに退避して上書きする")
     restore.add_argument("--dry-run", action="store_true", help="書き戻す予定だけを表示する")
 
-    page = sub.add_parser("status-page", help="待ち行列・直近の実行・クレジット消費の状態ページを HTML で書き出す")
-    page.add_argument("--dir", required=True, help="ハブフォルダ")
+    page = sub.add_parser("system status-page", help="待ち行列・直近の実行・クレジット消費の状態ページを HTML で書き出す")
+    page.add_argument("--dir", required=True, help="ハブのフォルダ")
     page.add_argument("--box", help="受け箱の場所（既定は ハブ/.copilot-jobs）")
-    page.add_argument("--workspace", help="仕事の inbox / outbox を併記する Goalie ワークスペース")
+    page.add_argument("--workspace", help="仕事の inbox / outbox を併記する goalie のワークスペース")
     page.add_argument("--output", help="出力する HTML（既定は 受け箱/status.html）")
     page.add_argument("--last", type=int, default=10, help="直近の実行の表示件数")
     page.add_argument("--days", type=int, default=7, help="クレジット消費を表示する日数")
     page.add_argument("--threshold-sec", type=float, default=3600, help="長く待っている依頼として目立たせる秒数")
 
-    work = sub.add_parser("work", help="ワークスペースの仕事を扱う")
-    operations = work.add_subparsers(dest="operation", required=True)
     for operation, description in (
         ("add", "仕事を登録する"), ("list", "仕事を一覧にする"),
         ("bind", "仕事に issue を結び付ける"), ("archive", "完了した仕事を保管する"),
         ("resolve-send", "結果不明の返信送信を照合する"),
         ("check", "受け入れチェックの判定を記録する"),
     ):
-        p = operations.add_parser(operation, help=description)
-        p.add_argument("--dir", required=True, help="ワークスペース")
-        p.set_defaults(func=cmd_work)
+        p = sub.add_parser(f"work {operation}", help=description)
+        p.add_argument("--dir", required=True, help="ワークスペースのフォルダ")
+        p.set_defaults(func=cmd_work, operation=operation)
         if operation in ("bind", "archive", "resolve-send", "check"):
             p.add_argument("--id", required=True, help="仕事 ID")
         if operation == "check":
-            p.add_argument("check_id", help="確認項目 ID")
+            p.add_argument("check_id", metavar="確認ID", help="確認項目 ID")
             p.add_argument("--result", required=True, choices=("pass", "fail", "na"), help="判定")
             p.add_argument("--note", help="判定の補足")
         if operation == "resolve-send":
@@ -7216,14 +7211,13 @@ def build_parser() -> argparse.ArgumentParser:
             intake.add_argument("--no-intake", dest="intake", action="store_const", const="skipped",
                                 help="受け付け確認を省く")
 
-
-    p = sub.add_parser("init", help="目標のフォルダを作る")
+    p = sub.add_parser("goal init", help="目標のフォルダを作る")
     p.add_argument("--dir", required=True, help="目標のフォルダ")
     p.add_argument("--name", help="名前（ハブの issue で【名前】と呼ぶ。既定はフォルダ名）")
     p.add_argument("--workspace", action="store_true", help="ワークスペースを作る")
     p.set_defaults(func=cmd_init)
 
-    p = sub.add_parser("event", help="出来事を inbox に置く")
+    p = sub.add_parser("posts event", help="出来事を inbox に置く")
     p.add_argument("--dir", help="目標またはワークスペースのフォルダ")
     p.add_argument("--workspace", help="仕事への配送先のワークスペース")
     p.add_argument("--work", help="--text / --file で直接届ける仕事の ID")
@@ -7236,119 +7230,119 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_event)
 
     for name, func, help_text in (
-        ("cycle", cmd_cycle, "ワークスペースの仕事を巡回する"),
-        ("tick", cmd_tick, "起こすかを決め、起こすなら依頼文を書く"),
-        ("act", cmd_act, "outbox の提案を片付け、承認されたものを実行する"),
-        ("review", cmd_review, "業務の実行記録を見直す"),
-        ("harvest", cmd_harvest, "許可されたソースから候補を集める"),
+        ("work cycle", cmd_cycle, "ワークスペースの仕事を巡回する"),
+        ("goal tick", cmd_tick, "起こすかを決め、起こすなら依頼文を書く"),
+        ("goal act", cmd_act, "outbox の提案を片付け、承認されたものを実行する"),
+        ("goal review", cmd_review, "業務の実行記録を見直す"),
+        ("posts harvest", cmd_harvest, "許可されたソースから候補を集める"),
     ):
         p = sub.add_parser(name, help=help_text)
-        p.add_argument("--dir", required=True, help="目標のフォルダ")
+        p.add_argument("--dir", required=True,
+                       help="ワークスペースのフォルダ" if name == "work cycle" else "目標のフォルダ")
         p.add_argument("--now", type=float, help=argparse.SUPPRESS)
         p.set_defaults(func=func)
 
-    p = sub.add_parser("hook", help="Copilot の全イベントを処理（権限・作法）")
+    p = sub.add_parser("policy hook", help="Copilot の全イベントを処理（権限・作法）")
     p.add_argument("--dir", help="目標またはワークスペースのフォルダ（既定はフックの cwd から探す）")
-    p.add_argument("--event", choices=COPILOT_HOOK_EVENTS, default="preToolUse")
-    p.add_argument("--state", help="Goalie の作法フック状態フォルダ")
+    p.add_argument("--event", choices=COPILOT_HOOK_EVENTS, default="preToolUse",
+                   help="処理するイベント（既定 preToolUse）")
+    p.add_argument("--state", help="goalie の作法フックの状態フォルダ")
     p.set_defaults(func=cmd_hook)
 
-    p = sub.add_parser("policy-ack", help="作法を省く理由を記録する")
-    p.add_argument("kind")
-    p.add_argument("--reason", required=True)
+    p = sub.add_parser("policy ack", help="作法を省く理由を記録する")
+    p.add_argument("kind", metavar="種類", help="省く作法の種類（knowledge-skip など）")
+    p.add_argument("--reason", required=True, help="省く理由")
     p.set_defaults(func=cmd_policy_ack)
 
-    p = sub.add_parser("hooks", help="フックの設定を置く")
+    p = sub.add_parser("system hooks", help="フックの設定を置く")
     p.add_argument("--dir", required=True, help="目標またはワークスペースのフォルダ（.github/hooks/ に置く）")
     p.add_argument("--python", help="フックを動かす Python（既定はこのコマンドを動かした Python）")
     p.add_argument("--state", help="作法フックの状態フォルダ（既定は profile.json のある既定の状態フォルダ）")
     p.set_defaults(func=cmd_hooks)
 
-    p = sub.add_parser("status", help="いまの状態を出す")
-    p.add_argument("--dir", required=True, help="目標のフォルダまたはワークスペース")
-    p.set_defaults(func=cmd_status)
+    for name in ("goal show", "system status"):
+        p = sub.add_parser(name, help="いまの状態を出す")
+        p.add_argument("--dir", required=True, help="目標のフォルダまたはワークスペース")
+        p.set_defaults(func=cmd_status)
 
-    p = sub.add_parser("approval-report", help="人の承認・回答と推奨を照らし合わせる")
+    p = sub.add_parser("policy report", help="人の承認・回答と推奨を照らし合わせる")
     p.add_argument("--dir", required=True, help="目標のフォルダ")
     p.set_defaults(func=cmd_approval_report)
 
-    p = sub.add_parser("proposals", help="Discovery の提案を見て採否を記録する")
-    proposals = p.add_subparsers(dest="operation", required=True)
+    # 提案（Discovery）
     for operation in ("list", "show", "approve", "reject"):
-        p = proposals.add_parser(operation)
+        p = sub.add_parser(f"proposal {operation}")
         p.add_argument("--dir", required=True, help="目標のフォルダ")
         if operation != "list":
-            p.add_argument("id", help="提案 ID")
+            p.add_argument("id", metavar="ID", help="提案 ID")
         if operation in ("list", "show"):
-            p.add_argument("--json", action="store_true")
+            p.add_argument("--json", action="store_true", help="JSON で表示")
         else:
             p.add_argument("--reason", required=True, help="判断の理由")
         if operation == "list":
-            p.add_argument("--status", choices=(*PROPOSAL_STATUSES, "all"), default="pending")
-        p.set_defaults(func=cmd_proposals)
+            p.add_argument("--status", choices=(*PROPOSAL_STATUSES, "all"), default="pending",
+                           help="表示する状態（既定 pending）")
+        p.set_defaults(func=cmd_proposals, operation=operation)
     for operation, option in (("export", "--outbox"), ("import-decisions", "--inbox")):
-        p = proposals.add_parser(operation)
+        p = sub.add_parser(f"proposal {operation}")
         p.add_argument("--dir", required=True, help="目標またはワークスペースのフォルダ")
         if operation == "import-decisions":
-            p.add_argument("--source", choices=("teams", "obsidian"), default="teams")
+            p.add_argument("--source", choices=("teams", "obsidian"), default="teams",
+                           help="採否の出どころ（既定 teams）")
         p.add_argument(option, required=True, help="同期フォルダ")
-        p.set_defaults(func=cmd_proposals)
-    p = sub.add_parser("policy", help="承認履歴で候補ポリシーを比較する")
-    policy = p.add_subparsers(dest="operation", required=True)
-    p = policy.add_parser("simulate", help="現行と候補の判定を読み取り専用で比較する")
+        p.set_defaults(func=cmd_proposals, operation=operation)
+    p = sub.add_parser("policy simulate", help="現行と候補の判定を読み取り専用で比較する")
     p.add_argument("--dir", required=True, help="ハブまたは目標のフォルダ")
     p.add_argument("--candidate", required=True, help="候補ポリシーの JSON ファイル")
     p.set_defaults(func=cmd_policy_simulate)
-    p = sub.add_parser("criteria", help="判断基準の取り込み・承認と、判断が割れた組の一覧")
-    criteria = p.add_subparsers(dest="operation", required=True)
     for operation, text in (("import", "判断基準のファイルを仮説として取り込む"), ("list", "判断基準の一覧"),
                             ("show", "判断基準の全文"), ("approve", "いまの内容で使う"), ("reject", "使わない"),
                             ("candidates", "似た状況で判断が割れた組（読み取り専用）")):
-        p = criteria.add_parser(operation, help=text)
+        p = sub.add_parser(f"policy criteria {operation}", help=text)
         p.add_argument("--dir", required=True, help="ワークスペースのフォルダ")
         if operation == "import":
             p.add_argument("file", help="判断基準の Markdown ファイル")
         if operation in ("show", "approve", "reject"):
-            p.add_argument("id", help="判断基準の ID")
+            p.add_argument("id", metavar="ID", help="判断基準の ID")
         if operation in ("approve", "reject"):
             p.add_argument("--reason", required=True, help="判断の理由")
         if operation in ("list", "candidates"):
-            p.add_argument("--json", action="store_true")
+            p.add_argument("--json", action="store_true", help="JSON で表示")
         if operation == "candidates":
             p.add_argument("--explain", action="store_true", help="内容と理由も出す")
             p.add_argument("--limit", type=int, choices=range(1, 101), default=20, metavar="件数", help="1〜100（既定 20）")
-        p.set_defaults(func=cmd_criteria)
-    p = sub.add_parser("patterns", help="パターン候補の採否、登録済みパターンの改訂と再判定")
-    patterns = p.add_subparsers(dest="operation", required=True)
+        p.set_defaults(func=cmd_criteria, operation=operation)
+    # パターン候補の採否と、登録済みパターンの改訂・再判定
     for operation in ("list", "show", "approve", "reject"):
-        p = patterns.add_parser(operation)
+        p = sub.add_parser(f"proposal {operation} --kind pattern")
         p.add_argument("--dir", required=True, help="ワークスペースのフォルダ")
         if operation != "list":
-            p.add_argument("id", help="パターン候補 ID")
+            p.add_argument("id", metavar="ID", help="パターン候補 ID")
         if operation in ("list", "show"):
-            p.add_argument("--json", action="store_true")
+            p.add_argument("--json", action="store_true", help="JSON で表示")
         else:
             p.add_argument("--reason", required=True, help="判断の理由")
         if operation == "list":
-            p.add_argument("--status", choices=(*PROPOSAL_STATUSES, "registered", "all"), default="pending")
+            p.add_argument("--status", choices=(*PROPOSAL_STATUSES, "registered", "all"), default="pending",
+                           help="表示する状態（既定 pending）")
         if operation == "approve":
             p.add_argument("--counterpart", help="返信予約の相手")
             p.add_argument("--form", choices=("state-machine", "hybrid"), default="state-machine",
                            help="形態卒業の変換先")
-        p.set_defaults(func=cmd_patterns)
+        p.set_defaults(func=cmd_patterns, operation=operation)
     for operation in ("revise", "rejudge"):
-        p = patterns.add_parser(operation)
+        p = sub.add_parser(f"work pattern {operation}")
         p.add_argument("--dir", required=True, help="ワークスペースのフォルダ")
-        p.add_argument("id", help="仕事 ID")
+        p.add_argument("id", metavar="ID", help="仕事 ID")
         if operation == "revise":
             p.add_argument("--reservation-file", required=True, help="改訂する項目を含む JSON ファイル")
             p.add_argument("--reason", required=True, help="改訂の理由")
         else:
-            p.add_argument("case", nargs="?", help="再判定する判定テスト ID")
+            p.add_argument("case", nargs="?", metavar="テストID", help="再判定する判定テスト ID")
             p.add_argument("--revision", type=int, help="再判定するパターンの改訂番号")
             p.add_argument("--branch", help="手動で選んだ分岐キー（該当なしは空文字列）")
             p.add_argument("--reason", help="手動で分岐を選んだ理由")
-        p.set_defaults(func=cmd_patterns)
+        p.set_defaults(func=cmd_patterns, operation=operation)
     return parser
 
 
@@ -7403,33 +7397,25 @@ def _route(argv) -> int:
     if argv[0] == "job":
         import runner
 
-        return runner.main(argv[1:])
-    if argv[0] in {"run", "batch", "vault", "e2e"}:
-        return _dispatch(argv)
-    return domain_cli.fail("", f"unknown command: {argv[0]}")
+        return runner.main(argv[1:], prog="goalie job")
+    if argv[0] in {"run", "batch", "vault"}:
+        return _dispatch(argv[0], argv[1:])
+    return domain_cli.fail("", f"知らないコマンドです: {argv[0]}")
 
 
-def _dispatch(argv, public=None):
-    """Private parser for the already-selected implementation."""
+def _dispatch(command, argv):
+    """選ばれたコマンド（「goal init」など）の引数を読んで実行する。"""
     parser = build_parser()
-    if public and argv:
-        subparsers = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
-        leaf = subparsers.choices[argv[0]]
-        if len(argv) > 1:
-            for action in leaf._actions:
-                if isinstance(action, argparse._SubParsersAction) and argv[1] in action.choices:
-                    leaf = action.choices[argv[1]]
-                    break
-        leaf.prog = f"goalie {public}"
-        # A canonical route must not leak the private operation parser in errors.
-        parser.error = leaf.error
-    args = parser.parse_args(argv)
+    commands = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
+    # 余分な引数のエラーでも、全コマンドの一覧ではなくそのコマンドの使い方を出す。
+    parser.error = commands.choices[command].error
+    args = parser.parse_args([command, *argv])
     if args.command in PERSONAL_OPS:
         import personal_ops
 
         args.goalie = Path(__file__).resolve()
         return getattr(personal_ops, PERSONAL_OPS[args.command])(args)
-    if args.command == "event" and args.change is not None and not (args.dir or args.root or args.workspace):
+    if args.command == "posts event" and args.change is not None and not (args.dir or args.root or args.workspace):
         print("--change では --dir、--root、--workspace のいずれかを指定してください", file=sys.stderr)
         return EXIT_USAGE
     try:

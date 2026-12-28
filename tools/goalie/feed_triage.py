@@ -474,7 +474,7 @@ def describe(result: dict) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="フィードの出来事を Copilot に要約・振り分けさせる")
+    parser = argparse.ArgumentParser(prog="feed_triage", description="フィードの出来事を Copilot に要約・振り分けさせる")
     parser.add_argument("--dir", required=True, help="ハブのフォルダ")
     commands = parser.add_subparsers(dest="command", required=True)
     go = commands.add_parser("run", help="結果を取り込み、判定する出来事があれば次のバッチを置く")
@@ -495,7 +495,3 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as exc:
         print(exc, file=sys.stderr)
         return EXIT_ERROR
-
-
-if __name__ == "__main__":
-    sys.exit(main())
