@@ -18,6 +18,7 @@ vault export と vault today-sync がその回の結果をノートへ反映す�
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import datetime as dt
 import hashlib
 import json
@@ -35,6 +36,7 @@ SCHEDULE = Path(".goalie/schedule.json")
 CONFIG = Path(".goalie/config/goalie.json")
 BATCH = Path(".goalie/batch.json")
 BATCH_LOCK = Path(".goalie/batch.lock")
+UPDATE_LOCK = Path(".goalie/update.lock")
 RUNS = Path(".goalie/batch-runs")   # バッチの実行履歴（日付ごとの YYYY-MM-DD.jsonl。追記のみ。layout.at で解決）
 RUNS_KEEP_DAYS = 30
 
@@ -177,6 +179,18 @@ def run(hub: Path, args, g) -> int:
         print("run: .goalie の置き場所の移行の途中なので、どの段も動かしません（ウィザードの「移行」で再開か元に戻す）",
               file=sys.stderr)
         return 3
+    # 更新中に agent-cycle が配置途中のモジュールや設定を使わないようにする。
+    import runner
+    with ExitStack() as locks:
+        try:
+            locks.enter_context(runner.result_export_lock(hub / UPDATE_LOCK))
+        except (BlockingIOError, PermissionError):
+            print("run: 自動更新またはほかの run が動いています", file=sys.stderr)
+            return 3
+        return _run(hub, args, g)
+
+
+def _run(hub: Path, args, g) -> int:
     for path in layout.stale(hub):
         print(f"run: 移行した後なのに旧の場所に {path.name} があります。古い goalie が動いていないか確かめてください",
               file=sys.stderr)
@@ -287,6 +301,10 @@ def slow_stages(hub: Path, config: dict, now: dt.datetime | None = None) -> list
             key = "harvest" if goal == d else "harvest@" + hashlib.sha256(goal.encode()).hexdigest()[:8]
             specs.append((key, "harvest", [["goalie", "posts", "harvest", "--dir", goal]],
                           rules.get("harvest", {"at": ["06:00", "13:00", "20:00"], "grace_hours": 6})))
+    update = config.get("auto_update")
+    if isinstance(update, dict) and update.get("enabled") is True:
+        specs.append(("auto_update", "auto_update", [["auto_update", d]],
+                      rules.get("auto_update", {"at": "06:00", "grace_hours": 12})))
     return specs
 
 
@@ -427,7 +445,7 @@ def decide(rule: dict, row: dict, now: dt.datetime, limits: dict) -> tuple[bool,
     return True, slot, upcoming, f"毎日 {label}（猶予 {grace}）"
 
 
-ALLOWED = ("goalie", "posts_mark", "feed_triage")
+ALLOWED = ("goalie", "posts_mark", "feed_triage", "auto_update")
 
 
 def call(argv: list[str], g) -> int:
