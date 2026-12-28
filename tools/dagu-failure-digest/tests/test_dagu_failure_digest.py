@@ -105,6 +105,29 @@ class DigestTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("失敗ステップ: 収集 — 実行 ID: step-failure", body)
 
+    def test_partial_history_does_not_hide_unreadable_rows(self):
+        self.config["dry_run"] = False
+        clean = self.record("newer", "succeeded")
+        clean["nodes"] = []
+        self.history([clean, {"status": "failed"}])
+        code, body, _ = self.invoke()
+        self.assertEqual(code, 0)
+        self.assertIn("未確認", body)
+        self.assertNotIn("実行失敗はありません", body)
+        self.history([clean, self.record("recovered", hours=3)])
+        self.assertIn("実行 ID: recovered", self.invoke()[1])
+
+    def test_equal_timestamp_prefers_confirmed_failure(self):
+        failure = self.record("duplicate")
+        self.history([dict(failure, status=None), failure])
+        body = self.invoke()[1]
+        self.assertIn("失敗ステップ: 収集", body)
+        self.assertEqual(body.count("実行 ID:"), 1)
+
+    def test_padded_status_label(self):
+        self.history([dict(self.record("padded"), status=4, statusLabel=" FAILED ")])
+        self.assertIn("実行 ID: padded", self.invoke()[1])
+
     def test_watermark_and_reported_ids(self):
         self.state(self.at(2), ["duplicate"])
         self.history([self.record("old", hours=3), self.record("boundary", hours=2),
@@ -355,6 +378,23 @@ class DigestTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("失敗ステップ: 収集 — 実行 ID: labeled", body)
         self.assertNotIn("未確認", body)
+
+    def test_invalid_header_does_not_echo_credentials(self):
+        from http.client import HTTPConnection
+
+        def check_header(request, **kwargs):
+            conn = HTTPConnection("example.invalid")
+            conn.putrequest("POST", "/")
+            conn.putheader("PRIVATE-TOKEN", request.get_header("Private-token"))
+
+        self.opener.return_value.open.side_effect = check_header
+        self.config["dry_run"] = False
+        self.history([self.record("failed")])
+        os.environ["GITLAB_TOKEN"] = "dummy-marker\n"
+        code, _, errors = self.invoke()
+        self.assertEqual(code, 2)
+        self.assertNotIn("dummy-marker", errors)
+        self.assertFalse(self.state_path.exists())
 
     def test_failed_post_leaves_state_untouched(self):
         self.config["dry_run"] = False

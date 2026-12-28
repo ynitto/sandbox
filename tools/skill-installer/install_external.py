@@ -499,14 +499,31 @@ def place_skill(src: Path, name: str, agent: str, ctx: Ctx) -> list[str]:
     shutil.copytree(src, staged, ignore=shutil.ignore_patterns(".git"))
     write_text_lf(staged / "SKILL.md", new_text)
     dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.parent.is_symlink() or getattr(dest.parent.lstat(), "st_reparse_tag", 0) in (0xA0000003, 0xA000000C):
+        raise ValueError("スキル配置先の親ディレクトリがリンクです")
     if ctx.keep_extra_files:
         merge_skill_files(staged, dest)
         return notes
-    if dest.is_symlink():
-        dest.unlink()
-    elif dest.exists():
-        shutil.rmtree(dest)
-    shutil.copytree(staged, dest)
+    # コピー完了まで既存版を残し、同一ファイルシステム内で入れ替える。
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        replacement = Path(tmp)
+        shutil.copytree(staged, replacement, dirs_exist_ok=True)
+        if not os.path.lexists(dest):
+            replacement.rename(dest)
+        else:
+            backup_dir = Path(tempfile.mkdtemp(dir=dest.parent))
+            backup = backup_dir / "previous"
+            try:
+                dest.rename(backup)
+                try:
+                    replacement.rename(dest)
+                except OSError:
+                    backup.rename(dest)
+                    raise
+            finally:
+                # 復元自体に失敗した場合は退避した既存版を残す。
+                if not os.path.lexists(backup) or not replacement.exists():
+                    shutil.rmtree(backup_dir)
     return notes
 
 
@@ -526,9 +543,9 @@ def remote_head(repo: str, branch: str) -> str | None:
     if data:
         try:
             sha = json.loads(data).get("sha", "")
-            if re.fullmatch(r"[0-9a-f]{40}", sha):
+            if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha):
                 return sha
-        except (json.JSONDecodeError, AttributeError):
+        except (ValueError, AttributeError, RecursionError):
             pass
     return None
 
@@ -539,6 +556,8 @@ def safe_extract(archive: zipfile.ZipFile, prefix: str, dest: Path) -> int:
     for entry in archive.infolist():
         if not entry.filename.startswith(prefix) or entry.is_dir():
             continue
+        if stat.S_ISLNK(entry.external_attr >> 16):
+            raise ValueError("アーカイブにシンボリックリンクがあります")
         rel = entry.filename[len(prefix):]
         parts = PurePosixPath(rel).parts
         if (not rel or "\\" in rel or PurePosixPath(rel).is_absolute() or ".." in parts
@@ -621,7 +640,7 @@ def install_repo_skill(spec: dict[str, str], ctx: Ctx) -> bool:
         installed = (skill_dir(agent, name) / "SKILL.md").is_file()
         entry = load_lock(agent).get(name)
         recorded = entry.get("commit") if isinstance(entry, dict) else None
-        if not isinstance(recorded, str):
+        if not isinstance(recorded, str) or not re.fullmatch(r"[0-9a-f]{40}", recorded):
             recorded = None
         if not installed or ctx.force:
             todo.append(agent)
@@ -630,7 +649,7 @@ def install_repo_skill(spec: dict[str, str], ctx: Ctx) -> bool:
         elif migrate_obsidian and has_pinned_obsidian_source(skill_dir(agent, name)):
             log(f"{agent}: Obsidian 固定版の出典が残っているため公式版を再配置")
             todo.append(agent)
-        elif recorded == latest:
+        elif recorded == latest and entry.get("repo") == spec["repo"] and entry.get("path") == spec["path"]:
             log(f"✓ {agent}: 最新 ({latest[:7]})")
         else:
             log(f"{agent}: 更新 ({(recorded or '記録なし')[:7]} → {latest[:7]})")

@@ -356,11 +356,12 @@ function stripTracking(text) {
 function autoClean(text) {
   // Restore wraps first, while paragraph breaks and Markdown hard breaks are visible.
   const literal = protectLiteralLines(text);
-  const restored = reflow(removeDuplicateProse(literal.text, true), true);
+  const restored = reflow(removeDuplicateProse(literal.text.replaceAll("\r\n", "\n"), true), true);
   const bullets = normalizeBullets(restored, true);
   const cleaned = removeEmphasis(removeCitations(removeInvisible(stripTracking(bullets))));
   const noEmoji = stripEmoji(cleaned, true, outsideCode);
-  return literal.restore(removeGutter(tidySpace(removeDecorativeRules(normalizeSpaces(noEmoji, true, outsideCode)), true), true));
+  const result = removeGutter(tidySpace(removeDecorativeRules(normalizeSpaces(noEmoji, true, outsideCode)), true), true);
+  return literal.restore(text.includes("\r\n") ? result.replaceAll("\n", "\r\n") : result);
 }
 
 const ACTIONS = {
@@ -399,6 +400,7 @@ function cleanText(text, id) {
   if (text.length > 4 * 1024 * 1024) throw new Error("テキストが大きすぎます。");
   // These actions preserve the line endings of untouched lines, including mixed endings.
   if (["blank-lines", "reflow", "emoji", "bullets", "spaces", "decorative-rules", "gutter", "duplicate-prose", "tracking"].includes(id)) return ACTIONS[id](text);
+  if (id === "auto") return autoClean(text);
   const result = ACTIONS[id](text.replaceAll("\r\n", "\n"));
   return text.includes("\r\n") ? result.replaceAll("\n", "\r\n") : result;
 }

@@ -13,7 +13,9 @@ const { delimitedRows } = require("./formats");
 const LIST = /^([ \t]*)(?:[-*+][ \t]+|[•・●○■□▪◦][ \t]*|\d{1,3}[.)][ \t]+|[（(]\d{1,3}[）)][ \t]*|[0-9]\uFE0F?\u20E3[ \t]*|(?:\p{Emoji_Presentation}|\p{Extended_Pictographic})\uFE0F?[ \t]+)(?:\[[ xX]\][ \t]+)?/u;
 const JAPANESE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー]/u;
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー、。！？「」『』（）]/u;
-const END = /[。！？.!?：:；;][」』）)】”’"']*$/u;
+const CJK_END = new RegExp(CJK.source + "$", "u");
+const CJK_START = new RegExp("^" + CJK.source, "u");
+const END = /[。！？.!?：:；;][」』）)】］\]”’"']*$/u;
 const HEADING = /^\s*(?:#{1,6}(?:\s|$)|(?:[-*_][ \t]*){3,}$|[=\-]{2,}$|【[^】]+】\s*$)/u;
 const DATA = /^(?:\s*(?:[>|{}\[\]<>]|\/\/|\/\*|\$\s|[A-Za-z_][\w.]*\s*[:=(]|(?:const|let|var|def|class|import|return|function|SELECT|INSERT|UPDATE|DELETE)\s|\d{4}[-/]\d{2}[-/]\d{2}|\d{1,2}:\d{2}(?::\d{2})?\b|(?:ERROR|WARN|INFO|DEBUG|TRACE|FATAL)\b))|\t|[|│┃┌┐└┘├┤┬┴┼┏┓┗┛┣┫┳┻╋╔╗╚╝╠╣╦╩╬║]|^\s*[-+]?\d+(?:[.,]\d+)?\s*$/u;
 const FENCE = /^[ \t]*(?:>[ \t]*)*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})(.*)$/;
@@ -116,7 +118,7 @@ function joinBoundary(left, right) {
   if (/[A-Za-z]-$/.test(a) && /^[A-Za-z]/.test(b)) return [a, b]; // keep a real hyphen
   // CJK wraps are character-based; Latin wraps generally replace a space.
   // A space just before the original line break is meaningful in mixed prose.
-  const gap = /[ \t]$/.test(left) ? " " : CJK.test(a.at(-1)) || CJK.test(b[0]) ? "" : " ";
+  const gap = /[ \t]$/.test(left) ? " " : CJK_END.test(a) || CJK_START.test(b) ? "" : " ";
   return [a, gap + b];
 }
 

@@ -181,6 +181,20 @@ class HelpersTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ie.safe_extract(z, "repo-main/", Path(d))
 
+    def test_zip_links_are_rejected(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive, tempfile.TemporaryDirectory() as d:
+            link = zipfile.ZipInfo("repo-main/SKILL.md")
+            link.external_attr = 0o120777 << 16
+            archive.writestr(link, "target")
+            with self.assertRaises(ValueError):
+                ie.safe_extract(archive, "repo-main/", Path(d))
+
+    def test_invalid_remote_sha_type(self):
+        with mock.patch.object(ie, "which", return_value=None), \
+                mock.patch.object(ie, "http_get", return_value=b'{"sha":null}'):
+            self.assertIsNone(ie.remote_head("o/r", "main"))
+
     def test_safe_extract_ok(self):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as z:
@@ -295,6 +309,49 @@ class RepoSkillIdempotencyTest(unittest.TestCase):
             ok = ie.install_repo_skill(self.spec, ctx)
         ctx.close()
         return ok
+
+    def test_same_commit_different_source(self):
+        head = "a" * 40
+        self.assertTrue(self._install(head))
+        self.spec["path"] = "other/demo"
+        self.assertTrue(self._install(head))
+        self.assertEqual(self.fetches, 2)
+
+    def test_linked_skills_directory_preserves_external_files(self):
+        outside = self.home / "outside"
+        (outside / "demo").mkdir(parents=True)
+        marker = outside / "demo/local"
+        marker.write_text("keep")
+        parent = ie.agent_home("copilot")
+        parent.mkdir()
+        try:
+            (parent / "skills").symlink_to(outside, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(str(exc))
+        self.assertFalse(self._install("a" * 40))
+        self.assertEqual(marker.read_text(), "keep")
+
+    def test_copy_failure_preserves_installation(self):
+        self.assertTrue(self._install("a" * 40))
+        dest = ie.skill_dir("copilot", "demo")
+        old = (dest / "SKILL.md").read_bytes()
+        copy = ie.shutil.copytree
+
+        def fail_final_copy(src, target, *args, **kwargs):
+            if Path(target).parent == dest.parent:
+                raise OSError("copy failed")
+            return copy(src, target, *args, **kwargs)
+
+        with mock.patch.object(ie.shutil, "copytree", side_effect=fail_final_copy):
+            self.assertFalse(self._install("b" * 40))
+        self.assertEqual((dest / "SKILL.md").read_bytes(), old)
+
+    def test_invalid_commit_is_not_logged(self):
+        self.assertTrue(self._install("a" * 40))
+        lock = self.home / ".kiro" / ie.LOCK_NAME
+        lock.write_text(json.dumps({"demo": {"commit": "invalid-value"}}))
+        self.assertTrue(self._install("b" * 40))
+        self.assertNotIn("invalid", sys.stdout.getvalue())
 
     def test_invalid_lock_entry(self):
         head = "a" * 40
