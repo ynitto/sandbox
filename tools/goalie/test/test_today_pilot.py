@@ -169,6 +169,51 @@ class TodayPilot(unittest.TestCase):
         self.assertNotIn("自分で確かめてから送る", new["prompt"])
         self.assertFalse(self.p._source_status(new).eligible(new["kind"]))
 
+    def test_retired_guidance_survives_candidate_cap(self):
+        import criteria
+        from test_criteria import CARD
+        goalie.init_workspace(self.hub, "テスト", NOW.timestamp())
+        ident = criteria.add(self.hub, CARD.replace("社外への返信", "CSV 空欄の扱い"))
+        criteria.decide(self.hub, ident, "approved", "本人", "本人", NOW.isoformat())
+        row = self.candidate()
+        self.proof(row)
+        criteria.decide(self.hub, ident, "retired", "取消", "本人", NOW.isoformat())
+        with self.assertRaises(ValueError):
+            self.p.approve(row["candidate_id"], row["version"])
+        for i in range(5):
+            fixtures.post_file(self.inbox, f"due{i}.md", id=f"due{i}", title=f"due{i}",
+                               posted_at="2026-12-18T09:00:00+09:00", due_at="2026-12-20",
+                               assignee="self")
+        batch = self.p.prepare()["batch_id"]
+        self.assertEqual([s["title"] for s in tp.read_json(self.p.pending)["snapshot"]],
+                         [f"due{i}" for i in range(5)])
+        self.p.collect(json.dumps({"work_id": batch, "proposals": []}))
+        self.assertIn(row["candidate_id"], self.p._catalog()["rows"])
+        nxt = self.p.prepare()
+        self.assertEqual(nxt["state"], "prepared")
+        self.assertEqual([s["title"] for s in tp.read_json(self.p.pending)["snapshot"]], ["CSV"])
+        self.p.collect(json.dumps({"work_id": nxt["batch_id"], "proposals": []}))
+        self.assertEqual(self.p._catalog()["rows"], {})
+        self.assertEqual(self.p.prepare()["state"], "no_new_items")
+
+    def test_upgrade_from_legacy_catalog_accepts_late_posts(self):
+        import sqlite3
+        fixtures.post_file(self.inbox, "old.md", id="old", title="old",
+                           posted_at="2026-12-19T09:00:00+09:00")
+        batch = self.p.prepare()["batch_id"]
+        self.p.collect(json.dumps({"work_id": batch, "proposals": []}))
+        db = sqlite3.connect(self.p.db)
+        for table in ("initial_scopes", "initial_items", "reviewed_items"):
+            db.execute(f"DROP TABLE IF EXISTS {table}")
+        db.commit()
+        db.close()
+        fixtures.post_file(self.inbox, "late.md", id="late", title="late",
+                           posted_at="2026-10-29T23:00:00-07:00")
+        upgraded = tp.Pilot(self.hub, NOW)
+        prepared = upgraded.prepare()
+        self.assertEqual(prepared["state"], "prepared")
+        self.assertEqual([s["title"] for s in tp.read_json(upgraded.pending)["snapshot"]], ["late"])
+
     def test_first_scan_keeps_old_commitments_and_prioritises_due(self):
         for ref, fields in [("ordinary", {}), ("mine", {"assignee": "self"}), ("due", {"due_at": "2026-11-01"})]:
             fixtures.post_file(self.inbox, f"{ref}.md", id=ref, title=ref,
