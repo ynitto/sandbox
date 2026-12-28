@@ -243,6 +243,7 @@ def build_parser(plugin_specs: list[str] | None = None) -> argparse.ArgumentPars
                     help="初めて呼ばれたとき: baseline はいまの姿を覚えるだけ（既定）、emit は全部を appeared で返す")
     sp.add_argument("--one", action="store_true", help="1 件だけを JSON のオブジェクトで出す（無ければ何も出さない）")
     sp.add_argument("--no-fetch", action="store_true", help="取得せず、保存済みの取得結果で答える")
+    sp.add_argument("--preview", action="store_true", help="--consumer の次回取得の件数だけを点検する（API問い合わせ・初回基準の記録なし）")
     sp.add_argument("--no-jitter", action="store_true", help="jitter_sec でずらさない（手で叩くとき）")
     sp = add("commit", cmd_commit, "get --consumer で受け取ったレコードを、処理し終えたと記録する（次の get で返さない）")
     sp.add_argument("--source", required=True)
@@ -300,6 +301,13 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_ERROR
     try:
         cfg = configmod.load(a.config, a.connections, a.state_dir)
+        if a.cmd == "get" and a.preview:
+            if not a.consumer or a.one:
+                raise ConfigError("--preview は --consumer と一緒に使い、--one は指定しないでください")
+            name = _sources(cfg, [a.source])[0]
+            result = access.preview_changes(cfg, cfg.sources[name], a.consumer, a.watch or [], a.initial or "baseline")
+            print(json.dumps(result, ensure_ascii=False))
+            return EXIT_OK
         store = Store(cfg.state_dir)
     except ConfigError as e:
         warn(str(e))

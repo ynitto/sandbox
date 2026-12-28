@@ -43,6 +43,16 @@
 
 名前は使う時点で探すので、`--plugin` を付け忘れるとその時点で案内して止まる。
 
+### 処理待ち件数の点検
+
+`get --preview` は、保存済みの取得結果と consumer の処理済みの姿を照合し、次回の `get --no-fetch` が返す変化を種類別に数える。API へ問い合わせず、初回基準・commit・GC を実行せず、本文・レコードIDも出力しない。通常の `--watch` と同じ指定を使える（`--consumer` 必須、`--one` との併用不可）。
+
+```sh
+change-watch get --source gitlab-issues --consumer triage --watch status --preview
+```
+
+出力は JSON。 `state: ready` のとき `counts` は `appeared`・`changed`・`removed`・`total`、`last_success_at` と `last_status` は取得の鮮度を示す。 `initial_pending` は初回基準が未記録（既定の baseline なら次の get は 0 件、`--initial emit` なら全件を返す）。取得未完了・未実施は `not_fetched`、取得条件が変わった場合は `config_changed` となり、件数は不明（null）で返す。取得元の最新データを保証するものではなく、Dagu の条件分岐後の実際の処理件数でもない。SQLite の読み取りだけを行い、DB が未作成なら作らない。
+
 ## 入れ方
 
 1. インストーラで入れる。本体を 1 つの実行可能な zip（`.pyz`）にまとめ、コマンドとして置く。

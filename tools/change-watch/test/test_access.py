@@ -24,6 +24,92 @@ class AccessTest(unittest.TestCase):
         out = self.env.stdout.strip()
         return json.loads(out) if out else None
 
+    def test_preview_before_fetch_does_not_create_database(self):
+        preview = self.get("--consumer", "flow", "--preview")
+        self.assertEqual(preview["state"], "not_fetched")
+        self.assertIsNone(preview["counts"])
+        self.assertFalse((self.env.tmp / "state" / "state.db").exists())
+        self.assertEqual(self.env.api.count(), 0)
+
+    def test_preview_initial_does_not_record_baseline(self):
+        self.env.api.put(1, status="a")
+        self.get()  # source fetched, but no consumer
+        before = self.env.api.count()
+        preview = self.get("--consumer", "flow", "--preview")
+        self.assertEqual((preview["state"], preview["counts"]["total"]), ("initial_pending", 0))
+        preview = self.get("--consumer", "flow", "--preview", "--initial", "emit")
+        self.assertEqual((preview["state"], preview["counts"]["appeared"]), ("initial_pending", 1))
+        self.assertEqual(self.env.api.count(), before)
+        # Preview with baseline neither records initial history nor silently drops items.
+        self.assertEqual([c["kind"] for c in self.get("--consumer", "flow", "--initial", "emit", "--no-fetch")],
+                         ["appeared"])
+
+    def test_preview_matches_get_and_preserves_commit_state(self):
+        self.env.api.put(1, status="a")
+        self.env.api.put(2, status="a")
+        self.env.api.put(3, status="a")
+        self.get("--consumer", "flow")
+        self.env.api.put(1, status="b")
+        self.env.api.drop(2)
+        self.env.api.put(3, note="not watched")
+        self.env.api.put(4, status="a")
+        self.get()
+        before = self.env.api.count()
+        preview = self.get("--consumer", "flow", "--preview", "--watch", "status")
+        self.assertEqual(preview["state"], "ready")
+        self.assertEqual(preview["counts"], {"appeared": 1, "changed": 1, "removed": 1, "total": 3})
+        self.assertNotIn("record", preview)
+        self.assertEqual(self.env.api.count(), before)
+        got = self.get("--consumer", "flow", "--no-fetch", "--watch", "status")
+        self.assertEqual([c["kind"] for c in got], ["changed", "removed", "appeared"])
+        self.env.ok(self, "commit", "--source", "items", "--consumer", "flow", "1", "2", "4")
+        self.assertEqual(self.get("--consumer", "flow", "--preview", "--watch", "status")["counts"]["total"], 0)
+
+    def test_preview_changed_config_is_not_empty_queue(self):
+        self.env.api.put(1, status="a")
+        self.get("--consumer", "flow")
+        self.env.write_config({"items": self.env.source("/all", key="id", query={"changed": "yes"})})
+        before = self.env.api.count()
+        result = self.get("--consumer", "flow", "--preview")
+        self.assertEqual(result["state"], "config_changed")
+        self.assertIsNone(result["counts"])
+        self.assertEqual(self.env.api.count(), before)
+
+    def test_preview_does_not_run_gc_or_fetch_after_failed_fetch(self):
+        self.env.api.put(1, status="a")
+        self.get("--consumer", "flow")
+        self.env.api.put(1, status="b")
+        self.get()
+        self.env.api.fail("/all", 500, count=5)
+        self.get()  # previous complete result remains available
+        before = self.env.api.count()
+        with patch("changewatch.cli.gc", side_effect=AssertionError("preview must never GC")):
+            result = self.get("--consumer", "flow", "--preview", "--watch", "status")
+        self.assertEqual(result["last_status"], "error")
+        self.assertTrue(result["last_success_at"])
+        self.assertEqual(result["counts"]["changed"], 1)
+        self.assertEqual(self.env.api.count(), before)
+
+    def test_preview_corrupt_state_is_not_zero(self):
+        self.env.api.put(1, status="a")
+        self.get("--consumer", "flow")
+        store = self.env.store()
+        try:
+            with store.tx() as db:
+                db.execute("UPDATE source_records SET data=?", (b"broken",))
+        finally:
+            store.close()
+        code, out = self.env.run("get", "--source", "items", "--consumer", "flow", "--preview")
+        self.assertNotEqual(code, 0)
+        self.assertFalse(self.env.stdout.strip())
+        self.assertIn("読み取れません", out)
+
+    def test_preview_rejects_invalid_combinations(self):
+        for args in (("--preview",), ("--preview", "--consumer", "flow", "--one")):
+            code, _ = self.env.run("get", "--source", "items", *args)
+            self.assertNotEqual(code, 0)
+        self.assertEqual(self.env.api.count(), 0)
+
     def test_records_without_consumer(self):
         self.env.api.put(1, status="a")
         self.env.api.put(2, status="b")
