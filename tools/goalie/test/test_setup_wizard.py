@@ -1152,7 +1152,7 @@ class SetupWizardTests(unittest.TestCase):
             self.assertEqual(Path(result.stdout.strip()), custom)
         for home in wizard.skill_homes.values():
             local = {path.name for path in (home / "skills").iterdir()}
-            self.assertEqual(len(local), 12)
+            self.assertEqual(len(local), 13)
             self.assertIn("obsidian-use", local)
             self.assertTrue(official.isdisjoint(local))
             registry = home / "skill-registry.json"

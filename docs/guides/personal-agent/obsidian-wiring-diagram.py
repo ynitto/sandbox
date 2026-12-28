@@ -1,7 +1,8 @@
 """Obsidian 周りの配線図（obsidian-wiring.png / obsidian-wiring.drawio）を生成する。
 
 見やすさを優先し、次の決まりで描く。
-- 同じ場所・同じコマンドは 1 つの箱にまとめる（Dagu、MS365、Copilot、ハブ、goalie のコマンドごと）。
+- 同じ場所・同じコマンドは 1 つの箱にまとめる（MS365、Copilot、ハブ、goalie のコマンドごと）。
+  ただし Dagu の agent-cycle・agent-batch と goalie の run・batch は、起動する先が違うので分ける。
 - 文字は単語だけ。仕組みの説明は README と obsidian-frontend.md に書き、図には載せない。
 - 矢印は交差させない（check_layout が検査する）。goalie の多くのコマンドが使う集約マークダウンとハブは、
   個々の箱ではなく goalie の枠に 1 本でつなぐ。
@@ -34,20 +35,20 @@ EDGE_COLORS = {"call": "#2f5f9e", "file": "#a8621c", "person": "#555555"}
 
 TITLE = "Obsidian 周りの配線"
 W, H = 1990, 1350
-AUTONOMOUS = {"copilot", "dagu"}
+AUTONOMOUS = {"copilot", "dagu-cycle", "dagu-batch"}
 # 人の設定・操作が要る箱。右上の角に「手動」の印を付ける（全体の構成図と同じ意味）。
-MANUAL = {"obsidian-app", "aggregates", "dagu", "copilot", "hub", "ms365"}
+MANUAL = {"obsidian-app", "aggregates", "dagu-cycle", "dagu-batch", "copilot", "hub", "ms365"}
 MANUAL_MARK = "手動"
 # 凡例: 印と、線の色の意味。(x, y) は左端と行の中央。
 LEGEND = "人の設定・操作"
 LEGEND_POS = (40, 135)
 LINE_LEGEND = [("call", "呼び出し", 300), ("file", "読み書き", 480), ("person", "人の操作", 660)]
-MODIFIED = "2026-12-28T14:00:00+09:00"
+MODIFIED = "2026-12-28T21:00:00+09:00"
 
 GROUPS = {
  'local': ('ローカルPC', (20, 185, 1950, 1145), '#f7fbf8', '#7ac79a'),
  'goalie': ('goalie', (60, 360, 1510, 520), '#edf5ff', '#5384bf'),
- 'vault': ('Vault', (440, 960, 570, 170), '#fffaf2', '#cc9a5a'),
+ 'vault': ('Vault', (390, 960, 620, 170), '#fffaf2', '#cc9a5a'),
 }
 
 # id: (parent, 見出し, 補足, (x, y, 幅, 高さ), kind)
@@ -56,17 +57,19 @@ BOXES = {
  'sync': ('local', 'SharePoint', '同期フォルダ', (1710, 225, 240, 85), 'storage'),
  'change-watch': ('local', 'change-watch', '', (1710, 390, 240, 80), 'program'),
  'copilot': ('local', 'Copilot', '定期実行\nhooks\nスキル', (1710, 640, 240, 210), 'program'),
- 'dagu': ('local', 'Dagu', 'cycle・batch', (680, 225, 270, 85), 'program'),
- 'run': ('goalie', 'run・batch', '', (90, 430, 1450, 60), 'program'),
- 'system': ('goalie', 'system', '照合', (90, 580, 160, 125), 'program'),
- 'posts': ('goalie', 'posts', '収集\n振り分け', (290, 580, 190, 125), 'program'),
- 'knowledge': ('goalie', 'knowledge', 'まとめ\n整理', (520, 580, 210, 125), 'program'),
+ 'dagu-batch': ('local', 'Dagu', 'agent-batch', (225, 225, 270, 85), 'program'),
+ 'dagu-cycle': ('local', 'Dagu', 'agent-cycle', (965, 225, 270, 85), 'program'),
+ 'batch': ('goalie', 'batch', '', (90, 430, 540, 60), 'program'),
+ 'run': ('goalie', 'run', '', (660, 430, 880, 60), 'program'),
+ 'system': ('goalie', 'system', '照合', (565, 580, 160, 125), 'program'),
+ 'posts': ('goalie', 'posts', '収集\n振り分け', (90, 580, 190, 125), 'program'),
+ 'knowledge': ('goalie', 'knowledge', 'まとめ\n整理', (320, 580, 210, 125), 'program'),
  'vault-cmd': ('goalie', 'vault', '入出力', (770, 580, 190, 125), 'program'),
  'proposal': ('goalie', 'proposal', 'request\nwork', (1080, 580, 170, 125), 'program'),
  'job': ('goalie', 'job', '実行・検索', (1370, 580, 170, 125), 'program'),
  'policy': ('goalie', 'policy', '制約', (1370, 775, 170, 80), 'program'),
- 'aggregates': ('local', '集約マークダウン', 'public・private', (60, 1015, 340, 95), 'storage'),
- 'wiki': ('vault', 'llm-wiki/', 'public・private', (465, 1015, 270, 95), 'storage'),
+ 'aggregates': ('local', '集約マークダウン', 'public・private', (60, 1015, 300, 95), 'storage'),
+ 'wiki': ('vault', 'llm-wiki/', 'public・private', (415, 1015, 320, 95), 'storage'),
  'agent': ('vault', 'agent/', 'today・feed', (765, 1015, 220, 95), 'storage'),
  'hub': ('local', 'ハブ', '.goalie/・.copilot-jobs/\npolicy.json', (1080, 960, 490, 150), 'storage'),
  'obsidian-app': ('local', 'Obsidian', '', (765, 1185, 220, 70), 'program'),
@@ -76,12 +79,15 @@ BOXES = {
 EDGES = [
  ('ms365-sync','ms365','sync','file','同期',[(1830,150),(1830,225)],(1830,185),True),
  ('sync-cw','sync','change-watch','file','依頼',[(1830,310),(1830,390)],(1830,345),False),
- ('dagu-cw','dagu','change-watch','call','毎分',[(950,268),(1635,268),(1635,430),(1710,430)],(1290,268),False),
- ('dagu-run','dagu','run','call','毎分',[(815,310),(815,430)],(815,360),False),
+ ('cycle-cw','dagu-cycle','change-watch','call','毎分',[(1235,268),(1635,268),(1635,430),(1710,430)],(1435,268),False),
+ ('cycle-run','dagu-cycle','run','call','毎分',[(1100,310),(1100,430)],(1100,360),False),
+ ('batch-dagu','dagu-batch','batch','call','毎分',[(360,310),(360,430)],(360,360),False),
  # run・batch は起動・順序・キューだけなので、出ていく矢印に文字を書かない。
- ('run-system','run','system','call','',[(170,490),(170,580)],None,False),
- ('run-posts','run','posts','call','',[(385,490),(385,580)],None,False),
- ('run-knowledge','run','knowledge','call','',[(625,490),(625,580)],None,False),
+ # system の出典照合は、run の毎分の段が続きを進め、batch の毎日の段が全件照合を始める。
+ ('batch-system','batch','system','call','',[(598,490),(598,580)],None,False),
+ ('run-system','run','system','call','',[(692,490),(692,580)],None,False),
+ ('batch-posts','batch','posts','call','',[(185,490),(185,580)],None,False),
+ ('batch-knowledge','batch','knowledge','call','',[(425,490),(425,580)],None,False),
  ('run-vault','run','vault-cmd','call','',[(865,490),(865,580)],None,False),
  ('run-proposal','run','proposal','call','',[(1165,490),(1165,580)],None,False),
  ('run-job','run','job','call','',[(1455,490),(1455,580)],None,False),
@@ -93,9 +99,9 @@ EDGES = [
  ('copilot-policy','copilot','policy','call','制約',[(1710,815),(1540,815)],(1640,815),False),
  ('copilot-wiki','copilot','wiki','file','検索・記録',[(1830,850),(1830,1295),(600,1295),(600,1110)],(1300,1295),True),
  # 集約マークダウンは posts・knowledge・vault が読み、ハブは各コマンドが読み書きする。
- ('md-goalie','aggregates','goalie','file','投稿',[(230,1015),(230,880)],(230,950),False),
+ ('md-goalie','aggregates','goalie','file','投稿',[(210,1015),(210,880)],(210,950),False),
  ('goalie-hub','goalie','hub','file','記録',[(1325,880),(1325,960)],(1325,920),True),
- ('knowledge-wiki','knowledge','wiki','file','整理',[(625,705),(625,1015)],(625,800),True),
+ ('knowledge-wiki','knowledge','wiki','file','整理',[(510,705),(510,1015)],(510,800),True),
  ('vault-agent','vault-cmd','agent','file','提案・採否・結果',[(865,705),(865,1015)],(865,800),True),
  ('app-agent','obsidian-app','agent','person','操作',[(875,1185),(875,1110)],(875,1155),False),
 ]
