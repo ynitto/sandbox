@@ -2216,6 +2216,37 @@ def skill_env(script: Path) -> dict:
 SKILL_SKIP_MARKS = ("[SKIP]", "ペルソナ未設定", "persona_home が存在しません")
 
 
+# wiki-use が、Obsidian の検索を使えず文字列一致で代えたときに出す知らせ（wiki_query.py の FALLBACK_NOTICE）。
+OBSIDIAN_FALLBACK = "Obsidian の検索を使えないため"
+
+
+def obsidian_cli(box: Path) -> str:
+    """スキルに渡す Obsidian CLI の絶対パス（無ければ ""）。
+
+    skill_env は PATH を固定の置き場に絞るので、ここで場所を決めて OBSIDIAN_CLI で渡す。LLM の書ける場所
+    （作業先・ハブ・受け箱）にあるものと相対パスは使わない。既定の置き場は obsidian-use が自分で探す。"""
+    import check_gate
+
+    names = ("obsidian.com", "obsidian.exe") if os.name == "nt" else ("obsidian",)
+    folders = [Path(folder) for folder in os.environ.get("PATH", "").split(os.pathsep) if folder]
+    found = [Path(os.environ["OBSIDIAN_CLI"])] if os.environ.get("OBSIDIAN_CLI") else []
+    found += [folder / name for folder in folders for name in names]
+    excluded = None
+    for path in found:
+        try:
+            if not path.is_absolute() or not path.is_file() or not os.access(path, os.X_OK):
+                continue
+            if excluded is None:
+                excluded = [Path(folder) for folder in
+                            check_gate._all_excluded({"workdir": box.parent, "boxes": [str(box)]})]
+            real = path.resolve(strict=True)
+        except (OSError, RuntimeError, ValueError, check_gate.GateError):
+            continue
+        if not any(check_gate._inside(place, folder) for place in (path, real) for folder in excluded):
+            return str(path)
+    return ""
+
+
 def run_skill(box: Path, script: str, args: list[str]) -> "tuple[bool, str]":
     """（成功したか、出力または失敗の理由）。未導入・時間切れ・失敗でも例外にしない。"""
     if not (skill_home(box) / "skills" / script).exists():
@@ -2223,10 +2254,15 @@ def run_skill(box: Path, script: str, args: list[str]) -> "tuple[bool, str]":
     path = installed_skill(box, script)   # 実行の直前に検査する（検査と実行の間の差し替えを狭める）
     if path is None:
         return False, "設置場所を確かめられません（リンク・置き場所の外・作業先と重なる置き場）"
+    env = skill_env(path)
+    if cli := obsidian_cli(box):
+        env["OBSIDIAN_CLI"] = cli
+    if os.environ.get("XDG_RUNTIME_DIR"):   # Linux の Obsidian CLI は、ここのソケットで本体につながる
+        env["XDG_RUNTIME_DIR"] = os.environ["XDG_RUNTIME_DIR"]
     try:
         done = subprocess.run([sys.executable, str(path), *args], capture_output=True, text=True, encoding="utf-8",
                               errors="replace", timeout=STEP_SKILL_TIMEOUT, stdin=subprocess.DEVNULL,
-                              env=skill_env(path))
+                              env=env)
     except subprocess.TimeoutExpired:
         return False, f"{STEP_SKILL_TIMEOUT} 秒で打ち切り"
     except OSError as error:
@@ -2255,7 +2291,7 @@ def search_knowledge(box: Path, words: list[str], *, read_only: bool = False) ->
         ok, output = run_skill(box, script, args)
         # 検索完了（0 件を含む）・検索不完全・検索未実施を分ける。後の 2 つを「該当なし」と読ませない。
         if ok:
-            searches[name] = "検索完了"
+            searches[name] = "検索完了（Obsidian は使えず文字列一致）" if OBSIDIAN_FALLBACK in output else "検索完了"
             parts.append(f"### {name}（検索完了）\n{output or '（該当なし）'}")
         else:
             state = "検索未実施" if output in ("未導入", "未設定") else "検索不完全"

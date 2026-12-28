@@ -233,6 +233,8 @@ def store_process(config: dict, *store_args: str) -> str:
     result = subprocess.run([*command, *store_args], capture_output=True, encoding="utf-8", env=env)
     if result.returncode:
         raise RuntimeError(result.stderr.strip() or f"knowledge_store.py: 終了コード {result.returncode}")
+    if result.stderr:   # 「Obsidian が使えないので文字列一致で探しました」などの知らせを捨てない
+        print(result.stderr.strip(), file=sys.stderr)
     return result.stdout
 
 

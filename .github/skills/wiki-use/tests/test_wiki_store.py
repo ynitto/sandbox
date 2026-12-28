@@ -250,6 +250,35 @@ class WikiStoreTest(unittest.TestCase):
             self.run_cli("knowledge_store", *store, "search", "--query", "Obsidian")
             self.assertEqual(set(log.read_text(encoding="utf-8").split()), {"vault=vault"})
 
+    @unittest.skipIf(os.name == "nt", "シェルスクリプトの CLI を使う")
+    def test_obsidian_search_asks_once_per_kind_and_ranks_locally(self):
+        vault = self.root / "vault"
+        (vault / ".obsidian").mkdir(parents=True)
+        log, answer, cli = self.root / "cli.log", self.root / "answer", self.root / "obsidian"
+        cli.write_text(f'#!/bin/sh\necho "$3" >> "{log}"\ncat "{answer}"\n', encoding="utf-8")
+        cli.chmod(0o755)
+        self.env.update(KNOWLEDGE_STORE_VAULT_PY=str(VAULT), OBSIDIAN_USE_AGENT_HOME=str(self.agent),
+                        OBSIDIAN_CLI=str(cli))
+        self.run_cli("wiki_init", "--backend", "obsidian", "--vault", str(vault), "--wiki-dir", "w")
+        notes = {"本文": ("atom", "別の題", "リリース手順を書く"), "題": ("atom", "リリース手順", "x"),
+                 "一部": ("topic", "話題", "リリースの話"), "無関係": ("atom", "無関係", "y")}
+        for name, (kind, title, body) in notes.items():
+            (vault / "w" / f"{name}.md").write_text(
+                f"---\ntitle: {title}\nkind: {kind}\nsummary: s\n---\n{body}\n", encoding="utf-8")
+        answer.write_text(json.dumps([f"w/{name}.md" for name in notes], ensure_ascii=False), encoding="utf-8")
+        found = self.run_cli("wiki_query", "search", "--no-graph", "リリース手順")
+        self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["query=ス手 OR リリ OR リー OR ース OR 手順"] * 2)
+        self.assertLess(found.stdout.index("[atoms] リリース手順"), found.stdout.index("[atoms] 別の題"))
+        self.assertNotIn("無関係", found.stdout)
+        self.assertNotIn("文字列一致", found.stdout + found.stderr)
+        answer.write_text("The CLI is unable to find Obsidian.", encoding="utf-8")
+        found = self.run_cli("wiki_query", "search", "--no-graph", "リリース手順")
+        self.assertIn("Obsidian の検索を使えないため", found.stdout)
+        self.assertIn("[atoms] リリース手順", found.stdout)
+        found = self.run_cli("wiki_query", "search", "--no-graph", "--json", "リリース手順")
+        self.assertIn("Obsidian の検索を使えないため", found.stderr)
+        self.assertEqual(json.loads(found.stdout)["count"], 2)
+
     def test_own_vault_takes_precedence_over_obsidian_use(self):
         own, shared = self.root / "own", self.root / "shared"
         configs = self.settings["skill_configs"]

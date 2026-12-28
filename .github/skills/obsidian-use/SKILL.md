@@ -2,7 +2,7 @@
 name: obsidian-use
 description: "「Obsidianのノートを作って」「.baseでフィルターを設定して」「キャンバスを作って」「このURLをObsidianのノートに変換して」「PDFをMarkdownに変換して」などのボルトのノート操作・変換と、フックの OBSIDIAN NOTE によるメモで発動する。"
 metadata:
-  version: "1.5.0"
+  version: "1.5.1"
   tier: domain
   category: knowledge-management
   tags:
@@ -63,7 +63,7 @@ wiki 運用、markitdown 変換パイプライン、フックに特化する（P
 
 wiki-use と同じ「エージェントがソースを読んで知識ノートを育てる」使い方を、Obsidian のボルトの中で行う。
 **検索・タグ・一覧は Obsidian に任せ**、索引やスコアは持たない（一覧は Bases の `index.base`、検索は Obsidian CLI の
-`search`。Obsidian が閉じているときだけ文字列一致に落ちる）。リンクのつなぎ込みと点検は、Obsidian が閉じていても
+`search`。Obsidian が閉じている・応答が空など、検索できなかったときだけ文字列一致に落ちる）。リンクのつなぎ込みと点検は、Obsidian が閉じていても
 できるよう `vault.py` がその場でファイルを読んで行う。
 手順は [references/wiki.md](references/wiki.md)。コマンドは `python scripts/vault.py <操作>`。
 

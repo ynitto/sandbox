@@ -201,9 +201,28 @@ def _cli_env() -> dict:
     return {**os.environ, "NO_COLOR": "1"}
 
 
+def find_cli() -> str | None:
+    """公式 CLI の場所。PATH に無くても（登録後に起動し直していない・PATH を絞って呼ばれた）、既定の置き場から探す。"""
+    exe = os.environ.get("OBSIDIAN_CLI") or shutil.which("obsidian")
+    if not exe:
+        if os.name == "nt":
+            places = [Path(os.environ[key], *parts, "Obsidian", "Obsidian.com")
+                      for key, parts in (("LOCALAPPDATA", ("Programs",)), ("LOCALAPPDATA", ()), ("PROGRAMFILES", ()))
+                      if os.environ.get(key)]
+        elif sys.platform == "darwin":
+            places = [Path("/usr/local/bin/obsidian"), Path("/Applications/Obsidian.app/Contents/MacOS/obsidian-cli")]
+        else:
+            places = [Path.home() / ".local/bin/obsidian"]
+        exe = next((str(path) for path in places if path.is_file()), None)
+    if exe and exe.lower().endswith(".exe"):   # Obsidian.exe は結果を出力しない。隣の Obsidian.com が端末用
+        console = Path(exe).with_suffix(".com")
+        exe = str(console) if console.is_file() else exe
+    return exe
+
+
 def obsidian(cfg: dict, *args: str, timeout: int = CLI_TIMEOUT) -> tuple[int, str]:
     """公式の obsidian CLI を、設定のボルトに向けて呼ぶ。使えなければ (127, 理由)。"""
-    exe = os.environ.get("OBSIDIAN_CLI") or shutil.which("obsidian")
+    exe = find_cli()
     if not exe:
         return 127, "obsidian コマンドが見つかりません"
     cmd = [exe, f"vault={cfg['vault_name']}", *args]
@@ -214,7 +233,7 @@ def obsidian(cfg: dict, *args: str, timeout: int = CLI_TIMEOUT) -> tuple[int, st
     out = p.stdout.decode("utf-8", "replace").strip()
     err = p.stderr.decode("utf-8", "replace").strip()
     # CLI は Obsidian が閉じていても 0 で終わり、本文にエラーを書くことがある
-    if p.returncode != 0 or re.match(r"(?i)^(error|unable to connect|obsidian is not running)", out):
+    if p.returncode != 0 or re.match(r"(?i)^(error|unable to connect|obsidian is not running|the cli is unable to)", out):
         return p.returncode or 1, (err or out)[:300]
     return 0, out
 
@@ -246,8 +265,9 @@ def _paths_from_cli(out: str) -> list[str]:
 
 
 def _fallback_search(cfg: dict, root: Path, query: str, limit: int) -> list[str]:
-    """Obsidian が使えないときだけの、素の文字列一致（語がすべて含まれるノート。順位は付けない）。"""
-    words = [w.lower() for w in query.split() if w]
+    """Obsidian が使えないときだけの、素の文字列一致（語がすべて含まれるノート。順位は付けない）。
+    Obsidian の検索と同じく、大文字の OR で区切った組はどれかが当たればよい。"""
+    groups = [[w.lower() for w in part.split()] for part in re.split(r"\sOR\s", query)]
     hits = []
     for p in sorted(root.rglob("*.md")):
         if any(part.startswith(".") for part in p.relative_to(cfg["vault"]).parts):
@@ -256,7 +276,7 @@ def _fallback_search(cfg: dict, root: Path, query: str, limit: int) -> list[str]
             text = (p.stem + "\n" + p.read_text(encoding="utf-8", errors="replace")).lower()
         except OSError:
             continue
-        if all(w in text for w in words):
+        if any(words and all(w in text for w in words) for words in groups):
             hits.append(rel(cfg, p))
         if len(hits) >= limit:
             break
@@ -267,9 +287,12 @@ def search(cfg: dict, query: str, scope: str = "", limit: int = 10) -> dict:
     root = scope_dir(cfg, scope) if scope else wiki_root(cfg)
     folder = rel(cfg, root)
     code, out = obsidian(cfg, "search", f"query={query}", f"path={folder}", f"limit={limit}", "format=json")
-    if code != 0 and not out.startswith(("obsidian コマンドが見つかりません", "[Errno")):
+    if code not in (0, 127):
         # 古い CLI は path= / format= を受けないことがある。素の search にして、フォルダで絞る
         code, out = obsidian(cfg, "search", f"query={query}", f"limit={max(limit * 5, 50)}")
+    if code == 0 and not _paths_from_cli(out) and not re.match(r"\[\s*\]|no (matches|results)", out, re.I):
+        # 起動直後や大きなボルトでは、検索できていないのに空の応答が正常終了で返ることがある。0 件とは扱わない
+        code, out = 1, out[:300] or "検索の応答が空です"
     if code == 0:
         paths = [p for p in _paths_from_cli(out) if p == folder or p.startswith(folder + "/")]
         return {"via": "obsidian", "query": query, "folder": folder, "paths": paths[:limit]}
