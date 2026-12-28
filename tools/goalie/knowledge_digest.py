@@ -40,6 +40,7 @@ import datetime as dt
 import hashlib
 import json
 import re
+import sqlite3
 import sys
 import unicodedata
 from pathlib import Path
@@ -238,6 +239,56 @@ def keywords(text: str) -> list[str]:
         if word and word not in STOP and word not in out and not word.isdigit():
             out.append(word)
     return out
+
+
+def unit_words(hub: Path | None, texts: dict[str, str]) -> dict[str, list[str]]:
+    """単位ごとの話題の語。本文が前の回と同じ単位は、控えた語を使う（全投稿から抜き出し直すのが最も重いため）。
+
+    控えは posts の読み取り結果と同じファイル（この PC だけの場所）に置き、本文のハッシュで引く。今回使わなかった
+    語（消えた・変わった投稿の分）は消す。語の抜き出し方が変わったら全部作り直す。控えを使えなければ毎回抜き出す。"""
+    import tool_directives
+    keys = {unit: hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest() for unit, text in texts.items()}
+    path = post_store._cache_path(hub) if hub else None
+    saved: dict[bytes, list[str]] = {}
+    current = False
+    stamp = ""
+    try:
+        stamp = _sha("".join(Path(module).read_text(encoding="utf-8") for module in (__file__, tool_directives.__file__)))
+        if path and path.is_file():
+            connection = post_store.connect_cache(path)
+            try:
+                if connection.execute("SELECT stamp FROM words_meta").fetchone() == (stamp,):
+                    saved = {key: json.loads(data) for key, data in connection.execute("SELECT key, data FROM words")}
+                    current = True
+            finally:
+                connection.close()
+    except (OSError, ValueError, sqlite3.Error):
+        saved, current = {}, False
+    found = {key: saved[key] for key in keys.values() if key in saved}
+    fresh = {}
+    for unit, key in keys.items():
+        if key not in found:
+            found[key] = fresh[key] = keywords(texts[unit])
+    gone = saved.keys() - found.keys()
+    if stamp and path and path.is_file() and (fresh or gone or not current):
+        try:
+            connection = post_store.connect_cache(path)
+            try:
+                with connection:
+                    connection.execute("CREATE TABLE IF NOT EXISTS words_meta (stamp TEXT)")
+                    connection.execute("CREATE TABLE IF NOT EXISTS words (key BLOB PRIMARY KEY, data TEXT)")
+                    if not current:
+                        connection.execute("DELETE FROM words")
+                        connection.execute("DELETE FROM words_meta")
+                        connection.execute("INSERT INTO words_meta VALUES (?)", (stamp,))
+                    connection.executemany("DELETE FROM words WHERE key = ?", [(key,) for key in gone])
+                    connection.executemany("INSERT OR REPLACE INTO words VALUES (?, ?)",
+                                           [(key, json.dumps(words)) for key, words in fresh.items()])
+            finally:
+                connection.close()
+        except (OSError, sqlite3.Error):
+            pass   # 次の回に控える
+    return {unit: found[key] for unit, key in keys.items()}
 
 
 def namespace(item: dict) -> str:
@@ -748,7 +799,7 @@ def secure_copy(hub: Path, wiki: Path, data: bytes) -> str:
 
 # ---------------------------------------------------------------- 1 回の実行
 
-def plan(ledger: dict, items: list[dict], conf: dict, private_ids: set[str]) -> dict:
+def plan(ledger: dict, items: list[dict], conf: dict, private_ids: set[str], hub: Path | None = None) -> dict:
     """この回にやること。forced（上限を待たずにまとめから外す）、groups（未処理をトピックごと）、waiting（足切りで保留）。"""
     posts = ledger["posts"]
     forced: list[tuple[str, dict]] = []      # (外す先のトピック, 投稿)
@@ -780,7 +831,8 @@ def plan(ledger: dict, items: list[dict], conf: dict, private_ids: set[str]) -> 
     for item in items:
         if not item["deleted"]:
             units[unit_of(item)].append(item)
-    words = {unit: keywords("\n".join(f"{i['title']}\n{i['body']}" for i in members)) for unit, members in units.items()}
+    words = unit_words(hub, {unit: "\n".join(f"{i['title']}\n{i['body']}" for i in members)
+                             for unit, members in units.items()})
     df: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
     cf: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
     for unit, members in units.items():
@@ -959,7 +1011,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
         item["summary"] = _sha(summary[1]) if summary else ""
         by_id[item["identity"]] = item
     items = list(by_id.values())
-    work = plan(ledger, items, conf, private_ids)
+    work = plan(ledger, items, conf, private_ids, hub)
     result = {"state": "done", "topics": [], "posts": 0, "removed": 0, "waiting": work["waiting"],
               "remaining": 0, "skipped": [], "held": []}
     wiki.mkdir(parents=True, exist_ok=True)

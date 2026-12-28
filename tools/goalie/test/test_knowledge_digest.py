@@ -1,6 +1,7 @@
 """ナレッジのまとめ（knowledge_digest）を確かめる。集約マークダウンは posts_fixtures が外の仕組みの役で書く。"""
 import datetime as dt
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -1080,6 +1081,54 @@ class DigestTests(unittest.TestCase):
         self.assertIn("keep", shared)
         backups = [q.read_text() for q in (self.wiki / "private/digest").glob("*.bak")]
         self.assertTrue(any("機密本文のメモ" in q and "機密タグ" in q for q in backups))
+
+    def test_topic_words_are_extracted_again_only_for_changed_threads(self):
+        """控えを使っても、既存の投稿を含む全件から同じ話題を見つける。消えた投稿の語は控えに残さない。"""
+        cache = Path(self.ws).parent / "local-cache"
+        read = []
+
+        def plan(hub):
+            for path in [*self.shared.rglob("*.md"), *self.private.rglob("*.md")]:
+                os.utime(path, (1_700_000_000, 1_700_000_000))   # 書かれた直後のファイルは控えないため
+            items, _, private_ids = kd.post_store.load_with_private_ids(self.ws)
+            for item in items:
+                item.update(source_id=item["identity"], ref="", summary="",
+                            identity=item["visibility"] + "|" + item["identity"])
+            original = kd.keywords
+            read.clear()
+            with patch.object(kd, "keywords", lambda text: read.append(text) or original(text)):
+                return kd.plan(kd.load_ledger(self.ws), items, kd.settings(self.ws), private_ids, hub)
+
+        def check(count):
+            found = plan(self.ws)
+            self.assertEqual(len(read), count)
+            self.assertEqual(found, plan(None))
+            return found
+
+        def stored():
+            connection = kd.post_store.connect_cache(kd.post_store._cache_path(self.ws))
+            try:
+                return "".join(json.loads(row[0])[0] for row in connection.execute("SELECT data FROM words"))
+            finally:
+                connection.close()
+
+        with patch.object(kd.post_store, "_cache_dir", lambda: cache):
+            self.post("a", "デプロイ")
+            self.post("b", "ライセンス", title="ライセンス")
+            secret = self.post("c", "キミツ", title="キミツ", place="private")
+            self.assertFalse(any("kw:デプロイ" in key for key in check(3)["groups"]))
+            check(0)
+            self.post("d", "デプロイ")          # 新しい投稿で、控えから読んだ既存の投稿も話題になる
+            groups = check(1)["groups"]
+            self.assertEqual([len(rows) for key, rows in groups.items() if "kw:デプロイ" in key], [2])
+            self.assertIn("キミツ", stored())
+            secret.unlink()
+            check(0)
+            self.assertNotIn("キミツ", stored())
+            with patch.object(kd, "_sha", lambda text: "別の版"):   # 抜き出し方が変わったら作り直す
+                check(3)
+            kd.post_store._cache_path(self.ws).write_bytes(b"broken" * 1000)
+            check(3)                            # 壊れていても、控えなしで同じ結果になる
 
     def test_retract_runs_when_generation_is_disabled(self):
         self.post("keep", "デプロイの件")
