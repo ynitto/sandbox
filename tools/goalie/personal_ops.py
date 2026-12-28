@@ -221,6 +221,87 @@ def credit_check(box):
         print(f"情報 Kiro クレジット台帳 — 期限切れの予約 {expired} 件は次の Kiro 実行時に整理されます。")
 
 
+_HOOK_JSON_MAX_BYTES = 1024 * 1024
+# 引用内の区切り文字やコメントをコマンドの開始位置にしない。
+_HOOK_PART = re.compile(
+    r"""["](?:\\.|[^"\\])*"|'[^']*'|(?P<comment>(?<![^\s;&|()])#[^\n]*)|\\.|(?P<separator>[;&|\n(`])"""
+)
+_COMMAND_PREFIX = (
+    r"""\s*(?:(?:[^\s"']*[/\\])?(?:env|sudo|nohup|exec|npx)\s+|\w+=\S+\s+)*"""
+    r"""(?:timeout\s+(?:--preserve-status\s+)?\d+[smhd]?\s+)?"""
+)
+_AGENT_COMMAND = re.compile(
+    _COMMAND_PREFIX
+    + r"""(?:["'](?:[^"'\n]*[/\\])?|(?:[^\s"';&|]*[/\\])?)"""
+    r"""(?:claude|copilot|kiro|codex)(?:\.(?:exe|cmd|bat|ps1))?["']?(?=$|[\s;&|<>])""",
+    re.IGNORECASE | re.ASCII,
+)
+_SHELL_COMMAND = re.compile(
+    _COMMAND_PREFIX
+    + r"""(?:[^\s"']*[/\\])?(?:(?:ba|da|z|k)?sh\s+-[a-z]*c|"""
+    r"""(?:powershell|pwsh)(?:\.exe)?\s+-(?:Command|c)|cmd(?:\.exe)?\s+/c)\s+""",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def _starts_agent(command, *, check_shell=True):
+    start = 0
+    for match in _HOOK_PART.finditer(command + "\n"):
+        if not match.lastgroup:  # 引用文字列とエスケープはそのまま残す。
+            continue
+        segment = command[start:match.start()]
+        start = match.end()
+        if _AGENT_COMMAND.match(segment):
+            return True
+        shell = check_shell and _SHELL_COMMAND.match(segment)
+        if shell:
+            payload = segment[shell.end():]
+            if payload.startswith(('"', "'")):
+                quoted = _HOOK_PART.match(payload)
+                if not quoted:
+                    continue
+                payload = quoted.group()[1:-1]
+            if _starts_agent(payload, check_shell=False):
+                return True
+    return False
+
+
+def hook_retrigger_line(folders):
+    events = set()
+    count = 0
+    for folder in dict.fromkeys(item for item in (folders or ()) if isinstance(item, Path)):
+        try:
+            paths = list((folder / ".github/hooks").glob("*.json"))
+        except (OSError, ValueError):
+            continue
+        for path in paths:
+            try:
+                if path.stat().st_size > _HOOK_JSON_MAX_BYTES:
+                    continue
+                data = json.loads(path.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError, RecursionError):
+                continue
+            hooks = data.get("hooks") if isinstance(data, dict) else None
+            if not isinstance(hooks, dict):
+                continue
+            for event, handlers in hooks.items():
+                if isinstance(handlers, dict):
+                    handlers = [handlers]
+                if not isinstance(handlers, list):
+                    continue
+                for handler in handlers:
+                    if not isinstance(handler, dict):
+                        continue
+                    commands = (handler.get("bash"), handler.get("powershell"))
+                    if any(isinstance(cmd, str) and _starts_agent(cmd) for cmd in commands):
+                        count += 1
+                        events.add(event if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", event) else "その他")
+    if not count:
+        return "正常 フックの再発火 — エージェントを起動するフックはありません"
+    return (f"警告 フックの再発火 — エージェントを起動するフックが {count} 件あります（{'、'.join(sorted(events))}）。"
+            "起動したセッションでも同じフックが動くと回り続けるため、回数の上限か再発火しない条件を付けてください")
+
+
 def discipline_check(box):
     state = runner.discipline_state(box)
     require(state is not None, "discipline.state_dir と profile.json を確認してください")
@@ -704,6 +785,12 @@ def doctor(args):
           prompt_check)
     check("作法フック", "ウィザードを再実行して、各フォルダの .github/hooks/goalie.json を置き直してください。",
           lambda: discipline_check(box))
+    try:
+        wizard = load_wizard()
+        folders = wizard.hook_folders(hub, setting_path(settings, "routines", None), wizard.target_dirs(box))
+    except (OSError, ValueError, TypeError, AttributeError, ImportError, RecursionError):
+        folders = [hub]  # 対象フォルダが分からなければハブだけ見る（診断自体は落とさない）
+    print(hook_retrigger_line(folders))
     check("実行ユーザーの権限", "Dagu の実行ユーザーでフォルダを用意し、必要な読み書き権限を付けてください。",
           permissions)
     check("実行先切替設定", "targets.json の engine_switch と宛先ごとの設定を修正してください。",
