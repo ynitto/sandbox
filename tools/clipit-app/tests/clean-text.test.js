@@ -302,7 +302,7 @@ test("agent wrapping restores sentence and list boundaries, not every newline", 
   check("reflow", [
     ["これは長い\n文章です。\n次の文です。\n\n次の段落です。", "これは長い文章です。\n次の文です。\n\n次の段落です。"],
     ["# 見出し\r\n- 項目の途中で\r\n  改行された。\n  - 子項目\r- 次の項目", "# 見出し\r\n- 項目の途中で改行された。\n  - 子項目\r- 次の項目"],
-    ["  - 詳しい説明です。\n    次の説明も同じ項目です。\n  - 別の項目です。", "  - 詳しい説明です。次の説明も同じ項目です。\n  - 別の項目です。"],
+    ["  - 詳しい説明です。\n    次の説明も同じ項目です。\n  - 別の項目です。", "  - 詳しい説明です。\n    次の説明も同じ項目です。\n  - 別の項目です。"],
     ["A longer English sentence was wrapped\nacross two lines.\nNext sentence.", "A longer English sentence was wrapped across two lines.\nNext sentence."],
     ["a well-\nknown solution", "a well-known solution"],
     ["句点が次の行に折り返された\n。\n次の文", "句点が次の行に折り返された。\n次の文"],
@@ -342,7 +342,7 @@ test("automatic cleanup restores clear wraps and removes decorative emoji, not v
   check("auto", [
     ["今回の目的はエージェントが出力した文章を読み\nやすく整形することです。\n次の文です。✨", "今回の目的はエージェントが出力した文章を読みやすく整形することです。\n次の文です。"],
     ["説明の途中で\n改行された。", "説明の途中で改行された。"],
-    ["- 長い項目の説明。\n  さらに説明します。\n- 次", "- 長い項目の説明。さらに説明します。\n- 次"],
+    ["- 長い項目の説明。\n  さらに説明します。\n- 次", "- 長い項目の説明。\n  さらに説明します。\n- 次"],
     ["新機能🚀を追加しました。", "新機能を追加しました。"],
     ["✅ 合格\n❌ 不合格\n了解👍", "✅ 合格\n❌ 不合格\n了解👍"],
     ["項目1\n項目2\n項目3", "項目1\n項目2\n項目3"],
@@ -456,4 +456,36 @@ test("tracking cleanup works across prose links while keeping signed links and c
   ]);
   check("auto", [[source, expected.replace(/\r?\n/g, "\r\n")], [signed, signed]]);
   check("tracking", [["前 https://example.com/?utm_source=x，後", "前 https://example.com/，後"]]);
+});
+
+test("reflow and auto keep punctuation boundaries even within one list item", () => {
+  const input = "- 最初の文はこれで終わります。\n  次の文は別の行です。";
+  for (const action of ["reflow", "auto"]) {
+    assert.equal(cleanText(input, action), input);
+    assert.equal(cleanText("- 項目の途中で\n  改行された。", action), "- 項目の途中で改行された。");
+  }
+});
+
+test("multiline inline code spans are literal, including same-length nested delimiters", () => {
+  const first = "日本語の最初の文は説明のために置いた`ここまでが\nコードの内容で次の行にも続きます`。";
+  const nested = "説明は **ここ** と ``a ` emoji 🚀  \n  b  c`` です。";
+  for (const action of ["reflow", "auto", "emoji", "spaces", "tracking"]) {
+    assert.equal(cleanText(first, action), first);
+    assert.equal(cleanText(nested, action), nested);
+  }
+  assert.equal(cleanText(first + "\n**次の行**✨", "auto"), first + "\n次の行");
+  const literalGutter = "説明 `a\n1 | first\n2 | second\nend`";
+  assert.equal(cleanText(literalGutter, "gutter"), literalGutter);
+});
+
+test("auto keeps literal fenced content, but the explicit gutter action remains available", () => {
+  const fence = "```text\n1 | INFO retained\n2 | WARN retained\n3 | ERROR retained\n```";
+  assert.equal(cleanText(fence, "auto"), fence);
+  assert.equal(cleanText(fence, "gutter"), "```text\nINFO retained\nWARN retained\nERROR retained\n```");
+  assert.equal(cleanText("1 | INFO retained\n2 | WARN retained\n3 | ERROR retained", "auto"), "INFO retained\nWARN retained\nERROR retained");
+  const mixed = "説明✨\n\n~~~text\n**literal**  🚀\n\n  https://example.com/?utm_source=x  \n~~~\n\n次の説明✨";
+  assert.equal(cleanText(mixed, "auto"), "説明\n~~~text\n**literal**  🚀\n\n  https://example.com/?utm_source=x  \n~~~\n次の説明");
+  for (const literal of ["> ```text\n> **literal** ⚠️\n> ```", "- ```js\n  **literal**  🚀\n  ```"]) {
+    assert.equal(cleanText(literal, "auto"), literal);
+  }
 });

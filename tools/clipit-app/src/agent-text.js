@@ -16,7 +16,7 @@ const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー、。！�
 const END = /[。！？.!?：:；;][」』）)】”’"']*$/u;
 const HEADING = /^\s*(?:#{1,6}(?:\s|$)|(?:[-*_][ \t]*){3,}$|[=\-]{2,}$|【[^】]+】\s*$)/u;
 const DATA = /^(?:\s*(?:[>|{}\[\]<>]|\/\/|\/\*|\$\s|[A-Za-z_][\w.]*\s*[:=(]|(?:const|let|var|def|class|import|return|function|SELECT|INSERT|UPDATE|DELETE)\s|\d{4}[-/]\d{2}[-/]\d{2}|\d{1,2}:\d{2}(?::\d{2})?\b|(?:ERROR|WARN|INFO|DEBUG|TRACE|FATAL)\b))|\t|[|│┃┌┐└┘├┤┬┴┼┏┓┗┛┣┫┳┻╋╔╗╚╝╠╣╦╩╬║]|^\s*[-+]?\d+(?:[.,]\d+)?\s*$/u;
-const FENCE = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+const FENCE = /^[ \t]*(?:>[ \t]*)*(?:(?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})(.*)$/;
 
 // Treat fences (including incomplete copies), setext headings and structured
 // lines as boundaries. Never try to infer prose from their contents.
@@ -41,7 +41,73 @@ function markRows(text) {
         || /^\s*[-=]{2,}\s*$/.test(result[i + 1]?.text ?? "");
     }
   }
+  if (text.includes("`")) markMultilineCodeSpans(result);
   return result;
+}
+
+// A matching, same-length backtick run can close an inline code span across
+// physical lines. Match runs in linear time within each nonblank text block;
+// don't interpret delimiters in code fences or across paragraph boundaries.
+function markMultilineCodeSpans(lines) {
+  let runs = [];
+  const flush = () => {
+    const following = new Map();
+    for (let i = runs.length - 1; i >= 0; i--) {
+      const run = runs[i];
+      run.next = following.get(run.length);
+      following.set(run.length, i);
+    }
+    for (let i = 0; i < runs.length; i++) {
+      const first = runs[i];
+      if (first.escaped || first.next === undefined) continue;
+      const last = runs[first.next];
+      if (first.row !== last.row) {
+        for (let j = first.row; j <= last.row; j++) {
+          lines[j].protected = lines[j].inlineSpan = true;
+        }
+      }
+      i = first.next;
+    }
+    runs = [];
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const row = lines[i];
+    if (row.fenced || !row.text.trim()) { flush(); continue; }
+    for (const match of row.text.matchAll(/`+/g)) {
+      let slashes = 0;
+      for (let j = match.index - 1; j >= 0 && row.text[j] === "\\"; j--) slashes++;
+      runs.push({ row: i, length: match[0].length, escaped: slashes % 2 === 1 });
+    }
+  }
+  flush();
+}
+
+// Keep every literal line out of the entire automatic cleaning pipeline,
+// including de-duplication, whitespace cleanup, citations and gutter removal.
+// Numeric private-use markers cannot be mistaken for prose/emoji/URLs and
+// are chosen not to collide with the user's text.
+function protectLiteralLines(text) {
+  if (!/[`~]/.test(text)) return { text, restore: (value) => value };
+  const lines = markRows(text);
+  if (!lines.some((row) => row.fenced || row.inlineSpan)) return { text, restore: (value) => value };
+  const { randomUUID } = require("node:crypto");
+  let prefix;
+  do { prefix = "\uE000" + BigInt("0x" + randomUUID().replaceAll("-", "")).toString() + "\uE001"; }
+  while (text.includes(prefix));
+  const literals = [], result = [];
+  for (let i = 0; i < lines.length;) {
+    if (!lines[i].fenced && !lines[i].inlineSpan) {
+      result.push(lines[i].text, lines[i].ending); i++; continue;
+    }
+    let end = i + 1;
+    while (end < lines.length && (lines[end].fenced || lines[end].inlineSpan)) end++;
+    const block = lines.slice(i, end);
+    const literal = block.map((row, j) => row.text + (j === block.length - 1 ? "" : row.ending)).join("");
+    result.push(prefix + literals.push(literal) + "\uE002", block.at(-1).ending);
+    i = end;
+  }
+  return { text: result.join(""), restore: (value) =>
+    value.replace(new RegExp(prefix + "(\\d+)\uE002", "g"), (_, index) => literals[Number(index) - 1]) };
 }
 
 function joinBoundary(left, right) {
@@ -91,7 +157,7 @@ function reflow(text, automatic = false) {
       || (JAPANESE.test(a) && /^[、。！？）」』】]/u.test(b)));
     const safeIndent = listContinuation || (indent === oldIndent && indent < 4)
       || (list && indent === 0 && oldIndent < 4);
-    if (!hardBreak && safeIndent && (wrap || (listContinuation && (!automatic || japanese || latin)))) {
+    if (!hardBreak && !END.test(a) && safeIndent && (wrap || (listContinuation && (!automatic || japanese || latin)))) {
       const [left, right] = joinBoundary(prior.parts.pop(), row.text);
       prior.parts.push(left, right);
       prior.ending = row.ending;
@@ -115,7 +181,7 @@ function stripEmoji(text, automatic, outsideCode) {
   return markRows(text).map((row) => {
     // Code, URLs and structured data may contain meaningful pictographs.
     // Blank rows and headings are fine; fences and their contents are not.
-    if (row.fenced || (row.data && !HEADING.test(row.text)) || (!row.list && /^ {4,}\S/.test(row.text))) return row.text + row.ending;
+    if (row.fenced || row.inlineSpan || (row.data && !HEADING.test(row.text)) || (!row.list && /^ {4,}\S/.test(row.text))) return row.text + row.ending;
     const value = outsideCode(row.text, (body) => body.replace(EMOJI, (match, emoji, spaces = "", offset, input) => {
       if (TEXT_SYMBOL.test(emoji) || emoji.endsWith("\uFE0E")) return match;
       if (emoji.endsWith("\u20E3")) {
@@ -150,11 +216,11 @@ function normalizeBullets(text, automatic = false) {
   // (particularly Japanese middle dots) are list markers, not headings.
   let block = [];
   const flush = () => {
-    const count = block.filter((row) => row.list && !row.fenced && !row.data).length;
+    const count = block.filter((row) => row.list && !row.fenced && !row.inlineSpan && !row.data).length;
     const levels = [];
     for (const row of block) {
       const mark = UI_BULLET.exec(row.text);
-      const isList = row.list && !row.fenced && !row.data;
+      const isList = row.list && !row.fenced && !row.inlineSpan && !row.data;
       // Unrelated indentation of four or more spaces can be code. A
       // consistently nested list, however, is still a list.
       if (!isList) continue;
@@ -178,7 +244,7 @@ function normalizeBullets(text, automatic = false) {
     block = [];
   };
   for (const row of lines) {
-    if (!row.text.trim() || row.fenced || row.data) flush();
+    if (!row.text.trim() || row.fenced || row.inlineSpan || row.data) flush();
     else block.push(row);
   }
   flush();
@@ -199,7 +265,7 @@ function normalizeSpaces(text, automatic, outsideCode) {
   // rows with a repeated aligned column layout, even in manual mode.
   const columns = new Map();
   for (const row of lines) {
-    if (row.fenced || row.list || row.data || END.test(row.text.trim())) continue;
+    if (row.fenced || row.inlineSpan || row.list || row.data || END.test(row.text.trim())) continue;
     const gaps = [...row.text.trim().matchAll(/ {2,}(?=\S)/g)].map((match) => match.index + match[0].length);
     for (const index of gaps) columns.set(index, (columns.get(index) ?? 0) + 1);
     row.gaps = gaps;
@@ -207,7 +273,7 @@ function normalizeSpaces(text, automatic, outsideCode) {
   return lines.map((row) => {
     const original = row.text;
     const keep = () => original + row.ending;
-    if (row.fenced || (row.data && !HEADING.test(original)) || (!row.list && /^ {4,}\S/.test(original))
+    if (row.fenced || row.inlineSpan || (row.data && !HEADING.test(original)) || (!row.list && /^ {4,}\S/.test(original))
       || row.gaps?.some((gap) => columns.get(gap) > 1)) return keep();
     const prefix = row.list?.[0] ?? /^[ 　]*/.exec(original)[0];
     const rest = original.slice(prefix.length);
@@ -235,7 +301,7 @@ function removeDecorativeRules(text) {
   if (!/[─━═╌╍┄┅┈┉]/u.test(text) || isDelimitedTable(text)) return text;
   const lines = markRows(text);
   return lines.map((row, i) => {
-    if (row.fenced || /^ {4,}\S/.test(row.text) || !DECORATIVE_RULE.test(row.text)
+    if (row.fenced || row.inlineSpan || /^ {4,}\S/.test(row.text) || !DECORATIVE_RULE.test(row.text)
       || BOX_EDGE.test(lines[i - 1]?.text ?? "") || BOX_EDGE.test(lines[i + 1]?.text ?? "")) return row.text + row.ending;
     // Drop the separator line itself. The preceding line ending is retained.
     return "";
@@ -248,7 +314,7 @@ const GUTTER = /^[ \t]*(\d{1,7})[ \t]*[|│](?: ?)(.*)$/u;
 const CODE_LOG = /^(?:[ \t]*(?:const|let|var|def|class|import|return|function|if|for|while|SELECT|INSERT|UPDATE|DELETE|INFO|WARN|ERROR|DEBUG|TRACE|FATAL)\b|[ \t]*[A-Za-z_$][\w.$]*\s*\(|[ \t]*[{}]|[ \t]*\d{4}[-/]\d{2}[-/]\d{2})|[;{}]\s*$/u;
 function removeGutter(text, automatic = false) {
   if (!/[|│]/u.test(text) || isDelimitedTable(text)) return text;
-  const lines = rows(text);
+  const lines = markRows(text);
   let inTable = false, asciidoc = false;
   for (const row of lines) {
     if (/^\s*\|===\s*$/.test(row.text)) {
@@ -260,12 +326,12 @@ function removeGutter(text, automatic = false) {
     row.table = inTable;
   }
   for (let start = 0; start < lines.length;) {
-    const first = !lines[start].table && GUTTER.exec(lines[start].text);
+    const first = !lines[start].table && !lines[start].inlineSpan && GUTTER.exec(lines[start].text);
     if (!first) { start++; continue; }
     let end = start + 1;
     const matches = [first];
     while (end < lines.length) {
-      const next = !lines[end].table && GUTTER.exec(lines[end].text);
+      const next = !lines[end].table && !lines[end].inlineSpan && GUTTER.exec(lines[end].text);
       if (!next) break;
       matches.push(next); end++;
     }
@@ -336,9 +402,9 @@ function mapProseLinks(text, transform) {
   return markRows(text).map((row) => {
     const body = row.list ? row.text.slice(row.list[0].length) : row.text;
     const urlStart = /^\s*(?:https?:\/\/|!?\[[^\]\n]+\]\(https?:\/\/|<https?:\/\/|(?:link|url|reference|source|docs|see)\s*:\s*https?:\/\/)/i.test(body);
-    if (row.fenced || /[|│]/u.test(row.text) || (!row.list && /^ {4,}\S/.test(row.text)) || (row.data && !urlStart)) return row.text + row.ending;
+    if (row.fenced || row.inlineSpan || /[|│]/u.test(row.text) || (!row.list && /^ {4,}\S/.test(row.text)) || (row.data && !urlStart)) return row.text + row.ending;
     return transform(row.text) + row.ending;
   }).join("");
 }
 
-module.exports = { reflow, stripEmoji, normalizeBullets, normalizeSpaces, removeDecorativeRules, removeGutter, removeDuplicateProse, mapProseLinks };
+module.exports = { reflow, stripEmoji, normalizeBullets, normalizeSpaces, removeDecorativeRules, removeGutter, removeDuplicateProse, mapProseLinks, protectLiteralLines };
