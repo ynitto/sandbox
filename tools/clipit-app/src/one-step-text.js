@@ -59,9 +59,13 @@ const isTracking = (pair) => {
 function cleanLink(text) {
   if (typeof text !== "string") return null;
   const url = text.trim();
-  if (!/^https?:\/\/\S+$/i.test(url)) return null;
+  if (!/^https?:\/\/\S+$/i.test(url) || /&amp;/i.test(url)) return null;
   try {
-    new URL(url);
+    const parsed = new URL(url);
+    // Signed/authenticated links may depend on the exact original query.
+    // Do not try to clean them even if a tracking key also appears.
+    if (parsed.username || parsed.password || [...parsed.searchParams.keys()].some((key) =>
+      /^(?:x-amz-|x-goog-|sig(?:nature)?$|token$|access_token$|auth(?:orization)?$|hmac$|expires$|policy$|key-pair-id$|se$|sv$)/i.test(key))) return null;
   } catch {
     return null;
   }
@@ -73,7 +77,7 @@ function cleanLink(text) {
   const pairs = beforeHash.slice(queryAt + 1).split("&");
   const kept = pairs.filter((pair) => !isTracking(pair));
   if (kept.length === pairs.length) return null;
-  const query = kept.filter(Boolean).join("&");
+  const query = kept.join("&");
   return beforeHash.slice(0, queryAt) + (query ? `?${query}` : "") + hash;
 }
 

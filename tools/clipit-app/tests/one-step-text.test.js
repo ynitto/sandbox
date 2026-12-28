@@ -156,3 +156,12 @@ test("the panel loads the same file as a script that leaves only its three funct
   assert.equal(context.parseGenerateCommand(";pw"), "pw");
   assert.equal(context.cleanLink("https://a.org/?utm_source=x&id=1#h"), "https://a.org/?id=1#h");
 });
+
+test("tracking cleanup never changes authenticated or signed URLs", () => {
+  for (const input of [
+    "https://example.com/a?utm_source=x&X-Amz-Signature=abc",
+    "https://example.com/a?utm_source=x&%73ig=abc",
+    "https://example.com/a?utm_source=x&access_token=abc",
+    "https://user:pass@example.com/a?utm_source=x",
+  ]) assert.equal(cleanLink(input), null, input);
+});

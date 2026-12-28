@@ -38,9 +38,9 @@ test("the default clean-up fixes spacing and leftovers but keeps the structure",
     ["結論です。:contentReference[oaicite:1]{index=1} 次【12†source】 citeturn0search0", "結論です。 次"],
     ["https://a.com/?utm_source=chatgpt.com https://a.com/?utm_source=chatgpt.com&b=1 https://a.com/?b=1&utm_source=openai",
       "https://a.com/ https://a.com/?b=1 https://a.com/?b=1"],
-    // Another site's own campaign name only starts with the same word.
+    // Tracking cleanup now deliberately removes UTM keys, independently of their values.
     ["https://a.com/?utm_source=openai-blog&b=1 https://a.com/?utm_source=openai_news https://a.com/?utm_source=chatgpt.com.au",
-      "https://a.com/?utm_source=openai-blog&b=1 https://a.com/?utm_source=openai_news https://a.com/?utm_source=chatgpt.com.au"],
+      "https://a.com/?b=1 https://a.com/ https://a.com/"],
     ["参照: https://a.com/?utm_source=chatgpt.com. 次", "参照: https://a.com/. 次"],
     ["\ta\tb\t\n\tc\td\t", "\ta\tb\t\n\tc\td\t"],
     ["  a  \r\n  b", "a\r\nb"],
@@ -295,4 +295,165 @@ test("a link followed by punctuation, or with parentheses in its address, is sti
 
 test("a line break inside a table cell does not split the row in plain text", () => {
   check("plain", [["| a | b |\n|---|---|\n| x<br>y | z |", "a\tb\nx y\tz"], ["x<br>y", "x\ny"]]);
+});
+
+test("agent wrapping restores sentence and list boundaries, not every newline", () => {
+  assert.ok(CLEANERS.some(({ id, label }) => id === "reflow" && label === "改行位置を整える"));
+  check("reflow", [
+    ["これは長い\n文章です。\n次の文です。\n\n次の段落です。", "これは長い文章です。\n次の文です。\n\n次の段落です。"],
+    ["# 見出し\r\n- 項目の途中で\r\n  改行された。\n  - 子項目\r- 次の項目", "# 見出し\r\n- 項目の途中で改行された。\n  - 子項目\r- 次の項目"],
+    ["  - 詳しい説明です。\n    次の説明も同じ項目です。\n  - 別の項目です。", "  - 詳しい説明です。次の説明も同じ項目です。\n  - 別の項目です。"],
+    ["A longer English sentence was wrapped\nacross two lines.\nNext sentence.", "A longer English sentence was wrapped across two lines.\nNext sentence."],
+    ["a well-\nknown solution", "a well-known solution"],
+    ["句点が次の行に折り返された\n。\n次の文", "句点が次の行に折り返された。\n次の文"],
+    ["This is an exam\u00ad\nple.", "This is an example."],
+    ["1️⃣ 準備\n2️⃣ 実行", "1️⃣ 準備\n2️⃣ 実行"],
+  ]);
+});
+
+test("agent reflow leaves structured data, hard breaks and fenced or quoted blocks alone", () => {
+  for (const text of [
+    "前の説明です。\n\n```js\n// 長い日本語で説明して\n// 改行する\n```\n後の説明。",
+    "~~~\n日本語の長いコメントの途中で\n改行しました。", "概要\n---\nこれは説明です。",
+    "> これは長い文章の途中で\n> 改行された。", "| 項目 | 説明 |\n| --- | --- |\n| A | 内容 |",
+    "項目,説明\n長い説明の途中で,補足の文です", "A\tB\r\n長い説明\t値",
+    "2026-12-28 10:00:00 処理の途中で\n2026-12-28 10:01:00 再開した",
+    "これは長い説明で  \n改行を残す。", "これは長い説明で\\\n改行を残す。",
+    "これは長い説明で\n    const a = 1;", "これは長い説明で\nhttps://example.com/a",
+    'const a = "長い文の説明"\nconst b = "続きの説明"',
+  ]) assert.equal(cleanText(text, "reflow"), text, text);
+});
+
+test("emoji button removes whole emoji sequences without stripping text syntax", () => {
+  assert.ok(CLEANERS.some(({ id, label }) => id === "emoji" && label === "絵文字を取り除く"));
+  check("emoji", [
+    ["## 🚀 **特徴**\r\n- ✅ 速い\n- 💡 **簡単**: 使える ✨", "## **特徴**\r\n- 速い\n- **簡単**: 使える"],
+    ["絵文字👩🏽‍💻付き 🇯🇵 文。👨‍👩‍👧‍👦", "絵文字付き 文。"],
+    ["a🚀b", "a b"], ["1️⃣ 準備\n2️⃣ 実行", "1. 準備\n2. 実行"],
+    ["✅ 合格\n❌ 不合格", "合格\n不合格"],
+    ["本文 🚀 `👩🏽‍💻` と https://example.com/🚀", "本文 `👩🏽‍💻` と https://example.com/🚀"],
+    ["© ® ™ ← → 了解👍", "© ® ™ ← → 了解"],
+    ["  🚀 本文  \r", "  本文  \r"],
+    ["```\n# 🚀\n🚀", "```\n# 🚀\n🚀"],
+  ]);
+});
+
+test("automatic cleanup restores clear wraps and removes decorative emoji, not verdicts or ambiguous line splits", () => {
+  check("auto", [
+    ["今回の目的はエージェントが出力した文章を読み\nやすく整形することです。\n次の文です。✨", "今回の目的はエージェントが出力した文章を読みやすく整形することです。\n次の文です。"],
+    ["説明の途中で\n改行された。", "説明の途中で改行された。"],
+    ["- 長い項目の説明。\n  さらに説明します。\n- 次", "- 長い項目の説明。さらに説明します。\n- 次"],
+    ["新機能🚀を追加しました。", "新機能を追加しました。"],
+    ["✅ 合格\n❌ 不合格\n了解👍", "✅ 合格\n❌ 不合格\n了解👍"],
+    ["項目1\n項目2\n項目3", "項目1\n項目2\n項目3"],
+    ["```\n# 🚀\n🚀", "```\n# 🚀\n🚀"],
+  ]);
+});
+
+test("bullet normalization keeps nested levels and other list syntax", () => {
+  assert.ok(CLEANERS.some(({id}) => id === "bullets"));
+  check("bullets", [
+    ["• 親\r\n  ● 子\n    ◦ 孫\r    ・孫2\n  ・子2\n1. 番号\n- [x] 済", "- 親\r\n  - 子\n    - 孫\r    - 孫2\n  - 子2\n1. 番号\n- [x] 済"],
+    ["・項目\n・次", "- 項目\n- 次"],
+    ["・親\n ・子\n  ◦ 孫\n ・子2", "- 親\n  - 子\n    - 孫\n  - 子2"],
+    ["• [x] 作業済み", "- [x] 作業済み"],
+    ["中黒・を含む文\n```\n• value\n```", "中黒・を含む文\n```\n• value\n```"],
+    ["    • インデントされたコード", "    • インデントされたコード"],
+    ["A,B\n・値,C", "A,B\n・値,C"],
+  ]);
+  check("auto", [["• 最初\n  ● 次\n・最後", "- 最初\n  - 次\n- 最後"], ["・単独の見出し", "・単独の見出し"]]);
+});
+
+test("space normalization fixes copied prose while preserving formatting and data", () => {
+  assert.ok(CLEANERS.some(({id}) => id === "spaces"));
+  check("spaces", [
+    ["これは  文章　　です。\r\n日 本 語 の 文", "これは文章です。\r\n日本語の文"],
+    ["English  words   here.", "English words here."],
+    ["  -  日 本 語 と  AI   agent  \n次", "  -  日本語と AI agent  \n次"],
+    ["本文  `a  b`  続き https://example.com/a", "本文 `a  b` 続き https://example.com/a"],
+    ["A  B\nC  D", "A  B\nC  D"],
+    ["名前,値\nA  B,C", "名前,値\nA  B,C"],
+    ["a\tb  c\n1\t2", "a\tb  c\n1\t2"],
+    ["```\n日 本 語  \n```\n    code  value", "```\n日 本 語  \n```\n    code  value"],
+    ["2026-12-28  INFO   done", "2026-12-28  INFO   done"],
+  ]);
+  check("auto", [
+    ["日 本 語 の 文です。", "日本語の文です。"],
+    ["説明  文章です。", "説明文章です。"],
+    ["単 語", "単 語"],
+    ["A  B\nC  D", "A  B\nC  D"],
+  ]);
+});
+
+test("decorative rule removal keeps Markdown rules, table borders and code", () => {
+  assert.ok(CLEANERS.some(({id}) => id === "decorative-rules"));
+  check("decorative-rules", [
+    ["前\r\n──────\r\n後\n━━━━━\n最後", "前\r\n後\n最後"],
+    ["前\n---\n後\n***\n___", "前\n---\n後\n***\n___"],
+    ["┌────┐\n│ 名前 │\n──────\n│ 値 │\n└────┘", "┌────┐\n│ 名前 │\n──────\n│ 値 │\n└────┘"],
+    ["```text\n──────\n```\n    ━━━", "```text\n──────\n```\n    ━━━"],
+    ["A ━ B", "A ━ B"],
+  ]);
+  check("auto", [["先です。\n──────\n後です。", "先です。\n後です。"]]);
+});
+
+test("auto combines the agent-copy cleaners without changing the original list structure", () => {
+  check("auto", [
+    ["## 🚀 **概要**\n──────\n• 日 本 語 の説明  です。\n  ● 項目の途中で\n    改行された。✨\n• 次の項目", "## 概要\n- 日本語の説明です。\n  - 項目の途中で改行された。\n- 次の項目"],
+  ]);
+});
+
+test("gutter removal requires sequential numbers and leaves ordinary numbered lists", () => {
+  assert.ok(CLEANERS.some(({id}) => id === "gutter"));
+  check("gutter", [
+    ["  12 | const x = 1;\r\n  13 |   next();\n  14 |", "const x = 1;\r\n  next();\n"],
+    ["1│ alpha\n2│ beta", "alpha\nbeta"],
+    ["1. 一つ\n2. 二つ", "1. 一つ\n2. 二つ"],
+    ["1 | A\n3 | B", "1 | A\n3 | B"],
+    ["1 | A\n2 | B\n5 | C\n6 | D", "1 | A\n2 | B\n5 | C\n6 | D"],
+    ["| 1 | A |\n| 2 | B |", "| 1 | A |\n| 2 | B |"],
+    ["番号 | 説明\n--- | ---\n1 | const x=1;\n2 | return x;\n3 | let y=2;", "番号 | 説明\n--- | ---\n1 | const x=1;\n2 | return x;\n3 | let y=2;"],
+  ]);
+  check("auto", [
+    ["12 | const x = 1;\n13 |   next();\n14 | return x;", "const x = 1;\n  next();\nreturn x;"],
+    ["1 | A\n2 | B\n3 | C", "1 | A\n2 | B\n3 | C"],
+    ["番号 | 説明\n--- | ---\n1 | const x=1;\n2 | return x;\n3 | let y=2;", "番号 | 説明\n--- | ---\n1 | const x=1;\n2 | return x;\n3 | let y=2;"],
+    ["1 | INFO received\n2 | WARN pending\n3 | INFO done", "INFO received\nWARN pending\nINFO done"],
+  ]);
+});
+
+test("duplicate prose removes adjacent exact repeats, never global duplicates or structured rows", () => {
+  assert.ok(CLEANERS.some(({id}) => id === "duplicate-prose"));
+  check("duplicate-prose", [
+    ["同じ説明\r\n同じ説明\n別の説明\r同じ説明", "同じ説明\n別の説明\r同じ説明"],
+    ["最初の文。\n二番目の文。\n\n最初の文。\n二番目の文。\n\n最後", "最初の文。\n二番目の文。\n\n最後"],
+    ["same\n\nsame", "same"],
+    ["- same\n- same", "- same\n- same"],
+    ["INFO retry\nINFO retry", "INFO retry\nINFO retry"],
+    ["```\n同じ説明\n同じ説明\n```", "```\n同じ説明\n同じ説明\n```"],
+    ["A\tB\nA\tB", "A\tB\nA\tB"],
+  ]);
+  check("auto", [
+    ["これは十分に長い説明の文章です。\nこれは十分に長い説明の文章です。", "これは十分に長い説明の文章です。"],
+    ["はい。\nはい。", "はい。\nはい。"],
+    ["- これは十分に長い説明の文章です。\n- これは十分に長い説明の文章です。", "- これは十分に長い説明の文章です。\n- これは十分に長い説明の文章です。"],
+  ]);
+});
+
+test("tracking cleanup works across prose links while keeping signed links and code", () => {
+  assert.ok(CLEANERS.some(({id}) => id === "tracking"));
+  const signed = "https://example.com/a?utm_source=chatgpt.com&X-Amz-Signature=abc";
+  const source = "参考 https://example.com/a?utm_medium=x&keep=%E3%81%82#frag。\r\n[資料](https://example.org/Foo_(bar)?fbclid=123&x=2).\n" + signed;
+  const expected = "参考 https://example.com/a?keep=%E3%81%82#frag。\r\n[資料](https://example.org/Foo_(bar)?x=2).\n" + signed;
+  check("tracking", [[source, expected],
+    ["Reference: https://example.net/?UTM_Campaign=ab&keep=1", "Reference: https://example.net/?keep=1"],
+    ["`https://example.org/?utm_source=x` と https://example.org/?utm_id=x", "`https://example.org/?utm_source=x` と https://example.org/"],
+    ["```\nhttps://example.org/?utm_source=x\n```", "```\nhttps://example.org/?utm_source=x\n```"],
+    ["https://example.com/?utm_source=x&sig[0]=y", "https://example.com/?utm_source=x&sig[0]=y"],
+    [signed, signed],
+    ["https://example.com/?utm_source=x&amp;keep=y", "https://example.com/?utm_source=x&amp;keep=y"],
+    ["https://example.com/?utm_x=ok&myutm_source=value#section", "https://example.com/?myutm_source=value#section"],
+  ]);
+  check("auto", [[source, expected.replace(/\r?\n/g, "\r\n")], [signed, signed]]);
+  check("tracking", [["前 https://example.com/?utm_source=x，後", "前 https://example.com/，後"]]);
 });
