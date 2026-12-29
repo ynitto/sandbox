@@ -239,6 +239,36 @@ class NoteTest(VaultTestBase):
         self.assertEqual(parsed, meta)
 
 
+    def test_note_rejects_secret_in_properties(self):
+        for extra in (["--summary", "token=abcdef123"], ["--sources", "https://example.com/?token=abcdef123"],
+                      ["--kind", "memory", "--id", "mem-20261229-001", "--status", "active",
+                       "--summary", "password: hunter2"]):
+            with self.subTest(extra=extra), mock.patch("sys.stderr", io.StringIO()):
+                self.assertEqual(vault.main(["note", "--title", "Leak", "--body", "ok", *extra]), 2)
+        self.assertEqual(list(self.vault_dir.rglob("Leak.md")), [])
+
+    def test_append_to_bom_note_keeps_one_frontmatter(self):
+        path = self.vault_dir / "llm-wiki/knowledge/Bom.md"
+        path.write_text("\ufeff---\ntitle: Bom\ntype: concept\nkind: atom\nupdated: 2026-01-01\n"
+                        "summary: 要約\n---\n\n# Bom\n\n本文\n", encoding="utf-8")
+        self.assertFalse([x for x in vault.lint(self.cfg) if x.startswith("プロパティが欠けている")])
+        vault.write_note(self.cfg, "knowledge", "Bom", "追記")
+        text = path.read_text(encoding="utf-8")
+        self.assertEqual(text.count("---\n"), 2)
+        self.assertEqual(vault.parse_frontmatter(text)[0]["summary"], "要約")
+
+    def test_inline_list_quotes(self):
+        for source, expected in (
+                ("[Alzheimer's, AD, x]", ["Alzheimer's", "AD", "x"]),
+                (r'["C:\\docs\\", b]', ["C:\\docs\\", "b"]),
+                (r'["a, b" , "say \"hi\"", c]', ["a, b", 'say "hi"', "c"]),
+                ("['It''s, fine', b]", ["It's, fine", "b"]),
+                ("[a, , b, ]", ["a", "", "b"]), ("[]", [])):
+            with self.subTest(source=source):
+                self.assertEqual(vault.parse_frontmatter(f"---\naliases: {source}\n---\n")[0]["aliases"], expected)
+        self.assertEqual(vault.parse_frontmatter("---\ntitle: 'It''s'\n---\n")[0]["title"], "It's")
+
+
 class MemoTest(VaultTestBase):
     def memo(self, *extra, name="build-cmd", scope="project"):
         return self.run_main("memo", "--scope", scope, "--kind", "fact", "--name", name, "--title", "ビルドは make dist",

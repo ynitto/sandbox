@@ -379,22 +379,18 @@ def _without_yaml_comment(value: str) -> str:
     return value
 
 
+# 引用符は項目の先頭にあるときだけ囲みとして読む（Alzheimer's の ' は値の一部）。
+_LIST_ITEM = re.compile(r"""\s*("(?:\\.|[^"\\])*"(?=\s*(?:,|$))|'(?:''|[^'])*'(?=\s*(?:,|$))|[^,]*)\s*(?:,|$)""")
+
+
 def _split_list(s: str) -> list[str]:
-    items, buf, quote = [], "", ""
-    for ch in s:
-        if quote:
-            buf += ch
-            if ch == quote and not buf.endswith("\\" + quote):
-                quote = ""
-        elif ch in "\"'":
-            quote, buf = ch, buf + ch
-        elif ch == ",":
-            items.append(buf.strip())
-            buf = ""
-        else:
-            buf += ch
-    if buf.strip():
-        items.append(buf.strip())
+    items, pos = [], 0
+    while pos < len(s):
+        match = _LIST_ITEM.match(s, pos)
+        items.append(match[1].strip())
+        pos = match.end()
+    if items and not items[-1]:
+        items.pop()
     return items
 
 
@@ -406,7 +402,7 @@ def _unquote(s: str) -> str:
         except ValueError:
             return s[1:-1]
     if len(s) >= 2 and s[0] == s[-1] == "'":
-        return s[1:-1]
+        return s[1:-1].replace("''", "'")
     return s
 
 
@@ -443,7 +439,7 @@ def write_note(cfg: dict, scope: str, title: str, body: str, *, note_type: str =
     folder = scope_dir(cfg, scope, cwd)
     path = folder / f"{_safe(title, 100)}.md"
     if path.exists():
-        meta, old = parse_frontmatter(path.read_text(encoding="utf-8"))
+        meta, old = parse_frontmatter(path.read_text(encoding="utf-8-sig"))
         if note_kind:
             meta["kind"] = note_kind
         if note_type:
@@ -497,7 +493,7 @@ def list_notes(folder: Path, limit: int = 5) -> list[dict]:
     items = []
     for p in folder.glob("*.md"):
         try:
-            meta, body = parse_frontmatter(p.read_text(encoding="utf-8", errors="replace"))
+            meta, body = parse_frontmatter(p.read_text(encoding="utf-8-sig", errors="replace"))
             items.append((p.stat().st_mtime, p, meta, body))
         except OSError:
             continue
@@ -553,7 +549,7 @@ def memo(cfg: dict, args) -> tuple[int, str]:
     reason_label, detail_label = MEMO_KINDS[kind]
     existing = find_memo(folder, args.name)
     if existing:
-        text = existing.read_text(encoding="utf-8")
+        text = existing.read_text(encoding="utf-8-sig")
         meta, body = parse_frontmatter(text)
         meta.setdefault("kind", placement_kind(cfg, existing))
         meta["updated"] = today()
@@ -739,7 +735,7 @@ def migrate_kind(cfg: dict, dry_run: bool) -> list[str]:
 
 def _read(p: Path) -> str:
     try:
-        return p.read_text(encoding="utf-8", errors="replace")
+        return p.read_text(encoding="utf-8-sig", errors="replace")
     except OSError:
         return ""
 
@@ -1035,6 +1031,10 @@ def main(argv=None) -> int:
                 return 1
             print(json.dumps({"path": str(path.absolute())}, ensure_ascii=False))
             return 0
+        # 本文だけでなく、プロパティと操作ログに残る値も調べる
+        if any(secret_in(value) for value in (a.title, a.summary, a.aliases, a.tags, a.sources, *a.meta) if value):
+            print("NG 題・要約・出典などに秘密情報（トークン・鍵・パスワード）を含むので書きません", file=sys.stderr)
+            return 2
         if a.kind == "memory":
             if a.body_file:
                 a.body = Path(a.body_file).read_text(encoding="utf-8")
