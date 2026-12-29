@@ -21,11 +21,14 @@ kind・visibility は重複キー・大文字小文字の違うキーで重ね�
 
 check コマンドは警告の一覧の後に書式の棚卸し（inventory。件数・種別・キー名だけ）を出す。
 
-投稿は 2 つの形を読む。
+投稿は 3 つの形を読む。
 1. 1 ファイル複数投稿: コードフェンスの外の「## 見出し」の直後に属性行（key: value）が続く節が 1 投稿。
    属性行の後の空行から次の節の見出しまでが本文。属性行の続かない「## 見出し」、フェンスの中の見出し、
    エスケープした「\\## 見出し」は本文の一部。count と節の数が合わないファイルは丸ごと保留する。
 2. 1 ファイル 1 投稿: frontmatter に投稿の ID がある。本文全体が投稿の本文。
+3. HTML コメント形式: フェンス外の独立した <!-- post {JSON} --> の行で投稿を区切る。
+   直前の #/## 等の見出し（空行可）は題とする。at・share・container・subject は既存属性へ読み替える。
+   複数件は count で照合し、1 件では省略可。既存の属性行形式との混在や壊れたコメントは保留する。
 
 投稿の必須: ID（id・post_id・external_id・message_id）・日時（posted_at・日時）・author・本文
 （deleted: true のときは本文なしでよい）。thread_id・channel・title はファイルの frontmatter から継ぐ。
@@ -556,11 +559,128 @@ def _outside_fences(lines):
         yield number, line
 
 
+# HTML コメント形式: 連携側が出す JSON の投稿メタデータ。本文中のフェンスや
+# エスケープされたコメントは区切りにしない。既存の key: value 形式とは別に判定する。
+POST_COMMENT_START = re.compile(r"^<!--\s+post(?:\s|$)")
+POST_COMMENT = re.compile(r"^<!--\s+post\s+(.*?)\s*-->\s*$")
+COMMENT_HEADING = re.compile(r"^#{1,6}(?!#)\s+(.*?)\s*#*\s*$")
+COMMENT_ALIASES = {"at": "posted_at", "share": "visibility", "container": "channel", "subject": "title"}
+
+
+class _JsonPairs(list):
+    """JSON のオブジェクトを配列と区別し、重複キーも検査する。"""
+
+
+def _plain_json(value):
+    if isinstance(value, _JsonPairs):
+        return {key: _plain_json(item) for key, item in value}
+    if isinstance(value, list):
+        return [_plain_json(item) for item in value]
+    return value
+
+
+def _invalid_json_constant(value):
+    raise ValueError(value)
+
+
+def _comment_fields(line: str) -> tuple[dict, bool] | None:
+    """投稿コメントなら属性と完全性。壊れたコメントも区切り候補として数え、黙って本文に混ぜない。"""
+    if not POST_COMMENT_START.match(line):
+        return None
+    match = POST_COMMENT.fullmatch(line.rstrip("\r\n"))
+    if not match:
+        return {}, False
+    try:
+        raw = json.loads(match[1], object_pairs_hook=_JsonPairs,
+                         parse_constant=_invalid_json_constant)
+    except (ValueError, RecursionError):
+        return {}, False
+    if not isinstance(raw, _JsonPairs):
+        return {}, False
+    fields, valid = {}, True
+    ids, channels = [], []
+    for name, value in raw:
+        key = _key(name)
+        key = COMMENT_ALIASES.get(key, key)
+        if key not in POST_KEYS + VERSION_KEYS + ("to",):
+            continue
+        if key == "to" and isinstance(value, list):
+            try:
+                if not isinstance(value, _JsonPairs) and all(isinstance(v, str) for v in value):
+                    value = ", ".join(value)
+                else:
+                    value = json.dumps(_plain_json(value), ensure_ascii=True)
+            except (ValueError, RecursionError):
+                valid = False
+                continue
+        elif key == "id" and type(value) is int:
+            value = str(value)
+        elif key in ("deleted", "needs_reply") and type(value) is bool:
+            value = str(value).lower()
+        if not isinstance(value, str) or re.search(r"[\x00\ud800-\udfff]", value):
+            valid = False
+            if key == "visibility":
+                _put(fields, key, "?")
+            continue
+        value = value.strip()
+        if key == "id" and value:
+            if "\n" in value or "\r" in value:
+                valid = False
+                continue
+            if value not in ids:
+                ids.append(value)
+        if key == "channel" and value and value not in channels:
+            channels.append(value)
+        if key == "visibility":
+            # share と visibility が重なれば、厳しい宣言を選ぶ。空値は省略ではない。
+            value = value or "?"
+        if key in STRICT_KEYS:
+            _put(fields, key, value)
+        elif key in fields and fields[key] != value:
+            valid = False
+        else:
+            fields[key] = value
+    # 競合する識別子・場所を含む不正なコメントも、明示的な非共有宣言を見逃さないように保つ。
+    fields["_comment_ids"] = ids
+    fields["_comment_channels"] = channels
+    return fields, valid
+
+
+def _comment_sections(body: str) -> tuple[list[tuple[str, dict, str]], bool]:
+    """コメントの直前の見出し（空行可）と次のコメントまでの原文。閉じていない JSON はファイルを保留する。"""
+    lines = body.split("\n")
+    starts, last, heading = [], -1, None
+    valid = True
+    for number, line in _outside_fences(lines):
+        if number != last + 1:
+            heading = None
+        last = number
+        if pair := _comment_fields(line):
+            fields, good = pair
+            start, title = heading if heading is not None else (number, "")
+            starts.append((start, number + 1, title, fields))
+            valid = valid and good
+            heading = None
+        elif match := COMMENT_HEADING.match(line):
+            heading = (number, match[1])
+        elif line.strip():
+            heading = None
+    sections = []
+    for index, (_, cursor, title, fields) in enumerate(starts):
+        end = starts[index + 1][0] if index + 1 < len(starts) else len(lines)
+        sections.append((title, fields, "\n".join(lines[cursor:end]).strip("\n")))
+    return sections, valid
+
+
 def _section_ids(stream):
     """誤配置ファイルでは見出し直後の連続した属性だけを調べ、本文や見出しを保存しない。"""
     following = -1
     for number, line in _outside_fences(stream):
-        if SECTION.match(line):
+        if pair := _comment_fields(line):
+            fields, _ = pair
+            yield from fields.get("_comment_ids", [])
+            following = -1
+        elif SECTION.match(line):
             following = number + 1
         elif number == following and (pair := _attribute(line)):
             if _key(pair[0]) == "id" and pair[1].strip():
@@ -923,13 +1043,20 @@ def _hold_declared(path: Path, out: _FileReader, meta: dict, folder: str, lines)
     """共有の置き場でファイルごと保留するとき（frontmatter の不正・count の不一致など）も、投稿節で非共有を
     宣言し ID が確定している投稿は、共有側の既存のコピーと派生物を止める対象にする。ID が確定しなければ何もしない。"""
     text = "\n".join(line.rstrip("\r\n") for line in lines if not BAD_TEXT.search(line))
-    for heading, fields, _ in _sections(text):
+    comments, _ = _comment_sections(text)
+    for heading, fields, _ in _sections(text) + comments:
         post = _normalize(fields)
-        if not (reason := declared_private(meta, post, folder)):
+        reason = declared_private(meta, post, folder)
+        if not reason:
+            # container と channel が競合しても、片方が非共有の場所なら共有版を止める。
+            reason = next((r for channel in fields.get("_comment_channels", [])
+                           if (r := declared_private(meta, {**post, "channel": channel}, folder))), "")
+        if not reason:
             continue
-        out.identify(meta, post.get("id", ""))
-        if out.identity or out.partial_identity:
-            out.warn("misplaced", path, reason, heading)
+        for ident in fields.get("_comment_ids", [post.get("id", "")]):
+            out.identify(meta, ident)
+            if out.identity or out.partial_identity:
+                out.warn("misplaced", path, reason, heading)
 
 
 def _read_posts(path: Path, root: Path, place: str, out: _FileReader, raw_meta: dict, stream) -> None:
@@ -995,10 +1122,18 @@ def _read_posts(path: Path, root: Path, place: str, out: _FileReader, raw_meta: 
         _add(out, path, place, base, post, body.strip("\n"), meta.get("title") or path.stem, "")
         return
     sections = _sections(body)
-    if sections and count is None:
+    comments, valid = _comment_sections(body)
+    if comments and (not valid or sections):
+        reject("fields", "post コメントの JSON が不正、または属性行形式と混在しています。このファイルは保留します",
+               body.splitlines())
+        return
+    # コメントが明示した 1 投稿では count は任意。複数投稿では従来と同じ件数照合を行う。
+    if comments:
+        sections = comments
+    if sections and count is None and (not comments or len(sections) != 1):
         reject("count", "複数投稿のファイルに count（投稿の数）がありません。このファイルは保留します", body.splitlines())
         return
-    if sections and count != str(len(sections)):
+    if sections and count is not None and count != str(len(sections)):
         # 本文の引用（「## 見出し」＋属性行の例など）で区切りがずれた。投稿を作り足したり本文を切ったりしない。
         reject("count", f"count {count[:20]} と投稿の区切り {len(sections)} 件が合いません。このファイルは保留します"
                        "（本文の行頭の「## 」は「\\## 」にエスケープするか、コードフェンスに入れてください）", body.splitlines())
@@ -1006,7 +1141,7 @@ def _read_posts(path: Path, root: Path, place: str, out: _FileReader, raw_meta: 
     if not sections:
         if meta.get("count") == "0" and beat and all(not line.strip() or line.startswith("# ") for line in body.splitlines()):
             return
-        reject("empty", "投稿がありません（「## 見出し」の直後に id などの属性行を書きます）")
+        reject("empty", "投稿がありません（「## 見出し」の直後の属性行、または post JSON コメントを使います）")
         return
     for heading, fields, text in sections:
         _add(out, path, place, base, _normalize(fields), text, heading, heading)
@@ -1014,7 +1149,7 @@ def _read_posts(path: Path, root: Path, place: str, out: _FileReader, raw_meta: 
 
 def _add(out: _FileReader, path: Path, place: str, base: dict, post: dict, body: str, fallback_title: str,
          label: str) -> None:
-    post = {key: value for key, value in post.items() if key in POST_KEYS + VERSION_KEYS}
+    post = {key: value for key, value in post.items() if key in POST_KEYS + VERSION_KEYS + ("to",)}
     version = next((post[key] for key in VERSION_KEYS if key in post), base["version"])
     for key in VERSION_KEYS:
         post.pop(key, None)
@@ -1095,7 +1230,12 @@ def _add(out: _FileReader, path: Path, place: str, base: dict, post: dict, body:
         "visibility": visibility, "place": place, "deleted": deleted,
         "path": str(path), "body": body.strip("\n"), "body_hash": body_hash(body),
     }
-    item["content_hash"] = version_hash({key: item[key] for key in VERSIONED}, body)
+    version_fields = {key: item[key] for key in VERSIONED}
+    if post.get("to"):
+        # 既存書式のハッシュは変えず、コメント形式で宛先がある場合は版に含める。
+        item["to"] = post["to"]
+        version_fields["to"] = item["to"]
+    item["content_hash"] = version_hash(version_fields, body)
     try:
         stamp = observed.timestamp()
     except (OSError, OverflowError, ValueError):
@@ -1895,6 +2035,11 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
         opening = FENCE.match(line)
         if opening and not (opening[1][0] == "`" and "`" in opening[2]):
             fence = opening[1]
+        elif (pair := _comment_fields(line)) is not None:
+            fields, valid = pair
+            if valid:
+                sections += 1
+                section_kinds[strictest("kind", fields.get("kind", ""), meta.get("kind", ""))] += 1
         elif SECTION.match(line):
             run = _new_run()
     if run is not None:

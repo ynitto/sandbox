@@ -517,6 +517,115 @@ class PostsTests(unittest.TestCase):
         self.assertEqual((item["title"], item["due_at"], item["body"]), ("見積りの件", "2026-12-24", "添付の通りです"))
         self.assertEqual(item["channel"], "mail")   # channel が無ければ置き場所からのフォルダ
 
+    def comment_note(self, root, name, records, *, source="teams", scope="general", count=True):
+        stamp = "2026-12-19T09:00:00+09:00"
+        header = f"---\nschema_version: 1\nsource: {source}\nscope: {scope}\nupdated_at: {posts.dt.datetime.now(posts.dt.timezone.utc).isoformat()}\n"
+        if count:
+            header += f"count: {len(records)}\n"
+        chunks = [header + "---\n"]
+        for title, fields, body in records:
+            chunks.append(f"# {title}\n\n<!-- post " + json.dumps(
+                {"at": stamp, "author": "書き手", **fields}, ensure_ascii=False) + " -->\n\n" + body + "\n\n")
+        return self.write(root, name, "".join(chunks))
+
+    def test_comment_posts_import_without_rewriting_source(self):
+        teams = self.comment_note(self.public, "teams.md", [
+            ("チャンネルの投稿", {"id": "one", "container": "teams/general", "share": "public",
+                              "url": "https://example.test/1"}, "本文1"),
+            ("続報", {"id": "two", "container": "teams/general", "share": "public"}, "本文2"),
+        ])
+        mail = self.comment_note(self.private, "mail.md", [
+            ("見出し", {"id": "mail", "container": "inbox", "share": "private",
+                     "subject": "連絡", "to": ["a", "b"]}, "メール本文"),
+        ], source="mail", scope="outlook", count=False)
+        before = {p: p.read_bytes() for p in (teams, mail)}
+        items, warnings = self.load()
+        self.assertEqual(warnings, [])
+        by_id = {item["external_id"]: item for item in items}
+        self.assertEqual(set(by_id), {"one", "two", "mail"})
+        self.assertEqual(by_id["one"]["identity"], "teams:general:one")
+        self.assertEqual(by_id["one"]["channel"], "teams/general")
+        self.assertEqual(by_id["one"]["url"], "https://example.test/1")
+        self.assertEqual(by_id["one"]["body"], "本文1")
+        self.assertEqual(by_id["one"]["title"], "チャンネルの投稿")
+        self.assertEqual(by_id["mail"]["title"], "連絡")
+        self.assertEqual(by_id["mail"]["to"], "a, b")
+        self.assertEqual(by_id["mail"]["visibility"], "private")
+        self.assertEqual({item["external_id"] for item in posts.model_items(self.hub)}, {"one", "two"})
+        self.assertEqual(self.check_output()[0], 0)
+        self.assertEqual(posts.inventory(self.hub)["posts"], 3)
+        for path, raw in before.items():
+            self.assertEqual(path.read_bytes(), raw)
+
+    def test_comment_posts_protect_private_and_malformed_records(self):
+        post_file(self.public, "prior.md", id="restricted")
+        self.comment_note(self.public, "mixed.md", [
+            ("私信", {"id": "restricted", "container": "general", "share": "private"}, "秘密"),
+            ("チャット", {"id": "chat", "container": "teams/chat/person", "share": "public"}, "秘密"),
+            ("通常", {"id": "ok", "container": "general", "share": "public"}, "本文"),
+        ])
+        items, warnings = self.load()
+        self.assertEqual([item["external_id"] for item in items], ["ok"])
+        self.assertEqual(sum(w["kind"] == "misplaced" for w in warnings), 2)
+        # 数が違って丸ごと保留になる場合もコメントの非共有宣言を拾う。
+        path = self.public / "mixed.md"
+        path.write_text(path.read_text().replace("count: 3", "count: 4"), encoding="utf-8")
+        self.assertEqual(posts.model_items(self.hub), [])
+        self.assertTrue(any(w["kind"] == "count" for w in self.load()[1]))
+
+    def test_comment_posts_fences_and_invalid_comments(self):
+        path = self.comment_note(self.public, "notes.md", [
+            ("実際の投稿", {"id": "ok", "share": "public", "container": "general"},
+             '本文\n```md\n<!-- post {"id":"fake","share":"private"} -->\n```'),
+        ])
+        items, warnings = self.load()
+        self.assertEqual(warnings, [])
+        self.assertEqual([item["external_id"] for item in items], ["ok"])
+        self.assertIn('<!-- post {"id":"fake","share":"private"} -->', items[0]["body"])
+        path.write_text(path.read_text() + '\n<!-- post {"id": --->\n', encoding="utf-8")
+        self.assertEqual(self.load()[0], [])
+        self.assertTrue(self.load()[1])
+
+    def test_comment_posts_duplicate_identity_and_share_cannot_leak(self):
+        for ident in ("a", "b", "c"):
+            post_file(self.public, ident + ".md", id=ident)
+        path = self.comment_note(self.public, "conflict.md", [
+            ("競合", {"id": "a", "share": "private", "container": "general"}, "秘密"),
+        ])
+        text = path.read_text()
+        path.write_text(text.replace('"id": "a"', '"id": "a", "id": "b"')
+                        .replace('"share": "private"', '"share": "private", "share": "public"'), encoding="utf-8")
+        self.comment_note(self.public, "location.md", [
+            ("競合する場所", {"id": "c", "container": "general", "channel": "teams/chat/person", "share": "public"}, "秘密"),
+        ])
+        self.assertEqual(posts.model_items(self.hub), [])
+
+    def test_comment_post_private_copy_with_invalid_frontmatter_restricts_id(self):
+        post_file(self.public, "a.md", id="a")
+        path = self.comment_note(self.private, "a.md", [
+            ("秘密", {"id": "a", "share": "private", "container": "general"}, "本文"),
+        ])
+        path.write_text(path.read_text().replace("schema_version: 1", "schema_version: 9"), encoding="utf-8")
+        self.assertEqual(posts.model_items(self.hub), [])
+
+    def test_comment_posts_count_mismatch_or_mixed_format_not_partially_read(self):
+        stamp = "2026-12-19T09:00:00+09:00"
+        path = self.comment_note(self.public, "mixed.md", [
+            ("投稿", {"id": "a", "share": "public", "container": "general"}, "本文"),
+        ])
+        original = path.read_text()
+        for suffix in (f"\n## 古い形式\nid: b\nposted_at: {stamp}\nauthor: x\n\n本文\n",
+                       '\n<!-- post {"id": "bad" -->\n'):
+            path.write_text(original + suffix, encoding="utf-8")
+            self.assertEqual(self.load()[0], [])
+            self.assertTrue(self.load()[1])
+        self.comment_note(self.public, "mixed.md", [
+            ("一", {"id": "a", "share": "public", "container": "general"}, "本文"),
+            ("二", {"id": "b", "share": "public", "container": "general"}, "本文"),
+        ], count=False)
+        self.assertIn("count", {w["kind"] for w in self.load()[1]})
+        self.assertEqual(self.load()[0], [])
+
     def test_visibility_omitted_inherits_place_and_source_ceiling(self):
         # ファイルと節の両方に区分がなくても、許可済みの共有側と非共有側を読める。
         stamp = "2026-12-19T09:00:00+09:00"

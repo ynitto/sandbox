@@ -82,6 +82,31 @@ author: 佐藤
 見積書を確認しました。
 ```
 
+### HTML コメント形式（外部の集約スクリプトの既存書式）
+
+投稿の属性を独立した行の `<!-- post {...} -->` に JSON オブジェクトで書く形も読める。直前の Markdown 見出し（`#`〜`######`、空行可）は投稿の題とし、コメント自体は本文に含めない。次の投稿コメント（直前に見出しがあれば見出し）までの原文を読む。
+
+```markdown
+---
+schema_version: 1
+source: mail
+scope: outlook
+updated_at: 2026-12-29T10:30:00+09:00
+count: 1
+---
+
+# メールの件名
+
+<!-- post {"id":"m1","container":"Inbox","at":"2026-12-29T09:00:00+09:00","author":"書き手","share":"private","subject":"メールの件名","to":["宛先"]} -->
+
+メール本文
+```
+
+- `at` → `posted_at`、`share` → `visibility`、`container` → `channel`（場所の表示・非共有判定）、`subject` → `title`。投稿 ID はファイルの `source` と `scope` の中で一意。container だけではスレッドを推測しない。
+- Teams の `url` はそのまま扱う。メールの `to` は文字列または配列を宛先として保持する。既存の `thread_id` なども指定できる。
+- `share: private` やチャット・DM・会議・取得元の共有上限が優先する。重複や矛盾した属性、不正な JSON は黙って取り込まない。区分の宣言は最も厳しい方を使う。
+- 複数投稿では `count` を照合する。コメントが1件だけなら省略できる。既存の属性行形式との混在は保留する。本文中でコメントと同じ行を引用する場合はコードフェンス内に入れるか `\<!-- post` とエスケープする。フェンス内のコメントは本文に残す。
+
 - 必須は `id`（別名 `post_id`・`external_id`・`message_id`）、ISO 8601 の `posted_at`（別名 `日時`）、`author`、原文。削除は `deleted: true` だけで伝え、この場合は原文と書き手を省ける。版の日時があれば投稿日時も省ける。欠落や不正な投稿は削除にならない。ただし投稿 ID が確定していて非共有（`visibility: private`・チャット・DM・会議や未知の `kind`）を宣言した投稿は、必須欄の欠落や frontmatter の不正があっても共有側では読まずに非共有として扱い、以前に共有で取り込んだ分から作られたものを止める（ID が未確定なら警告だけ）。
 - 投稿の任意属性は `title`・`url`・`channel`・`thread_id`・`visibility`・`kind`・`assignee`・`due_at`・`needs_reply`・`status`・`thread_rule` と、次の版の日時。`thread_id`・`channel`・`kind` はファイルから継承できる（`kind` は下の「種類の明示（kind）」）。日やファイルをまたいでも投稿とスレッドの ID はそれぞれ `source` と `scope` の組の中で一意に保つ。
 - 投稿の `observed_at` → `updated_at` → `edited_at` → ファイルの `observed_at` → `updated_at` → 投稿の `posted_at` の順で最初にある時刻を版の日時とする。編集・削除時にはこの時刻を進める。古い版は無視し、同時刻の削除を優先する。稼働時刻だけの変更では更新扱いにならない。

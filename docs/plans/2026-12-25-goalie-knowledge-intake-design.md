@@ -56,7 +56,7 @@ goalie      集約マークダウン を読む ─→ 差分検出（ID＋本文
 
 ### 書式
 
-1 ファイル複数投稿（スレッド単位など）と 1 ファイル 1 投稿の 2 形。UTF-8（BOM・CRLF 可）。
+1 ファイル複数投稿（スレッド単位など）と 1 ファイル 1 投稿、および外部の集約スクリプトが使う `<!-- post {...} -->` の JSON コメント形式。UTF-8（BOM・CRLF 可）。
 
 ファイルの frontmatter（必須）: `schema_version`・`source`・`scope`。任意で `visibility`（`public` / `private`。省略時は置き場所と共有上限に従う）・`thread_id`・`channel`・`title`・`observed_at`・`updated_at`・`count`（複数投稿の形式では必須）。
 
