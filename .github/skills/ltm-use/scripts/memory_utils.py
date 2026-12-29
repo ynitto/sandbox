@@ -374,9 +374,9 @@ def compute_share_score(meta: dict, body: str) -> int:
     tags = meta.get("tags", [])
     if isinstance(tags, str):
         tags = [t.strip() for t in tags.split(",") if t.strip()]
-    access_count = int(meta.get("access_count", 0))
-    user_rating = int(meta.get("user_rating", 0))
-    correction_count = int(meta.get("correction_count", 0))
+    access_count = as_int(meta.get("access_count"))
+    user_rating = as_int(meta.get("user_rating"))
+    correction_count = as_int(meta.get("correction_count"))
     status = meta.get("status", "active")
     importance = meta.get("importance", "normal")
 
@@ -389,6 +389,31 @@ def compute_share_score(meta: dict, body: str) -> int:
     score += max(min(user_rating * 10, 20), -20)
     score -= min(correction_count * 5, 20)
     return max(0, min(100, score))
+
+
+# ─── 数値欄の読み取り ────────────────────────────────────────
+
+def as_float(value, default: float | None = 0.0) -> float | None:
+    """フロントマターの数値欄を float で読む。空欄・文字・nan/inf など読めない値は default。"""
+    if isinstance(value, bool):
+        return default
+    try:
+        number = float(value.strip() if isinstance(value, str) else value)
+    except (TypeError, ValueError):
+        return default
+    return number if math.isfinite(number) else default
+
+
+def as_int(value, default: int = 0) -> int:
+    """フロントマターの数値欄を int で読む。小数は切り捨て、空欄・文字など読めない値は default。
+
+    手で書き換えた記憶や他ツールが書いた記憶に "" や "2.5" が入っていても、
+    1 件のために索引づくりや検索全体が止まらないようにする。
+    """
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    number = as_float(value, None)
+    return default if number is None else int(number)
 
 
 # ─── 日付ユーティリティ ──────────────────────────────────────
@@ -424,7 +449,7 @@ def compute_retention_score(meta: dict) -> float:
         return 1.0
 
     importance_factor = {"high": 3.0, "normal": 1.0, "low": 0.5}.get(importance, 1.0)
-    access_count = int(meta.get("access_count", 0))
+    access_count = as_int(meta.get("access_count"))
     repetition_factor = 1.0 + math.log(1.0 + access_count)
 
     cfg = load_config()
@@ -536,15 +561,15 @@ def build_index_entry(filepath: str, memory_dir: str) -> dict:
         "tags": tags,
         "status": meta.get("status", "active"),
         "scope": meta.get("scope", "home"),
-        "share_score": int(meta.get("share_score", 0)),
-        "access_count": int(meta.get("access_count", 0)),
-        "correction_count": int(meta.get("correction_count", 0)),
-        "user_rating": int(meta.get("user_rating", 0)),
+        "share_score": as_int(meta.get("share_score")),
+        "access_count": as_int(meta.get("access_count")),
+        "correction_count": as_int(meta.get("correction_count")),
+        "user_rating": as_int(meta.get("user_rating")),
         "created": meta.get("created", ""),
         "updated": meta.get("updated", ""),
         "memory_type": meta.get("memory_type", DEFAULT_MEMORY_TYPE),
         "importance": meta.get("importance", "normal"),
-        "retention_score": float(meta.get("retention_score") or 1.0),
+        "retention_score": as_float(meta.get("retention_score"), 1.0),
         "last_accessed": meta.get("last_accessed", ""),
     }
 

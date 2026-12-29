@@ -535,7 +535,7 @@ def track_access(result: dict) -> None:
     filepath = result["filepath"]
     memory_dir = result["memory_dir"]
 
-    new_count = int(meta.get("access_count", 0)) + 1
+    new_count = memory_utils.as_int(meta.get("access_count")) + 1
     today = memory_utils.today_str()
     pseudo_meta = dict(meta, access_count=new_count, last_accessed=today)
     new_score = memory_utils.compute_share_score(pseudo_meta, body)
@@ -566,8 +566,8 @@ def format_result(result: dict, index: int, full: bool = False) -> str:
 
     memory_type = meta.get("memory_type", memory_utils.DEFAULT_MEMORY_TYPE)
     importance = meta.get("importance", "normal")
-    retention = meta.get("retention_score", "")
-    retention_str = f"{float(retention):.2f}" if retention != "" else "N/A"
+    retention = memory_utils.as_float(meta.get("retention_score"), None)
+    retention_str = f"{retention:.2f}" if retention is not None else "N/A"
 
     lines = [
         f"[{index}] [{scope}] {meta.get('title', '')} "

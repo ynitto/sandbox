@@ -175,6 +175,20 @@ class CronTest(unittest.TestCase):
         self.assertEqual(cron.parse("0 0 * * 7").previous(t), datetime(2026, 11, 1, 0, 0))  # 7 も日曜
         self.assertEqual(cron.parse("0 0 1 JAN *").previous(t), datetime(2026, 1, 1, 0, 0))
 
+    def test_star_step_counts_as_unrestricted_like_vixie_cron(self):
+        # 一般的な cron（Vixie 系）と同じく、* で始まる日・曜日（*/2 など）は「指定なし」の扱い。
+        # もう片方を絞ったときは、どちらかではなく両方に当たる日だけが当たる。
+        from datetime import datetime
+        from changewatch import cron
+        t = datetime(2026, 11, 4, 10, 37, 20)                      # 水曜
+        c = cron.parse("0 9 */2 * 1")                              # 奇数日の月曜
+        self.assertEqual(c.previous(t), datetime(2026, 10, 19, 9, 0))
+        self.assertEqual(c.next(t), datetime(2026, 11, 9, 9, 0))
+        c = cron.parse("0 9 1 * */2")                              # 1 日で、日・火・木・土曜
+        self.assertEqual(c.previous(t), datetime(2026, 11, 1, 9, 0))
+        self.assertEqual(c.next(t), datetime(2026, 12, 1, 9, 0))
+        self.assertEqual(cron.parse("0 0 */2 * *").next(t), datetime(2026, 11, 5, 0, 0))   # 曜日が * なら奇数日ごと
+
     def test_invalid(self):
         from changewatch import cron
         for bad in ("* * * *", "60 * * * *", "*/0 * * * *", "a * * * *", "0 0 30 2 *"):

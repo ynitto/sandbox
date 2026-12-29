@@ -113,7 +113,7 @@ def update_retention_scores(memory_dir: str) -> int:
         with open(fpath, encoding="utf-8") as f:
             meta, _ = memory_utils.parse_frontmatter(f.read())
         retention = memory_utils.compute_retention_score(meta)
-        old = float(meta.get("retention_score", -1.0))
+        old = memory_utils.as_float(meta.get("retention_score"), -1.0)
         if abs(old - retention) > 0.005:
             memory_utils.update_frontmatter_fields(fpath, {
                 "retention_score": round(retention, 3),
