@@ -35,7 +35,7 @@ goalie は集約マークダウンを直接読みます。旧アダプタ・inbo
 python goalie.py posts format
 ```
 
-HTMLコメント形式は引き続き読めます。frontmatter 配列形式・単一投稿形式・属性行形式も読み取り互換を維持し、集約ファイルを別形式へ変換する必要はありません。
+HTMLコメント形式は引き続き読めます。投稿境界と ID が確定していれば、日時・本文の不備はその投稿だけを保留し、正常な投稿は読みます。frontmatter 配列形式・単一投稿形式・属性行形式も読み取り互換を維持し、集約ファイルを別形式へ変換する必要はありません。
 
 ### BOM・改行コードの統一（任意）
 
@@ -49,8 +49,8 @@ python goalie.py posts check --dir C:/work/hub
 
 適用する場合は取得・集約を止め、同じアクセス権の場所に控えを取ってください。UTF-8で読めないファイル・リンク・資格情報のパスは変更せず、保留と対象外を区別します。元と同じフォルダ内で置換します。Windowsで置換の成否が不明なら残った一時ファイルと控えを照合します。以前の投稿属性の形式変換コマンドは廃止されました。通常運用では変換しません。
 
-- 必須は `id`（別名 `post_id`・`external_id`・`message_id`）、ISO 8601 の `posted_at`（別名 `日時`）、`author`、原文。削除は `deleted: true` だけで伝え、この場合は原文と書き手を省ける。版の日時があれば投稿日時も省ける。欠落や不正な投稿は削除にならない。ただし投稿 ID が確定していて非共有（`visibility: private`・チャット・DM・会議や未知の `kind`）を宣言した投稿は、必須欄の欠落や frontmatter の不正があっても共有側では読まずに非共有として扱い、以前に共有で取り込んだ分から作られたものを止める（ID が未確定なら警告だけ）。
-- 投稿の任意属性は `title`・`url`・`channel`・`thread_id`・`visibility`・`kind`・`assignee`・`due_at`・`needs_reply`・`status`・`thread_rule` と、次の版の日時。`thread_id`・`channel`・`kind` はファイルから継承できる（`kind` は下の「種類の明示（kind）」）。日やファイルをまたいでも投稿とスレッドの ID はそれぞれ `source` と `scope` の組の中で一意に保つ。
+- 必須は `id`（別名 `post_id`・`external_id`・`message_id`）、ISO 8601 の `posted_at`（別名 `日時`）、原文。`author` は任意（省略・空文字・空白・JSON null は書き手不明として警告しない）。削除は `deleted: true` だけで伝え、この場合は原文と書き手を省ける。版の日時があれば投稿日時も省ける。欠落や不正な投稿は削除にならない。ただし投稿 ID が確定していて非共有（`visibility: private`・チャット・DM・会議や未知の `kind`）を宣言した投稿は、必須欄の欠落や frontmatter の不正があっても共有側では読まずに非共有として扱い、以前に共有で取り込んだ分から作られたものを止める（ID が未確定なら警告だけ）。
+- 投稿の任意属性は `author`・`title`・`url`・`channel`・`thread_id`・`visibility`・`kind`・`assignee`・`due_at`・`needs_reply`・`status`・`thread_rule` と、次の版の日時。`thread_id`・`channel`・`kind` はファイルから継承できる（`kind` は下の「種類の明示（kind）」）。日やファイルをまたいでも投稿とスレッドの ID はそれぞれ `source` と `scope` の組の中で一意に保つ。
 - 投稿の `observed_at` → `updated_at` → `edited_at` → ファイルの `observed_at` → `updated_at` → 投稿の `posted_at` の順で最初にある時刻を版の日時とする。編集・削除時にはこの時刻を進める。古い版は無視し、同時刻の削除を優先する。稼働時刻だけの変更では更新扱いにならない。
 - 取得成功時にファイルの `updated_at` を更新する。投稿なしでも必須 3 項目と `updated_at`・`count: 0` のファイルを残す。既存の投稿は保持する。取得元と範囲ごとの最新時刻がない場合や 24 時間以上前の場合、標準エラーに警告が出る。詳細は `python3 goalie.py posts check --dir HUB` で確認する。
 - ハブの `.goalie/config/goalie.json` に例として `{"posts":{"public":["/data/shared"],"private":["/data/local"],"sources":{"teams":"public","mail":"public"},"me":["山田"],"allow_private_copilot":false}}` を指定する。共有側の private は読まず警告し、非共有側は常に private とする。フィード、要約、提案、結果にも厳しい方の区分を引き継ぐ。非共有を Copilot に送れるのはこの別設定が明示的に true の場合だけ。
@@ -165,13 +165,13 @@ python goalie.py posts check --dir C:/work/hub
 - [ ] 会議・チャット・DM は `kind` で明示している（取得元の名前からの推測に頼らない）
 - [ ] `goalie posts check` の棚卸しで、未知のキー・`.md` 以外・読めないファイルが想定どおりか確かめた
 - [ ] 共有にしたいソースを `posts.sources` に `public` で登録した（未登録は非共有）
-- [ ] 全投稿の属性が frontmatter の posts にあり、count・配列・本文の連番が一致する
+- [ ] 投稿ごとの属性と本文の境界が対応している。count を指定する場合は実際の件数と一致し、frontmatter 配列形式の場合は配列と本文の連番が一致する
 - [ ] 元に投稿IDがなければ外で決定的に採番し、対応表を保存する。紛失時は停止・通知し、衝突は「ID未確定」とする
 - [ ] 集約完了前に次の取得で上書きせず、失敗時はカーソルを進めずに生データを別名で 1 世代残す
 - [ ] 明示された投稿だけを削除し、入力から欠けた投稿は残す
 - [ ] ソース別の稼働の印で新着 0 件の成功と集約の停止を区別できる
 - [ ] 過去分が上書きで消えない
-- [ ] 投稿ごとに ID・日時・書き手・本文・共有区分が機械可読に残っている
+- [ ] 投稿ごとに ID・日時・本文があり、共有の境界は置き場所・設定・明示属性で保たれている（書き手は任意）
 - [ ] 再実行してもファイルが増殖せず、投稿が重複しない
 - [ ] 失敗時に集約マークダウンが壊れず、失敗が分かる
 - [ ] 外部サーバ通信をしていない

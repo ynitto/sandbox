@@ -31,9 +31,9 @@ check コマンドは警告の一覧の後に書式の棚卸し（inventory。�
    count があれば照合する。省略時は JSON コメントの投稿全件を検査する。属性行との混在や壊れたコメントは保留する。
 4. frontmatter 配列形式（読み取り互換）: frontmatter の posts（JSON 配列）と ## [post:連番] 見出しを照合。
 
-投稿の必須: ID（id・post_id・external_id・message_id）・日時（posted_at・日時）・author・本文
+投稿の必須: ID（id・post_id・external_id・message_id）・日時（posted_at・日時）・本文
 （deleted: true のときは本文なしでよい）。thread_id・channel・title はファイルの frontmatter から継ぐ。
-任意: url・visibility・deleted・assignee・due_at・needs_reply・status・title・channel・kind・thread_rule
+任意: author（省略・空文字・JSON null は書き手不明）・url・visibility・deleted・assignee・due_at・needs_reply・status・title・channel・kind・thread_rule
 （gitlab・jira・system のとき、同じ鍵で何度も来る通知として扱う）。
 
 必須が欠けたファイル・投稿、ID 未確定の投稿、共有の置き場にある非共有のファイル・投稿は読まずに警告にする
@@ -619,6 +619,8 @@ def _record_fields(raw) -> tuple[dict, bool]:
         key = COMMENT_ALIASES.get(key, key)
         if key not in POST_KEYS + VERSION_KEYS + ("to",):
             continue
+        if key == "author" and value is None:
+            value = ""  # 書き手不明は正常。架空の名前は補わない。
         if key == "to" and isinstance(value, list):
             try:
                 if not isinstance(value, _JsonPairs) and all(isinstance(v, str) for v in value):
@@ -1165,20 +1167,12 @@ def _hold_declared(path: Path, out: _FileReader, meta: dict, folder: str, lines)
                 out.warn("misplaced", path, reason, heading)
 
 
-def _complete_records(sections, base):
-    """件数を推測する場合も既知の投稿の境界・必須値を全件検証する。未知の属性は読まない。"""
+def _unambiguous_records(sections):
+    """一意の投稿境界を特定できるかだけを検査する。個々の必須値検査は _add に一元化する。"""
     seen = set()
-    for _, fields, text in sections:
-        post = _normalize(fields)
-        ident = post.get("id", "")
-        deleted = post.get("deleted", "false").lower()
-        version = next((post[k] for k in VERSION_KEYS if k in post), base["version"])
-        moment = post.get("posted_at") or (version if deleted == "true" else "")
-        if (not ident or ident in seen or ident.casefold().replace(" ", "") in UNRESOLVED_IDS
-                or deleted not in ("true", "false") or not _moment(moment or "")
-                or (version and not _moment(version))
-                or (deleted != "true" and (not post.get("author") or not text.strip()
-                                           or post.get("status", "").lower() == "removed"))):
+    for _, fields, _ in sections:
+        ident = _normalize(fields).get("id", "")
+        if not ident or ident in seen or ident.casefold().replace(" ", "") in UNRESOLVED_IDS:
             return False
         seen.add(ident)
     return True
@@ -1246,8 +1240,8 @@ def _read_posts(path: Path, root: Path, place: str, out: _FileReader, raw_meta: 
         if not valid or "id" in meta:
             reject("fields", "frontmatter の posts と本文の連番が一致しません。このファイルは保留します", body.splitlines())
             return
-        if not _complete_records(sections, base):
-            reject("fields", "frontmatter の posts に不完全な投稿があります。このファイルは保留します", body.splitlines())
+        if not _unambiguous_records(sections):
+            reject("fields", "frontmatter の posts に未確定または重複した ID があります。このファイルは保留します", body.splitlines())
             return
         if not sections and not beat:
             reject("empty", "0 件の集約には有効な updated_at が必要です", body.splitlines())
@@ -1272,12 +1266,17 @@ def _read_posts(path: Path, root: Path, place: str, out: _FileReader, raw_meta: 
                body.splitlines())
         return
     # JSON コメントは投稿境界が明示されるため、外の集約側の count は任意。
-    # 指定がある件数は従来どおり照合し、無いときは全件が完全であることを確認する。
+    # 指定がある件数は照合し、無いときは境界と ID が一意に特定できることを確認する。
+    # 境界が確定したら個々の必須属性だけを _add で検証し、他の正常な投稿は読める。
     if comments:
         sections = comments
-        if count is None and (not _complete_records(sections, base) or not _fences_closed(body.splitlines())):
-            reject("fields", "post JSON コメントに不完全な投稿があります。このファイルは保留します", body.splitlines())
-            return
+        if count is None:
+            if not _unambiguous_records(sections):
+                reject("fields", "post JSON コメントに未確定または重複した ID があります。このファイルは保留します", body.splitlines())
+                return
+            if not _fences_closed(body.splitlines()):
+                reject("fields", "閉じていないコードフェンスがあります。投稿境界を確定できないため保留します", body.splitlines())
+                return
     if sections and count is None and not comments:
         reject("count", "複数投稿のファイルに count（投稿の数）がありません。このファイルは保留します", body.splitlines())
         return
@@ -1335,10 +1334,10 @@ def _add(out: _FileReader, path: Path, place: str, base: dict, post: dict, body:
     if not deleted and post.get("status", "").lower() == "removed":
         invalid("deleted", "削除には deleted: true が必要です")
         return
+    post.setdefault("author", "")
     if deleted:
-        post.setdefault("author", "")
         post.setdefault("posted_at", version or "")
-    missing = [key for key in (("posted_at",) if deleted else ("posted_at", "author")) if not post.get(key)]
+    missing = ["posted_at"] if not post.get("posted_at") else []
     if not deleted and not body.strip():
         missing.append("本文")
     if missing:

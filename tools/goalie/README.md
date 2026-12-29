@@ -733,7 +733,7 @@ goalie は、外の収集の仕組みが書いた**集約マークダウン**を
 python goalie.py posts format
 ```
 
-[読み取り仕様](setup_assets/posts-format.md) と [書き出し・運用ガイド](../../docs/guides/goalie-posts-guideline.md) を参照してください。HTML コメント形式、frontmatter 配列、単一投稿、属性行形式をそのまま読みます。
+[読み取り仕様](setup_assets/posts-format.md) と [書き出し・運用ガイド](../../docs/guides/goalie-posts-guideline.md) を参照してください。HTML コメント形式、frontmatter 配列、単一投稿、属性行形式をそのまま読みます。投稿の必須は ID・日時・本文（明示削除は例外）、author は省略・空値でも警告しません。
 
 ウィザードの開始メニュー **「集約MarkdownのBOM除去・改行LF統一」**、または次のCLIは、指定フォルダ配下のMarkdownのUTF-8 BOMを除き、CRLF/CRをLFへ統一するだけです。投稿メタデータの形式変換は廃止しました。
 

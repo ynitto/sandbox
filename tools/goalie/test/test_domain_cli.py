@@ -70,6 +70,7 @@ class DomainCliTests(unittest.TestCase):
                 self.assertTrue(all(row["visibility"] == place for row in items))
                 if i == 0:
                     self.assertTrue(items[1]["deleted"])
+                    self.assertEqual(items[0]["author"], "")
                 if i == 1:
                     self.assertEqual(items[0]["title"], "件名")
                     self.assertEqual(items[0]["to"], "user@example.invalid")
