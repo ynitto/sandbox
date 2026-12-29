@@ -114,6 +114,16 @@ class IssueRoutingTest(unittest.TestCase):
         # 人が同じ文を後から書いたら、ふつうの出来事として受ける
         self.assertEqual(self.change(text, comment_id=31), "受けました: event")
 
+    def test_invalid_and_future_sent_comments(self):
+        ts = goalie.now_ts()
+        state = {"sent_comments": [None, {}, {"ts": "bad"}]}
+        goalie.remember_sent_comment(state, "報告", ts + 1)
+        self.assertFalse(goalie.take_own_comment(state, "報告", ts))
+        self.assertTrue(goalie.take_own_comment(state, "報告", ts + 1))
+        state["sent_comments"] = 42
+        goalie.remember_sent_comment(state, "報告", ts)
+        self.assertTrue(goalie.take_own_comment(state, "報告", ts))
+
     def test_own_comment_after_done_is_not_unhandled(self):
         text = self.sent("完了しました。結果は共有フォルダにあります")
         self.change_state(status="done")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -89,6 +90,50 @@ class AccessTest(unittest.TestCase):
         self.assertTrue(result["last_success_at"])
         self.assertEqual(result["counts"]["changed"], 1)
         self.assertEqual(self.env.api.count(), before)
+
+    def test_preview_leaves_no_sqlite_sidecars(self):
+        self.env.api.put(1, status="a")
+        self.get()
+        folder = self.env.tmp / "state"
+        before = set(folder.iterdir())
+        self.get("--consumer", "flow", "--preview")
+        self.assertEqual(set(folder.iterdir()), before)
+
+    def test_preview_rejects_invalid_cache_fields(self):
+        self.env.api.put(1, status="a")
+        self.get()
+        for table, field, value in (("fetches", "finished_at", "private"),
+                                    ("fetches", "finished_at", 1e100),
+                                    ("source_records", "data", "private"),
+                                    ("source_records", "rkey", b"private"),
+                                    ("sources", "last_status", "private")):
+            with self.subTest(field=field, value=value):
+                store = self.env.store()
+                try:
+                    with store.tx() as db:
+                        old = db.execute(f"SELECT {field} FROM {table}").fetchone()[0]
+                        db.execute(f"UPDATE {table} SET {field}=?", (value,))
+                    code, out = self.env.run("get", "--source", "items", "--consumer", "flow", "--preview")
+                    self.assertFalse(self.env.stdout.strip())
+                    self.assertNotEqual(code, 0)
+                    self.assertNotIn("private", out)
+                    self.assertIn("読み取れません", out)
+                finally:
+                    with store.tx() as db:
+                        db.execute(f"UPDATE {table} SET {field}=?", (old,))
+                    store.close()
+
+    def test_preview_epoch_zero(self):
+        self.env.api.put(1, status="a")
+        self.get()
+        store = self.env.store()
+        try:
+            with store.tx() as db:
+                db.execute("UPDATE fetches SET finished_at=0")
+        finally:
+            store.close()
+        self.assertEqual(self.get("--consumer", "flow", "--preview")["last_success_at"],
+                         time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(0)))
 
     def test_preview_corrupt_state_is_not_zero(self):
         self.env.api.put(1, status="a")

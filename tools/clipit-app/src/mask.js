@@ -25,7 +25,7 @@ const isCredentials = (text) => Buffer.from(text, "base64").toString("latin1").i
 const anyCase = (word) => word.replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`);
 const ASSIGNMENT = new RegExp(
   String.raw`((?:(?<![A-Za-z])${anyCase("(?:password|passwd|pwd|secret|token|(?:api|access|secret)[_-]?key)")}` +
-  String.raw`|(?<=[A-Za-z])(?:Password|Passwd|Pwd|Secret|Token|(?:Api|API|Access|Secret)Key)|パスワード|暗証番号)["']?[ \t]{0,5}[:=：][ \t]{0,5}["']?)` +
+  String.raw`|(?<=[A-Za-z])(?:Pass[Ww]ord|Passwd|Pwd|Secret|Token|(?:Api|API|Access|Secret)[_-]?Key)|パスワード|暗証番号)["']?[ \t]{0,5}[:=：][ \t]{0,5}["']?)` +
   String.raw`((?<=(["']))(?!\[[^\s\]"']+\d\]\3)(?:(?!\3)[^\\\r\n]|\\.){4,1000}(?=\3)|[^\s"',;[][^\s"',;]{3,})`, "g");
 
 // The last group, if any, is the part to hide. Order matters: an address inside a URL is not an e-mail address.

@@ -144,7 +144,7 @@ test("superscripts are powers, and other digit-like symbols are not silently joi
     assert.equal(analyzeClipboardMath(text).value, value, text);
   }
   assert.equal(analyzeClipboardMath("10²").expression, "10^(2)");
-  for (const text of ["10₂", "①100", "100①", "1½", "2⁺"]) {
+  for (const text of ["2₊3", "2₋3", "2⁻⁻³", "2²⁺³", "10₂", "①100", "100①", "1½", "2⁺"]) {
     assert.throws(() => evaluateForDisplay(text), /使用できない|計算できない/, text);
     assert.equal(analyzeClipboardMath(text), null, text);
   }

@@ -186,6 +186,20 @@ class GoalieTest(unittest.TestCase):
         self.assertEqual(len(list((self.d / "inbox").iterdir())), 1)
         self.assertEqual(self.tick(T0 + 3601), "wake: events")     # 用件は残っていて、明けたら進む
 
+    def test_hourly_history_boundary_and_invalid_entries(self):
+        state = {"recent_wakes": [None, {}, T0 - 3600, T0 - 1, T0 + 1, "bad"]}
+        self.assertEqual(goalie.recent_wakes(state, T0), [T0 - 1])
+        goalie.record_wake(state, T0)
+        self.assertEqual(goalie.recent_wakes(state, T0 + 1), [T0 - 1, T0, T0 + 1])
+        self.assertEqual(goalie.recent_wakes({"recent_wakes": 42}, T0), [])
+
+    def test_wake_usage_with_invalid_counters(self):
+        state = {"wakes": ["bad"], "recent_wakes": [T0]}
+        self.assertEqual(goalie.wake_usage(state, {"wake_per_hour": {"bad": 1}, "wake_per_day": 24}, T0),
+                         "直近 1 時間 1/6 回、今日 0/24 回")
+        goalie.record_wake(state, T0)
+        self.assertEqual(state["wakes"], {goalie.today(T0): 1})
+
     def test_hourly_limit_zero_is_unlimited(self):
         self.set_policy(wake_per_hour=0, wake_per_day=0)
         self.finish_first_wake()
