@@ -1059,9 +1059,18 @@ def comment_hash(text: str) -> str:
     return hashlib.sha256(" ".join(text.split()).encode()).hexdigest()
 
 
+def history_rows(state: dict, key: str) -> list:
+    rows = state.get(key)
+    return rows if isinstance(rows, list) else []
+
+
+def valid_timestamp(value) -> bool:
+    return type(value) in (float, int) and 0 <= value < 253402300800  # 10000 年未満
+
+
 def remember_sent_comment(state: dict, text: str, ts: float) -> None:
     """仕事の issue に出すコメントを覚える。返信の送信文にもなるので、本文には目印を付けない。"""
-    rows = state.get("sent_comments") or []
+    rows = history_rows(state, "sent_comments")
     state["sent_comments"] = (rows + [{"hash": comment_hash(text), "ts": ts}])[-SENT_COMMENT_KEEP:]
 
 
@@ -1075,8 +1084,10 @@ def take_own_comment(state: dict, text: str, ts: float) -> bool:
     if DECISION_RE.match(body) or ANSWER_RE.match(body) or body.rstrip("。．！!") in REVIEW_CONFIRMATIONS:
         return False
     digest = comment_hash(text)
-    rows = [row for row in state.get("sent_comments") or [] if ts - float(row["ts"]) < SENT_COMMENT_SEC]
-    hit = next((row for row in rows if row["hash"] == digest), None)
+    rows = [row for row in history_rows(state, "sent_comments")
+            if isinstance(row, dict) and valid_timestamp(row.get("ts"))
+            and isinstance(row.get("hash"), str) and ts - row["ts"] < SENT_COMMENT_SEC]
+    hit = next((row for row in rows if row["ts"] <= ts and row["hash"] == digest), None)
     if hit is not None:
         rows.remove(hit)
     state["sent_comments"] = rows
@@ -1812,13 +1823,30 @@ def build_work_prompt(d: Path, state: dict, policy: dict, events: list[dict], re
 
 def recent_wakes(state: dict, ts: float) -> list[float]:
     """直近 1 時間に起きた時刻（古い順）。"""
-    return sorted(float(t) for t in state.get("recent_wakes") or [] if ts - 3600 < float(t) <= ts)
+    return sorted(t for t in history_rows(state, "recent_wakes") if valid_timestamp(t) and ts - 3600 < t <= ts)
+
+
+def wake_count(value, default: int = 0) -> int:
+    if type(value) not in (int, str):
+        return default
+    try:
+        count = int(value)
+    except ValueError:
+        return default
+    return count if count >= 0 else default
+
+
+def daily_wakes(state: dict, day: str) -> int:
+    wakes = state.get("wakes")
+    return wake_count(wakes.get(day)) if isinstance(wakes, dict) else 0
 
 
 def record_wake(state: dict, ts: float) -> None:
     day = today(ts)
-    state["wakes"] = {day: int((state.get("wakes") or {}).get(day) or 0) + 1}   # 今日の分だけ残す
-    state["recent_wakes"] = recent_wakes(state, ts) + [ts]
+    state["wakes"] = {day: daily_wakes(state, day) + 1}   # 今日の分だけ残す
+    # 時計が戻った場合も、元の時刻に戻るまで直近の記録を残す。
+    future = [t for t in history_rows(state, "recent_wakes") if valid_timestamp(t) and ts < t < ts + 3600]
+    state["recent_wakes"] = recent_wakes(state, ts) + [ts] + future
 
 
 def wake_limited(d: Path, state: dict, policy: dict, reasons: list[str], ts: float) -> bool:
@@ -1828,8 +1856,8 @@ def wake_limited(d: Path, state: dict, policy: dict, reasons: list[str], ts: flo
     出来事は inbox に残るので、上限が明けた後の tick で続きから進む。
     """
     day = today(ts)
-    limit = int(policy.get("wake_per_day") or 0)
-    if limit and int((state.get("wakes") or {}).get(day) or 0) >= limit:
+    limit = wake_count(policy.get("wake_per_day", 0), DEFAULT_POLICY["wake_per_day"])
+    if limit and daily_wakes(state, day) >= limit:
         if state.get("budget_noted") != day:
             state["budget_noted"] = day
             append_journal(d, {"kind": "tick", "result": "budget", "why": f"今日は {limit} 回起きたので止める"}, ts)
@@ -1837,14 +1865,15 @@ def wake_limited(d: Path, state: dict, policy: dict, reasons: list[str], ts: flo
             state["budget_told"] = day
             state["held"].append(f"今日は上限の {limit} 回起きたので、続きは明日進めます。届いている用件は残しています。")
         return True
-    hourly = int(policy.get("wake_per_hour") or 0)
+    hourly = wake_count(policy.get("wake_per_hour", 0), DEFAULT_POLICY["wake_per_hour"])
     recent = recent_wakes(state, ts)
     if hourly <= 0 or len(recent) < hourly:
         return False
     if reasons == ["proactive"]:
         return True
     resume = recent[-hourly] + 3600
-    if float(state.get("hourly_noted") or 0) <= ts:
+    noted = state.get("hourly_noted")
+    if not valid_timestamp(noted) or noted <= ts or noted > ts + 3600:
         state["hourly_noted"] = resume
         append_journal(d, {"kind": "tick", "result": "hourly-budget", "resume": iso(resume),
                            "why": f"1 時間に {hourly} 回起きたので止める"}, ts)
@@ -1855,10 +1884,11 @@ def wake_limited(d: Path, state: dict, policy: dict, reasons: list[str], ts: flo
 
 
 def wake_usage(state: dict, policy: dict, ts: float) -> str:
-    def part(count: int, limit) -> str:
-        return f"{count}/{int(limit)} 回" if int(limit or 0) > 0 else f"{count} 回"
-    return (f"直近 1 時間 {part(len(recent_wakes(state, ts)), policy.get('wake_per_hour'))}、"
-            f"今日 {part(int((state.get('wakes') or {}).get(today(ts)) or 0), policy.get('wake_per_day'))}")
+    def part(count: int, key: str) -> str:
+        limit = wake_count(policy.get(key, 0), DEFAULT_POLICY[key])
+        return f"{count}/{limit} 回" if limit else f"{count} 回"
+    return (f"直近 1 時間 {part(len(recent_wakes(state, ts)), 'wake_per_hour')}、"
+            f"今日 {part(daily_wakes(state, today(ts)), 'wake_per_day')}")
 
 
 def cmd_tick(a) -> int:

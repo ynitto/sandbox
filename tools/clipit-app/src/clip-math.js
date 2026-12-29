@@ -9,9 +9,12 @@ const pow10 = (exponent) => 10n ** BigInt(exponent);
 
 // NFKC alone would read "10²" as 102 and "①100" as 1100. A superscript is a power; other such symbols are refused.
 const SUPERSCRIPT = /[⁰¹²³⁴-⁹⁺⁻]+/g;
-const NUMBER_SYMBOL = /[\p{No}⁺⁻]/u;
+const NUMBER_SYMBOL = /[\p{No}⁺⁻⁼⁽⁾₊₋₌₍₎]/u;
 function normalizeExpression(expression) {
-  const text = expression.trim().replace(SUPERSCRIPT, (power) => `^(${power.normalize("NFKC")})`);
+  const text = expression.trim().replace(SUPERSCRIPT, (power) => {
+    if (!/^[⁺⁻]?[⁰¹²³⁴-⁹]+$/.test(power)) throw new Error("使用できない文字があります。");
+    return `^(${power.normalize("NFKC")})`;
+  });
   if (NUMBER_SYMBOL.test(text)) throw new Error("使用できない文字があります。");
   return text.normalize("NFKC");
 }

@@ -13,13 +13,14 @@ from __future__ import annotations
 from typing import Any
 import contextlib
 import sqlite3
+import time
 import zlib
 
 from . import jpath
 from .config import SourceSpec
 from .fetch import Deferred, Fetcher, load_records
 from .store import Store
-from .util import ConfigError, TransientError, canonical, iso, key_string, now, pack, sha, unpack, warn
+from .util import ConfigError, TransientError, canonical, key_string, now, pack, sha, unpack, warn
 
 INITIAL = ("baseline", "emit")
 
@@ -137,6 +138,21 @@ def _diff_records(have: dict, seen: dict, watch: list[str]) -> list[dict]:
     return out
 
 
+@contextlib.contextmanager
+def _preview_db(path):
+    # WAL がないときは mode=ro でも -wal と -shm が作られる。
+    # immutable で読んでいる間に更新が始まったら結果を破棄する。
+    wal = path.with_name(path.name + "-wal")
+    before = path.stat()
+    active = wal.exists()
+    uri = path.resolve().as_uri() + ("?mode=ro" if active else "?mode=ro&immutable=1")
+    with contextlib.closing(sqlite3.connect(uri, uri=True)) as db:
+        yield db
+    after = path.stat()
+    if not active and (wal.exists() or after.st_ino != before.st_ino or after.st_mtime_ns != before.st_mtime_ns):
+        raise ValueError("cache changed")
+
+
 def preview_changes(cfg, src: SourceSpec, consumer: str, watch: list[str], initial: str) -> dict:
     """保存済み状態の一貫した読み取りだけで、次の get の件数と状態を点検する。"""
     _need_key(src, "変化の点検")
@@ -151,7 +167,7 @@ def preview_changes(cfg, src: SourceSpec, consumer: str, watch: list[str], initi
     try:
         # Store は初期化・移行・書き込みを伴うため使わない。読み取り用トランザクションで
         # 取得完了と commit を別時点のデータとして混ぜない。
-        with contextlib.closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        with _preview_db(path) as db:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN")
             row = db.execute("SELECT * FROM sources WHERE name=?", (src.name,)).fetchone()
@@ -159,29 +175,37 @@ def preview_changes(cfg, src: SourceSpec, consumer: str, watch: list[str], initi
                 return result
             if row["fingerprint"] != fingerprint:
                 return dict(result, state="config_changed" if row["fingerprint"] else "not_fetched")
+            if row["last_status"] not in (None, "ok", "error") or not isinstance(row["epoch"], int):
+                raise ValueError("invalid source")
             result["last_status"] = row["last_status"]
             epoch = row["epoch"]
             latest = db.execute("SELECT finished_at FROM fetches WHERE source=? AND epoch=? AND status='complete' "
                                 "ORDER BY id DESC LIMIT 1", (src.name, epoch)).fetchone()
             if latest is None:
                 return result
-            result["last_success_at"] = iso(latest["finished_at"]) if latest["finished_at"] else None
+            if not isinstance(latest["finished_at"], (int, float)):
+                raise ValueError("invalid timestamp")
+            result["last_success_at"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(latest["finished_at"]))
             have = {r["rkey"]: unpack(r["data"]) for r in db.execute(
                 "SELECT rkey,data FROM source_records WHERE source=? AND epoch=?", (src.name, epoch))}
             row = db.execute("SELECT epoch FROM consumers WHERE consumer=? AND source=?",
                              (consumer, src.name)).fetchone()
+            if row is not None and not isinstance(row["epoch"], int):
+                raise ValueError("invalid consumer")
             initial_pending = row is None or row["epoch"] != epoch
             if initial_pending:
                 seen = have if initial == "baseline" else {}
             else:
                 seen = {r["rkey"]: unpack(r["data"]) for r in db.execute(
                     "SELECT rkey,data FROM consumer_records WHERE consumer=? AND source=?", (consumer, src.name))}
+            if any(not isinstance(k, str) for records in (have, seen) for k in records):
+                raise ValueError("invalid record key")
             counts = {"appeared": 0, "changed": 0, "removed": 0}
             for change in _diff_records(have, seen, watch):
                 counts[change["kind"]] += 1
             return dict(result, state="initial_pending" if initial_pending else "ready",
                         initial=initial, counts=dict(counts, total=sum(counts.values())))
-    except (sqlite3.Error, OSError, ValueError, zlib.error) as exc:
+    except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError, IndexError, RecursionError, zlib.error) as exc:
         raise ConfigError("保存済みの状態を読み取れません。通常の status で点検してください") from exc
 
 

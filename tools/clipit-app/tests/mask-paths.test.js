@@ -61,6 +61,8 @@ test("camelCase credential names are hidden like snake_case ones", () => {
   for (const [source, expected] of [
     ['{"accessToken":"abcd1234","n":1}', '{"accessToken":"[キー1]","n":1}'],
     ["clientSecret: abcd1234", "clientSecret: [キー1]"],
+    ["dbPassWord=abcd1234", "dbPassWord=[キー1]"],
+    ["serviceApi-Key=abcd1234", "serviceApi-Key=[キー1]"],
     ["dbPassword=abcd1234", "dbPassword=[キー1]"],
     ["awsSecretAccessKey=abcd1234", "awsSecretAccessKey=[キー1]"],
     ["myApiKey=abcd1234 oauth2Token=efgh5678", "myApiKey=[キー1] oauth2Token=[キー2]"],
