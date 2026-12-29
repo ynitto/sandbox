@@ -150,7 +150,7 @@ class PostsTests(unittest.TestCase):
                     path.write_text(path.read_text().replace("\n---\n", "\n"))
         items, warnings, ids = posts.load_with_private_ids(self.hub)
         self.assertEqual(ids, {f"teams:general:{i}" for i in range(7)})
-        self.assertFalse(items)
+        self.assertEqual([(row["external_id"], row["visibility"]) for row in items], [("6", "private")])
         self.assertNotRegex(str(warnings), "HIDDEN|SECRET")
         for path in self.private.glob("[0-9].md"):
             path.unlink()
@@ -353,7 +353,7 @@ class PostsTests(unittest.TestCase):
             self.assertEqual(records[warning["warning_id"]]["alerts"], 2)
 
     def test_warning_unchanged(self):
-        post_file(self.public, "bad.md", id="x", author="")
+        post_file(self.public, "bad.md", id="x", posted_at="")
         self.load()
         ledger = self.hub / ".goalie/discovery/intake-versions.json"
         self.assertTrue(ledger.exists())
@@ -370,11 +370,11 @@ class PostsTests(unittest.TestCase):
             [entry] = json.loads(ledger.read_text(encoding="utf-8"))["warnings"].values()
             return entry
 
-        bad = post_file(self.private, "bad.md", id="x", author="")
+        bad = post_file(self.private, "bad.md", id="x", posted_at="")
         self.assertEqual(record()["alerts"], 1)
         bad.rename(self.public / "bad.md")
         self.assertEqual(record()["alerts"], 2)
-        post_file(self.public, "again.md", id="x", author="", body="変更")
+        post_file(self.public, "again.md", id="x", posted_at="", body="変更")
         row = record()
         self.assertEqual((row["alerts"], row["count"]), (2, 2))
         (self.public / "again.md").unlink()
@@ -557,6 +557,99 @@ class PostsTests(unittest.TestCase):
         for path, raw in before.items():
             self.assertEqual(path.read_bytes(), raw)
 
+    def test_optional_author_is_read_without_warning_in_all_formats(self):
+        stamp = "2026-12-19T09:00:00+09:00"
+        paths = []
+        for count in (True, False):
+            for i, author in enumerate(("", "  ", None)):
+                ident = f"author-{count}-{i}"
+                paths.append(self.comment_note(self.public, ident + ".md", [
+                    ("書き手不明", {"id": ident, "author": author}, "本文"),
+                    ("通常", {"id": ident + "-other"}, "本文"),
+                ], count=count))
+            ident = f"absent-{count}"
+            path = self.comment_note(self.public, ident + ".md", [
+                ("省略", {"id": ident}, "本文"),
+            ], count=count)
+            path.write_text(path.read_text(encoding="utf-8").replace('"author": "書き手", ', ""), encoding="utf-8")
+            paths.append(path)
+        paths.extend([
+            post_file(self.public, "single.md", id="single", author=""),
+            thread_file(self.public, "thread.md", [
+                {"id": "thread", "posted_at": stamp, "body": "本文"},
+            ]),
+        ])
+        rows = [{"id": "array", "at": stamp, "author": None},
+                {"id": "array-other", "at": stamp}]
+        paths.append(self.write(self.public, "array.md",
+            "---\nschema_version: 1\nsource: teams\nscope: general\nposts: " +
+            json.dumps(rows) + "\n---\n## [post:1] a\n本文\n## [post:2] b\n本文\n"))
+        before = {path: path.read_bytes() for path in paths}
+        items, warnings = self.load()
+        self.assertEqual(warnings, [])
+        self.assertEqual(len(items), 18)
+        for row in items:
+            self.assertEqual(row["author"], "書き手" if row["external_id"].startswith("author-") and
+                             row["external_id"].endswith("-other") else "")
+        self.assertEqual(self.check_output()[0], 0)
+        self.assertEqual(before, {path: path.read_bytes() for path in paths})
+
+    def test_unknown_author_same_hash_and_prior_warning_resolves(self):
+        # 以前の reader が記録した警告が、更新後に同じファイルで解消されること。
+        path = self.comment_note(self.public, "unknown.md", [
+            ("投稿", {"id": "unknown-author", "author": ""}, "本文"),
+        ], count=False)
+        ledger_path = self.hub / ".goalie/discovery/intake-versions.json"
+        self.load()
+        ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+        old_warning = {"path": str(path), "post": "", "kind": "fields", "identity": "",
+                       "reason": "post JSON コメントに不完全な投稿があります。このファイルは保留します"}
+        posts._record_warnings(ledger["warnings"], [old_warning], posts.read_roots(self.hub))
+        posts._atomic_write(ledger_path, json.dumps(ledger).encode())
+        original = path.read_bytes()
+        code, result = self.check_output()
+        self.assertEqual(code, 0, result)
+        self.assertNotIn("不完全な投稿", result)
+        saved = json.loads(ledger_path.read_text(encoding="utf-8"))
+        self.assertTrue(all(row["resolved_at"] for row in saved["warnings"].values()))
+        self.assertEqual(path.read_bytes(), original)
+        before = self.load()[0][0]["content_hash"]
+        path.write_bytes(original.replace(b'"author": "", ', b''))
+        items, warnings = self.load()
+        self.assertEqual(warnings, [])
+        self.assertEqual(items[0]["content_hash"], before)
+
+    def test_comment_partial_invalid_post_does_not_hold_other_valid_posts(self):
+        for count in (False, True):
+            path = self.comment_note(self.public, "partial.md", [
+                ("正常", {"id": "ok", "author": ""}, "本文"),
+                ("日時不正", {"id": "bad-date", "at": "yesterday"}, "本文"),
+                ("本文なし", {"id": "bad-body"}, ""),
+                ("共有不可", {"id": "private", "author": "", "share": "private"}, "秘密"),
+            ], count=count)
+            before = path.read_bytes()
+            items, warnings = self.load()
+            self.assertEqual([row["external_id"] for row in items], ["ok"])
+            self.assertEqual({w["kind"] for w in warnings}, {"date", "fields", "misplaced"})
+            self.assertEqual({w["identity"] for w in warnings},
+                             {"teams:general:bad-date", "teams:general:bad-body", "teams:general:private"})
+            self.assertEqual(before, path.read_bytes())
+
+    def test_frontmatter_array_invalid_post_limited_to_its_id(self):
+        rows = [{"id": "ok", "at": "2026-12-19T09:00:00Z", "author": ""},
+                {"id": "bad", "at": "yesterday"},
+                {"id": "private", "at": "2026-12-19T09:00:00Z", "share": "private"}]
+        path = self.write(self.public, "array.md",
+                          "---\nschema_version: 1\nsource: teams\nscope: general\n"
+                          f"updated_at: {posts.dt.datetime.now(posts.dt.timezone.utc).isoformat()}\nposts: " +
+                          json.dumps(rows) + "\n---\n## [post:1] 正常\n本文\n"
+                          "## [post:2] 不正\n本文\n## [post:3] 私信\n秘密\n")
+        before = path.read_bytes()
+        items, warnings = self.load()
+        self.assertEqual([row["external_id"] for row in items], ["ok"])
+        self.assertEqual({w["kind"] for w in warnings}, {"date", "misplaced"})
+        self.assertEqual(before, path.read_bytes())
+
     def test_comment_posts_protect_private_and_malformed_records(self):
         post_file(self.public, "prior.md", id="restricted")
         self.comment_note(self.public, "mixed.md", [
@@ -627,12 +720,11 @@ class PostsTests(unittest.TestCase):
         self.assertEqual(warnings, [])
         self.assertEqual({row["external_id"] for row in items}, {"a", "b"})
         self.assertNotIn("count:", path.read_text(encoding="utf-8"))
-        # 件数なしでも不完全・重複IDなら全体を保留し、原文は変更しない。
+        # 件数なしでも境界不明・未確定/重複IDなら全体を保留し、原文は変更しない。
         original = path.read_text(encoding="utf-8")
         for invalid in (original + "\n```md\n未終端\n",
                         original.replace('"id": "b"', '"id": "a"'),
-                        original.replace('"id": "b"', '"id": ""'),
-                        original.replace('"author": "書き手", "id": "b"', '"author": "", "id": "b"')):
+                        original.replace('"id": "b"', '"id": ""')):
             with self.subTest(invalid=invalid):
                 self.assertNotEqual(invalid, original)
                 path.write_text(invalid, encoding="utf-8")
@@ -758,15 +850,14 @@ body
             {"id": "bad-time", "posted_at": "きのう", "author": "田中", "body": "日時が読めない"},
         ])
         items, warnings = self.load()
-        self.assertEqual([item["external_id"] for item in items], ["ok"])
+        self.assertEqual({item["external_id"] for item in items}, {"ok", "no-author"})
         reasons = {(Path(w["path"]).name, w["post"]): w["reason"] for w in warnings}
         self.assertIn("frontmatter がありません", reasons[("no-front.md", "")])
         self.assertIn("scope がありません", reasons[("no-scope.md", "")])
         self.assertIn("schema_version 9 は読めません", reasons[("future.md", "")])
-        self.assertTrue(any(post.endswith("") and "author がありません" in reason for (_, post), reason in reasons.items()))
         self.assertTrue(any("本文 がありません" in reason for reason in reasons.values()))
         self.assertTrue(any("日時を読めません" in reason for reason in reasons.values()))
-        self.assertEqual(len(warnings), 6)
+        self.assertEqual(len(warnings), 5)
 
     def test_private_in_public_place_is_not_read(self):
         post_file(self.public, "dm.md", id="d1", visibility="private", body="非共有の本文")
@@ -1080,14 +1171,14 @@ body
         for ident in ("x", "y"):
             post_file(self.public, f"{ident}.md", id=ident, observed_at=stamp, body="old")
         self.load()
-        post_file(self.public, "x.md", id="x", observed_at=stamp, body="new", author="")
+        post_file(self.public, "x.md", id="x", observed_at=stamp, body="new", posted_at="")
         post_file(self.public, "y.md", id="y", observed_at=stamp, body="new")
         code, out = self.reconcile()
         self.assertEqual(code, 0, out)
         self.assertIn("保留投稿: 1 件", out)
         self.assertIn("保留範囲: 0 件", out)
         self.assertIn("再受理候補: 1 件", out)
-        self.assertIn("author がありません", out)
+        self.assertIn("posted_at がありません", out)
 
     def test_reconcile_unknown_scope_displays_blocker_and_changes_nothing(self):
         stamp = "2026-12-19T09:00:00Z"
@@ -1566,12 +1657,12 @@ body
         self.assertEqual(posts.guard(self.hub, [identity]), "private")
 
     def test_private_declaration_with_incomplete_post_still_stops_shared_copy(self):
-        # 公開で取り込んだ投稿を、同じ ID のまま kind: dm にして author を欠落させても、欠落ではなく非共有で止める。
+        # 公開で取り込んだ投稿を、同じ ID のまま kind: dm にして posted_at を欠落させても、欠落ではなく非共有で止める。
         at = "2026-12-19T09:00:00+09:00"
         identity = "teams:general:sec"
         path = thread_file(self.public, "t.md", [{"id": "sec", "posted_at": at, "author": "a", "body": "共有"}])
         self.assertEqual(posts.guard(self.hub, [identity]), "ok")
-        thread_file(self.public, "t.md", [{"id": "sec", "posted_at": at, "kind": "dm", "body": "秘密の本文"}])
+        thread_file(self.public, "t.md", [{"id": "sec", "kind": "dm", "body": "秘密の本文"}])
         items, warnings = self.load()
         self.assertEqual(items, [])
         self.assertIn(identity, [w["identity"] for w in warnings if w["kind"] == "misplaced"])

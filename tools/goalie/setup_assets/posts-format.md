@@ -8,7 +8,7 @@
 |---|---|
 | schema_version | 必須、1 |
 | source, scope | 必須、空でない文字列。取得元と ID の名前空間 |
-| updated_at | タイムゾーン付き ISO 8601、取得成功の稼働印（0 件時は必須） |
+| updated_at | タイムゾーン付き ISO 8601、取得成功の稼働印（0 件時は必須。無いと稼働確認の警告になる場合あり） |
 | visibility | public / private。省略可。置き場所・共有上限・強制非共有に従う |
 | thread_id, channel, title, kind, observed_at | 任意。投稿の既定属性・版の日時として読む |
 | count | 投稿数。あれば投稿境界と照合する。JSONコメント・配列形式では省略可（0 件時は count: 0 または posts: []）。旧属性行形式の複数投稿は必須 |
@@ -23,7 +23,7 @@ frontmatter の読み取り上限は 64 KiB・256 行以内。UTF-8 BOM・CRLF�
 |---|---|
 | ID | id / post_id / external_id / message_id、必須で安定した値 |
 | 投稿日時 | at / posted_at / 日時 / date / datetime、タイムゾーン付き ISO 8601（JSON コメントでは at も可。明示削除なら版の日時で代用可） |
-| 書き手 | author（明示削除なら省略可） |
+| 書き手 | author（任意。省略・空文字・空白・JSON null は書き手不明として警告しない） |
 | 場所 | container / channel（JSON コメントでは container も可） |
 | スレッド | thread_id（任意、source と scope の中で一意） |
 | 共有区分 | share / visibility（JSON コメントでは share も可）、public / private、省略可 |
@@ -33,11 +33,13 @@ frontmatter の読み取り上限は 64 KiB・256 行以内。UTF-8 BOM・CRLF�
 | 削除・返信待ち | deleted / needs_reply、JSON boolean 等 |
 | その他 | kind, status, assignee, due_at, thread_rule, observed_at, updated_at, edited_at |
 
-ID・日時・書き手・本文が揃う投稿を読む。明示削除では本文が不要。新しい未知のメタデータを Goalie が書くことはない。矛盾する識別子・壊れた境界は保留し、非共有の宣言は緩めない。
+**通常投稿の必須は ID・タイムゾーン付き日時・本文だけ**（ファイルの必須は schema_version・source・scope）。明示削除では本文が不要で、投稿日時は有効な版の日時で代用できる。それ以外の投稿属性は任意。書き手不明を架空の名前や本人扱いで補わない。
+
+JSON の構文・件数・区切りが矛盾し投稿境界を確定できない場合はファイルを保留する。境界と ID が確定した投稿で日時や本文に不備がある場合は、その投稿だけを警告・保留して正常な投稿は読む。欠落は削除扱いにしない。新しい未知のメタデータを Goalie が書くことはなく、非共有の宣言も緩めない。
 
 ## HTML コメント形式（投稿の近くに属性を置く例）
 
-Markdown本文のフェンス外で独立した `<!-- post {JSON} -->` 行を投稿境界として読む。直前の見出し（空行可）を題にし、次の投稿までを本文とする。count があるときは照合し、無いときは全投稿の既知の必須値・IDとコードフェンスの終端を検査する。コードフェンス内のコメントは原文であり投稿境界にしない。同一ファイルで別の投稿境界形式を混在させない。
+Markdown本文のフェンス外で独立した `<!-- post {JSON} -->` 行を投稿境界として読む。直前の見出し（空行可）を題にし、次の投稿までを本文とする。count があるときは照合し、無いときは一意の投稿 ID とコードフェンスの終端を検査する。コードフェンス内のコメントは原文であり投稿境界にしない。同一ファイルで別の投稿境界形式を混在させない。
 
 ```markdown
 ---
@@ -47,12 +49,11 @@ scope: 開発/general
 visibility: public
 thread_id: t1
 updated_at: 2026-12-26T10:30:00+09:00
-count: 2
 ---
 
 # 親投稿
 
-<!-- post {"id":"p1","at":"2026-12-26T09:00:00+09:00","author":"田中","container":"開発/general","share":"public","url":"https://example.invalid/p1","extra":{"任意":"保存側の属性"}} -->
+<!-- post {"id":"p1","at":"2026-12-26T09:00:00+09:00","author":"","container":"開発/general","share":"public","url":"https://example.invalid/p1","extra":{"任意":"保存側の属性"}} -->
 
 金曜までに確認をお願いします。
 
