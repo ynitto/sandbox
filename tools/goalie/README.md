@@ -725,25 +725,25 @@ goalie は、外の収集の仕組みが書いた**集約マークダウン**を
 #### 集約マークダウンの形式
 
 1 ファイルに複数の投稿（1 スレッドなど）を書くか、1 ファイルに 1 投稿を書きます。文字コードは UTF-8 です（BOM 付き・CRLF も読みます）。
-外部の集約スクリプトが `<!-- post {...} -->` で JSON の属性を出力する形も読み取ります。`at`・`share`・`container`・`subject` はそれぞれ投稿日時・共有区分・場所・題へ読み替え、`url` と宛先 `to` を保持します。詳しくは [集約マークダウンの書き出しガイドライン](../../docs/guides/goalie-posts-guideline.md#旧形式の移行) を参照してください。
+外部の集約スクリプトが `<!-- post {...} -->` で JSON の属性を出力する形も読み取ります。`at`・`share`・`container`・`subject` はそれぞれ投稿日時・共有区分・場所・題へ読み替え、`url` と宛先 `to` を保持します。詳しくは [集約マークダウンの書き出しガイドライン](../../docs/guides/goalie-posts-guideline.md#goalie-が読める書式) を参照してください。
 
-新しい集約側は、インストール済みの Goalie から正規フォーマット（必須・任意属性、Teams・メール・0件の例、ID・版・共有の契約）を取得してその書式で出力します。ハブや設定は不要です。
+集約Markdownの書式・投稿メタデータは外の集約側が所有します。Goalie は読み取り専用で、保存済みの投稿属性を生成・移動・変換・追記しません。インストール済みの Goalie が読む形式と属性は次のコマンドで参照できます（ハブ不要）。
 
 ```sh
 python goalie.py posts format
 ```
 
-正本は [posts-format.md](setup_assets/posts-format.md)、実装・運用の補足は [書き出しガイドライン](../../docs/guides/goalie-posts-guideline.md) です。ウィザードは正本を Goalie と一緒に配置・更新します。
+[読み取り仕様](setup_assets/posts-format.md) と [書き出し・運用ガイド](../../docs/guides/goalie-posts-guideline.md) を参照してください。HTML コメント形式、frontmatter 配列、単一投稿、属性行形式をそのまま読みます。
 
-旧属性行形式・単一投稿形式・HTML コメント形式も読み取り可能です。旧 HTML コメント付きファイルをまとめて移行する場合は、`python tools/goalie/setup_wizard.py` の開始メニュー **「集約Markdownの旧形式をfrontmatterに変換」** を選びます。集約フォルダを指定すると配下のMarkdownを再帰的に確認します。集約処理を止め、同じアクセス権の場所に控えを取って、件数を確認してから `y` で変換します。保留は変更しません。CLI からも同じ処理を実行できます。
+ウィザードの開始メニュー **「集約MarkdownのBOM除去・改行LF統一」**、または次のCLIは、指定フォルダ配下のMarkdownのUTF-8 BOMを除き、CRLF/CRをLFへ統一するだけです。投稿メタデータの形式変換は廃止しました。
 
 ```sh
-python goalie.py posts migrate --dir C:/work/aggregated         # 再帰的に確認だけ
-python goalie.py posts migrate --dir C:/work/aggregated --apply # 明示的に変換
+python goalie.py posts normalize --dir C:/work/aggregated         # 再帰的に確認だけ
+python goalie.py posts normalize --dir C:/work/aggregated --apply # 明示的に適用
 python goalie.py posts check --dir C:/work/hub
 ```
 
-移行は投稿の読み取り結果・ID・ハッシュを変えず、同一パスで原子的に置換します。件数不一致や不正・曖昧なファイルは保留し、再実行しても変換済みファイルは変更しません。通常運用は読み取り専用です。
+適用前に集約処理を停止して同じアクセス権の場所に控えを取ります。UTF-8で読めないファイルやリンクは変更せず、変換不要なファイルはそのままです。通常運用は読み取り専用です。
 
 - 必須の欄が欠けたファイル・投稿、読めない日時、未確定の ID（`?`・`unknown`・`TBD` など）の投稿は読まずに警告します。goalie は ID を採番しません。
 - 投稿の同一性は `source:scope:id` です。各欄の `%` は `%25`、`:` は `%3A` に置き換えてからつなぎます。スレッドも `source` と `scope` の範囲で識別します。

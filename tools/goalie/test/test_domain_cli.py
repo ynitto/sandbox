@@ -40,7 +40,7 @@ class DomainCliTests(unittest.TestCase):
 
     def test_help_shows_the_public_command_names(self):
         for command in (("knowledge", "curate"), ("knowledge", "digest"), ("knowledge", "undo"),
-                        ("posts", "mark", "run"), ("posts", "stats"), ("posts", "format"), ("job", "run"), ("vault",), ("run",), ("batch",)):
+                        ("posts", "mark", "run"), ("posts", "stats"), ("posts", "format"), ("posts", "normalize"), ("job", "run"), ("vault",), ("run",), ("batch",)):
             with self.subTest(command=command):
                 name = " ".join(command)
                 self.assertRegex(self.okay(*command, "--help"), rf"^usage: goalie {name}\s")
@@ -50,6 +50,9 @@ class DomainCliTests(unittest.TestCase):
         spec = GOALIE / "setup_assets/posts-format.md"
         output = self.okay("posts", "format")
         self.assertIn("format", self.okay("posts", "--help"))
+        self.assertNotIn("migrate", self.okay("posts", "--help"))
+        self.assertIn("normalize", self.okay("posts", "--help"))
+        self.assertEqual(run("posts", "migrate", "--help").returncode, 2)
         self.assertEqual(output, spec.read_text(encoding="utf-8"))
         self.assertIn(f"{posts.HEADER_BYTES // 1024} KiB・{posts.HEADER_LINES} 行以内", output)
         examples = re.findall(r"(?ms)^```markdown\n(.*?)^```$", output)

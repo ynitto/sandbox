@@ -1,10 +1,43 @@
-# Goalie 集約Markdownの正規フォーマット
+# Goalie 集約Markdownの読み取り仕様
 
-集約側は Goalie のインストール済みバージョンが返すこの書式に従う。書き出し用の契約であり、旧形式の読み取り互換は新規出力に使わない。例はすべて架空の投稿。
+これはこのバージョンの Goalie が読める入力と利用する情報の説明です。集約Markdownと投稿メタデータの仕様・生成・更新・保管は外の集約側が所有します。Goalie は読み取り専用で、投稿単位の属性を生成・移動・変換・追記・削除しません。未知の属性は読み取り対象外で、集約ファイルにはそのまま残ります。以下の例は架空データによる読み取り可能な形式の例であって、集約側の書式を統一する要求ではありません。
 
-## 書式（schema_version 1、集約側の正規スキーマ）
+## ファイル全体で読む情報（UTF-8、schema_version 1）
 
-**新規・再集約の出力はこの形式に統一する。** Teams、メール、会議などで別のスキーマを作らない。投稿の属性はすべてファイル先頭の YAML frontmatter に置き、原文は Markdown の本文に置く。分割された書式の読み取り互換は移行のためだけに残す。
+| 欄 | 読み取り条件 |
+|---|---|
+| schema_version | 必須、1 |
+| source, scope | 必須、空でない文字列。取得元と ID の名前空間 |
+| updated_at | タイムゾーン付き ISO 8601、取得成功の稼働印（0 件時は必須） |
+| visibility | public / private。省略可。置き場所・共有上限・強制非共有に従う |
+| thread_id, channel, title, kind, observed_at | 任意。投稿の既定属性・版の日時として読む |
+| count | 投稿数。あれば投稿境界と照合する。JSONコメント・配列形式では省略可（0 件時は count: 0 または posts: []）。旧属性行形式の複数投稿は必須 |
+
+frontmatter の読み取り上限は 64 KiB・256 行以内。UTF-8 BOM・CRLF・LF を読める。
+
+## 投稿ごとに Goalie が利用する情報
+
+下記は既知の属性と読み替え。集約側でどの属性を保存するか、どの名前を用いるかは集約側の仕様。Goalie はこれらを内部項目として読み、元のメタデータには関与しない。
+
+| 利用する情報 | 読める属性と条件 |
+|---|---|
+| ID | id / post_id / external_id / message_id、必須で安定した値 |
+| 投稿日時 | at / posted_at / 日時 / date / datetime、タイムゾーン付き ISO 8601（JSON コメントでは at も可。明示削除なら版の日時で代用可） |
+| 書き手 | author（明示削除なら省略可） |
+| 場所 | container / channel（JSON コメントでは container も可） |
+| スレッド | thread_id（任意、source と scope の中で一意） |
+| 共有区分 | share / visibility（JSON コメントでは share も可）、public / private、省略可 |
+| 元リンク | url |
+| 題・件名 | subject / title（JSON コメントでは subject も可）、無ければ見出し等 |
+| 宛先 | to（JSON 文字列または文字列配列） |
+| 削除・返信待ち | deleted / needs_reply、JSON boolean 等 |
+| その他 | kind, status, assignee, due_at, thread_rule, observed_at, updated_at, edited_at |
+
+ID・日時・書き手・本文が揃う投稿を読む。明示削除では本文が不要。新しい未知のメタデータを Goalie が書くことはない。矛盾する識別子・壊れた境界は保留し、非共有の宣言は緩めない。
+
+## HTML コメント形式（投稿の近くに属性を置く例）
+
+Markdown本文のフェンス外で独立した `<!-- post {JSON} -->` 行を投稿境界として読む。直前の見出し（空行可）を題にし、次の投稿までを本文とする。count があるときは照合し、無いときは全投稿の既知の必須値・IDとコードフェンスの終端を検査する。コードフェンス内のコメントは原文であり投稿境界にしない。同一ファイルで別の投稿境界形式を混在させない。
 
 ```markdown
 ---
@@ -15,45 +48,18 @@ visibility: public
 thread_id: t1
 updated_at: 2026-12-26T10:30:00+09:00
 count: 2
-posts: [{"id":"p1","posted_at":"2026-12-26T09:00:00+09:00","author":"田中","channel":"開発/general","visibility":"public","url":"https://example.invalid/p1"},{"id":"p2","posted_at":"2026-12-26T09:30:00+09:00","author":"佐藤","deleted":true}]
 ---
 
-## [post:1] 親投稿
+# 親投稿
+
+<!-- post {"id":"p1","at":"2026-12-26T09:00:00+09:00","author":"田中","container":"開発/general","share":"public","url":"https://example.invalid/p1","extra":{"任意":"保存側の属性"}} -->
 
 金曜までに確認をお願いします。
 
-## [post:2] 返信
+# 返信
+
+<!-- post {"id":"p2","at":"2026-12-26T09:30:00+09:00","author":"佐藤","deleted":true} -->
 ```
-
-| 欄 | 型・要件 |
-|---|---|
-| schema_version | 必須、1 |
-| source, scope | 必須、空でない文字列。source は取得元の種類、scope は同一IDの名前空間（メールボックス、チャンネル等） |
-| updated_at | 集約側は必ず書く。取得成功のタイムゾーン付き ISO 8601 時刻。新着なしでも更新 |
-| visibility | public / private。省略可。置き場所・共有上限・強制非共有の制約を越えない |
-| thread_id, channel, title, kind | 任意。投稿の同名欄へ継承（kind は厳しい方） |
-| observed_at | 任意。版の日時の既定値 |
-| count | 投稿数。集約側は必ず書く。省略時は posts の要素数で照合する |
-| posts | 必須。JSON 配列（YAML の flow sequence として **1 行**）。順序と見出しの連番が対応。1 投稿でも配列。0 投稿は [] と count: 0 |
-
-投稿オブジェクトは次の項目に揃える。行中の YAML の属性は固定した名前を使い、ファイル全体の `id` や本文中の旧属性行・HTML投稿コメントを投稿の境界として併用しない。文字列は JSON の二重引用符で囲み、制御文字は JSON としてエスケープする。重複キー・重複 ID は禁止。
-
-| 項目 | 型・要件 |
-|---|---|
-| id | 必須、安定した文字列（投稿の同一性は source + scope + id） |
-| posted_at | 必須、タイムゾーン付き ISO 8601（明示削除なら版の日時で代用可） |
-| author | 必須文字列（明示削除なら省略可） |
-| channel | 取得元内の場所（旧 container）。thread_id とは別 |
-| thread_id | 任意。スレッド/会議開催回の安定ID |
-| visibility | public / private（旧 share）。省略可 |
-| url | Teams などの元リンク |
-| title | メールの件名（旧 subject）等。無ければ見出し |
-| to | メールの宛先。文字列または文字列の配列（未取得は省略） |
-| deleted, needs_reply | 任意、JSON boolean |
-| kind, status, assignee, due_at, thread_rule | 任意文字列（本人の担当は self、完了は done、通知の thread_rule は gitlab / jira / system） |
-| observed_at, updated_at, edited_at | 任意、版のタイムゾーン付き ISO 8601 時刻 |
-
-各投稿の本文の直前は必ず `## [post:N] 題`（題は省略可、N は 1 始まりの配列順）。次の投稿見出しまでが本文。通常の Markdown 見出し・HTML コメント・コードフェンスは本文のままでよいが、フェンス外の予約見出し `## [post:N]` に一致する原文を含む場合は、集約側で別形式にエスケープするか書き出しを停止し、投稿の境界として混入させない。コードフェンスは必ず閉じる。空行を除き、原文の内容を変えない。frontmatter は UTF-8 で 64 KiB・256 行以内（超える集約は安定した小さな単位に分割する）。BOM・CRLF 可。件数・連番・ID が合わないファイルは保留する。欠落や `status: removed` だけを削除とはみなさない。
 
 ## メールの例（非共有）
 
@@ -64,11 +70,11 @@ source: mail
 scope: outlook
 visibility: private
 updated_at: 2026-12-26T10:30:00+09:00
-count: 1
-posts: [{"id":"m1","posted_at":"2026-12-26T10:00:00+09:00","author":"送信者","title":"件名","to":["user@example.invalid"],"thread_id":"mail-t1","kind":"mail"}]
 ---
 
-## [post:1] 件名
+# 件名
+
+<!-- post {"id":"m1","at":"2026-12-26T10:00:00+09:00","author":"送信者","subject":"件名","to":["user@example.invalid"],"thread_id":"mail-t1","kind":"mail"} -->
 
 原文です。
 ```
@@ -83,25 +89,32 @@ scope: 開発/empty
 visibility: public
 updated_at: 2026-12-26T10:30:00+09:00
 count: 0
-posts: []
 ---
 ```
 
-これは該当範囲に保持する投稿が 0 件の場合の例。新着がない場合でも、既存の投稿を消さず時刻だけ更新する。
+これは該当範囲に保持する投稿が 0 件の場合の例。今回の取得で新着がないことは既存投稿の削除を意味しない。
+
+## そのほかに読める形式
+
+- frontmatter の `posts` に JSON 配列を **1 行**で書き、本文の `## [post:N] 題` と順序・件数を照合する形式（既に変換済みのファイルもそのまま読める）。
+- frontmatter に id を置く単一投稿形式（本文全体が投稿）。
+- `## 題` の直後に key: value の属性行を続ける複数投稿形式（count 必須）。
+
+どの形式でも Goalie による形式変換は不要。BOM除去・改行LF統一は明示的な `posts normalize` でのみ行えるが、投稿メタデータや本文の意味は変えない。
 
 ## ID・版・削除
 
 - `source + scope + id` は不変の投稿ID。タイトル、本文、並び順、取得時刻で採番し直さない。分割しても同じ ID を保つ。
 - 版の日時は投稿の `observed_at` → `updated_at` → `edited_at` → ファイルの `observed_at` → `updated_at` → 投稿の `posted_at` の順で最初の値を使う。編集・削除・表示や判定用属性の変更時は版の日時を進める。古い取得で新しい版を戻さない。同時刻の削除を優先し、同時刻の内容の競合は保留する。
 - 削除は取得元で確認した `deleted: true` のみ。投稿 ID と有効な版の日時を残す。ファイルや投稿が一時的に欠けても削除とはしない。
-- 同じ集約単位は同じパスに書き、一時ファイルから置換する。取得・集約失敗時は既存の結果と取得位置を維持する。
+- 取得・集約・書き込み・取得位置の管理は集約側の責務。Goalie は原文と投稿メタデータを更新しない。
 
 ## 共有の境界
 
 - 外の集約側が共有・非共有を別フォルダに振り分ける。非共有原文は Git・共有同期・検索索引の外に置く。迷ったら非共有。visibility は明示を推奨するが省略可。
 - Goalie の `posts.sources` の public 登録が共有の上限。未登録は非共有。ファイル・投稿の区分が異なる場合は厳しい方、非共有置き場は常に非共有。
-- `teams-chat`・`teams-dm`・`teams-meeting`・`meeting` のソース、Teams のチャット・DM・会議の位置（source/scope/channel/フォルダ）、種類が `chat`・`dm`・`meeting` のものや未知の kind は常に非共有。kind にはこれらを明示する。既知の他の kind は `channel`・`thread`・`post`・`announcement`・`mail`・`email`・`task`・`ticket`・`document`。
+- `teams-chat`・`teams-dm`・`teams-meeting`・`meeting` のソース、Teams のチャット・DM・会議の位置（source/scope/channel/フォルダ）、種類が `chat`・`dm`・`meeting` のものや未知の kind は常に非共有。kind が書かれていればこれらの判定に使う。既知の他の kind は `channel`・`thread`・`post`・`announcement`・`mail`・`email`・`task`・`ticket`・`document`。
 - 書き出す前に振り分けを検査する。共有側に非共有が混入した回は失敗にする。非共有をモデルへ渡すには別の明示設定が必要。
-- 集約本文は原文のまま保存する。集約側で LLM 要約に置き換えない。
+- 原文の保存形式と要約生成は集約側の責務。Goalie は読んだ原文と既存属性を使用する。
 
 導入前はダミーの新規・再実行・編集・明示削除・非共有を検証し、ハブを設定した後で `goalie posts check --dir HUB` に警告がないことと実際に読んだ ID・版・区分を照合する。棚卸し件数だけを合格条件にしない。

@@ -12,7 +12,7 @@ sources はソースごとの共有の上限。未登録のソースは非共有
 
 ファイルの frontmatter（必須）: schema_version・source・scope。
 visibility（public か private）は任意。省略時は置き場所に従い、共有には取得元の public 登録も必要。
-任意: title・thread_id（ファイル単位の所属）・channel・updated_at（稼働の印）・count（複数投稿の形では必須）・
+任意: title・thread_id（ファイル単位の所属）・channel・updated_at（稼働の印）・count（属性行の複数投稿では必須、明示された JSON の投稿境界では任意）・
 kind（投稿の種類。投稿の属性でも書け、無ければファイルから継ぐ）。kind がチャット・DM・会議の種類なら、
 取得元・visibility・posts.sources にかかわらず常に非共有。未知の kind も安全側で非共有として扱う
 （どちらも共有の置き場にあれば読まずに警告する）。kind の無いファイルは従来どおり。
@@ -28,8 +28,8 @@ check コマンドは警告の一覧の後に書式の棚卸し（inventory。�
 2. 1 ファイル 1 投稿: frontmatter に投稿の ID がある。本文全体が投稿の本文。
 3. HTML コメント形式: フェンス外の独立した <!-- post {JSON} --> の行で投稿を区切る。
    直前の #/## 等の見出し（空行可）は題とする。at・share・container・subject は既存属性へ読み替える。
-   複数件は count で照合し、1 件では省略可。既存の属性行形式との混在や壊れたコメントは保留する。
-4. 標準形式: frontmatter の posts（JSON 配列）と ## [post:連番] 見出しを照合。
+   count があれば照合する。省略時は JSON コメントの投稿全件を検査する。属性行との混在や壊れたコメントは保留する。
+4. frontmatter 配列形式（読み取り互換）: frontmatter の posts（JSON 配列）と ## [post:連番] 見出しを照合。
 
 投稿の必須: ID（id・post_id・external_id・message_id）・日時（posted_at・日時）・author・本文
 （deleted: true のときは本文なしでよい）。thread_id・channel・title はファイルの frontmatter から継ぐ。
@@ -682,6 +682,20 @@ def _comment_starts(body: str):
     return lines, starts, valid
 
 
+def _fences_closed(lines):
+    fence = ""
+    for line in lines:
+        match = FENCE.match(line)
+        if not match:
+            continue
+        if fence:
+            if match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip():
+                fence = ""
+        elif not (match[1][0] == "`" and "`" in match[2]):
+            fence = match[1]
+    return not fence
+
+
 def _comment_sections(body: str) -> tuple[list[tuple[str, dict, str]], bool]:
     lines, starts, valid = _comment_starts(body)
     sections = []
@@ -691,7 +705,7 @@ def _comment_sections(body: str) -> tuple[list[tuple[str, dict, str]], bool]:
     return sections, valid
 
 
-# schema_version 1 の標準集約形式。先頭の posts は YAML の flow sequence（JSON 配列）とし、
+# schema_version 1 で読める frontmatter 配列形式。先頭の posts は YAML の flow sequence（JSON 配列）とし、
 # 本文は位置ではなく連番付きの明示的な見出しに対応させる。
 FRONT_SECTION = re.compile(r"^## \[post:([1-9][0-9]*)\](?: (.*))?$")
 
@@ -1134,6 +1148,25 @@ def _hold_declared(path: Path, out: _FileReader, meta: dict, folder: str, lines)
                 out.warn("misplaced", path, reason, heading)
 
 
+def _complete_records(sections, base):
+    """件数を推測する場合も既知の投稿の境界・必須値を全件検証する。未知の属性は読まない。"""
+    seen = set()
+    for _, fields, text in sections:
+        post = _normalize(fields)
+        ident = post.get("id", "")
+        deleted = post.get("deleted", "false").lower()
+        version = next((post[k] for k in VERSION_KEYS if k in post), base["version"])
+        moment = post.get("posted_at") or (version if deleted == "true" else "")
+        if (not ident or ident in seen or ident.casefold().replace(" ", "") in UNRESOLVED_IDS
+                or deleted not in ("true", "false") or not _moment(moment or "")
+                or (version and not _moment(version))
+                or (deleted != "true" and (not post.get("author") or not text.strip()
+                                           or post.get("status", "").lower() == "removed"))):
+            return False
+        seen.add(ident)
+    return True
+
+
 def _read_posts(path: Path, root: Path, place: str, out: _FileReader, raw_meta: dict, stream) -> None:
     if not raw_meta:
         if place == "private":
@@ -1196,18 +1229,9 @@ def _read_posts(path: Path, root: Path, place: str, out: _FileReader, raw_meta: 
         if not valid or "id" in meta:
             reject("fields", "frontmatter の posts と本文の連番が一致しません。このファイルは保留します", body.splitlines())
             return
-        for _, fields, text in sections:
-            post = _normalize(fields)
-            deleted = post.get("deleted", "false").lower()
-            version = next((post[k] for k in VERSION_KEYS if k in post), meta.get("observed_at") or meta.get("updated_at"))
-            moment = post.get("posted_at") or (version if deleted == "true" else "")
-            if (deleted not in ("true", "false") or not _moment(moment or "") or
-                    (version and not _moment(version)) or
-                    (deleted != "true" and (not post.get("author") or not text.strip())) or
-                    post.get("id", "").casefold().replace(" ", "") in UNRESOLVED_IDS or
-                    (deleted != "true" and post.get("status", "").lower() == "removed")):
-                reject("fields", "frontmatter の posts に不完全な投稿があります。このファイルは保留します", body.splitlines())
-                return
+        if not _complete_records(sections, base):
+            reject("fields", "frontmatter の posts に不完全な投稿があります。このファイルは保留します", body.splitlines())
+            return
         if not sections and not beat:
             reject("empty", "0 件の集約には有効な updated_at が必要です", body.splitlines())
             return
@@ -1230,10 +1254,14 @@ def _read_posts(path: Path, root: Path, place: str, out: _FileReader, raw_meta: 
         reject("fields", "post コメントの JSON が不正、または属性行形式と混在しています。このファイルは保留します",
                body.splitlines())
         return
-    # コメントが明示した 1 投稿では count は任意。複数投稿では従来と同じ件数照合を行う。
+    # JSON コメントは投稿境界が明示されるため、外の集約側の count は任意。
+    # 指定がある件数は従来どおり照合し、無いときは全件が完全であることを確認する。
     if comments:
         sections = comments
-    if sections and count is None and (not comments or len(sections) != 1):
+        if count is None and (not _complete_records(sections, base) or not _fences_closed(body.splitlines())):
+            reject("fields", "post JSON コメントに不完全な投稿があります。このファイルは保留します", body.splitlines())
+            return
+    if sections and count is None and not comments:
         reject("count", "複数投稿のファイルに count（投稿の数）がありません。このファイルは保留します", body.splitlines())
         return
     if sections and count is not None and count != str(len(sections)):
@@ -2300,9 +2328,9 @@ def inventory_summary(report: dict) -> str:
 
 
 def format_main(argv=None) -> int:
-    """集約側が、実行中の Goalie と同じ版の正規スキーマを取得する入口。"""
+    """実行中の Goalie が理解できる投稿読取仕様を返す。"""
     parser = argparse.ArgumentParser(prog="goalie posts format",
-                                     description="集約Markdownの正規フォーマットをMarkdownで標準出力へ表示（ハブ不要）")
+                                     description="集約Markdownの読み取り仕様をMarkdownで標準出力へ表示（ハブ不要）")
     parser.parse_args(argv)
     try:
         spec = (Path(__file__).resolve().parent / "setup_assets/posts-format.md").read_text(encoding="utf-8")
