@@ -100,6 +100,27 @@ class KnowledgeStoreTest(unittest.TestCase):
         self.fixture("atom/題.md", "---\ntitle: 題\ntags: [#a, #b] # コメント\n---\n")
         self.assertEqual(self.cli("get", "--title", "題")["frontmatter"]["tags"], ["#a", "#b"])
 
+    def test_inline_list_quotes_only_wrap_an_entire_item(self):
+        self.fixture("atom/題.md", "---\ntitle: 題\nkind: atom\n"
+                     "tags: [Alzheimer's, AD, it's, \"a, b\", 'it''s, quoted', C:\\, next] # comment\n"
+                     'aliases: [plain"quote, second, other"quote]\n'
+                     "---\n本文\n")
+        expected = ["Alzheimer's", "AD", "it's", "a, b", "it's, quoted", "C:\\", "next"]
+        note = self.cli("get", "--title", "題")
+        self.assertEqual(note["frontmatter"]["tags"], expected)
+        self.assertEqual(note["frontmatter"]["aliases"], ['plain"quote', "second", 'other"quote'])
+        self.cli("put", "--title", "題", "--kind", "atom", "--summary", "概要")
+        reread = self.cli("get", "--title", "題")
+        self.assertEqual(reread["frontmatter"]["tags"], expected)
+        self.assertEqual(reread["frontmatter"]["aliases"], ['plain"quote', "second", 'other"quote'])
+
+    def test_plain_apostrophe_does_not_swallow_inline_comment(self):
+        self.fixture("atom/題.md", "---\ntitle: 題\nsummary: Alzheimer's # don't include comment\n"
+                     "tags:\n  - it's fine # don't include comment\n---\n")
+        meta = self.cli("get", "--title", "題")["frontmatter"]
+        self.assertEqual(meta["summary"], "Alzheimer's")
+        self.assertEqual(meta["tags"], ["it's fine"])
+
     def test_quoted_summary_round_trip(self):
         for summary, quoted in (('# 見出し', '"# 見出し"'), ("要約 # 印", "'要約 # 印'")):
             with self.subTest(summary=summary):

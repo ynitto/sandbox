@@ -257,6 +257,12 @@ class NoteTest(VaultTestBase):
         self.assertEqual(text.count("---\n"), 2)
         self.assertEqual(vault.parse_frontmatter(text)[0]["summary"], "要約")
 
+    def test_inline_comments_and_hash_tags_use_same_quote_boundaries(self):
+        meta, _ = vault.parse_frontmatter("---\ntitle: 題\nsummary: Alzheimer's # don't include comment\n"
+                                           "tags: [#a, #b] # trailing\n---\n")
+        self.assertEqual(meta["summary"], "Alzheimer's")
+        self.assertEqual(meta["tags"], ["#a", "#b"])
+
     def test_inline_list_quotes(self):
         for source, expected in (
                 ("[Alzheimer's, AD, x]", ["Alzheimer's", "AD", "x"]),
