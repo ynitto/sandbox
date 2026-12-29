@@ -87,7 +87,8 @@ def _load_shared_hints():
 _SHARED_HINTS = _load_shared_hints()
 
 # 本文中の [[wikilink]] 参照（マルチホップの種）
-_WIKILINK_RE = re.compile(r"\[\[([^\]|#]+)")
+# 表の中では区切りを \| と書く（[[題\|表示名]]）。この \ は題に含めない。
+_WIKILINK_RE = re.compile(r"\[\[([^\]|#]+?)(?=\\?\||#|\]\])")
 
 
 # --- トークン化・frontmatter 解析（builtin 検索エンジン） ---
@@ -197,7 +198,7 @@ def _as_list(val) -> list:
 
 def get_page_fields(page_path: Path) -> dict:
     """ページから検索用フィールド（title/aliases/tags/summary/body）を抽出する。"""
-    text = page_path.read_text(encoding="utf-8")
+    text = page_path.read_text(encoding="utf-8-sig")
     fm, body = parse_frontmatter(text)
 
     title = fm.get("title") or ""
@@ -224,13 +225,7 @@ def get_page_title(page_path: Path) -> str:
 
 def get_page_snippet(page_path: Path, max_chars: int = 100) -> str:
     """ページ本文の先頭スニペットを返す（frontmatter を除く）。"""
-    text = page_path.read_text(encoding="utf-8")
-    # frontmatter を除去
-    if text.startswith("---"):
-        end = text.find("---", 3)
-        if end != -1:
-            text = text[end + 3:]
-    return _snippet(text, max_chars)
+    return _snippet(parse_frontmatter(page_path.read_text(encoding="utf-8-sig"))[1], max_chars)
 
 
 def _snippet(text: str, max_chars: int = 100) -> str:

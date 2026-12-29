@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import obsidian_hook as hook  # noqa: E402
@@ -36,6 +37,13 @@ class HookTest(unittest.TestCase):
 
     def run_hook(self, event, client="claude", failed=False, **payload):
         return hook.run_hook(event, client, {**self.base, **payload}, failed)
+
+    def test_exclude_cwd_matches_whole_folder(self):
+        for rule in ("/work/app", "/work/app/", "\\work\\app"):
+            with self.subTest(rule=rule), mock.patch.object(hook, "rules", lambda: {"exclude_cwd": [rule]}):
+                self.assertTrue(hook.ignored("/work/app"))
+                self.assertTrue(hook.ignored("/work/app/sub"))
+                self.assertFalse(hook.ignored("/work/app2"))
 
     def test_silent_without_events(self):
         self.run_hook("start")

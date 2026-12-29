@@ -44,6 +44,7 @@ from tempfile import NamedTemporaryFile
 sys.path.insert(0, str(Path(__file__).parent))
 from knowledge_store import parse_note
 from wiki_init import INDEX_TEMPLATE
+from wiki_query import parse_frontmatter
 from wiki_utils import (WIKI_KINDS, insert_into_section, load_config_or_exit, meta_dir, note_selector,
                         require_store_root, resolve_wiki_root, sources_dir, store_call, store_mode,
                         store_pages, upsert_frontmatter)
@@ -219,22 +220,14 @@ def _read_page_meta(page_path: Path) -> dict:
     result = {"summary": "", "type": "", "source_count": 0}
     if not page_path.exists():
         return result
-    text = page_path.read_text(encoding="utf-8")
-    fm = ""
-    if text.startswith("---"):
-        end = text.find("---", 3)
-        if end != -1:
-            fm = text[3:end]
-    if fm:
-        m = re.search(r'^summary:\s*["\']?(.+?)["\']?\s*$', fm, re.MULTILINE)
-        if m:
-            result["summary"] = m.group(1).strip()
-        m = re.search(r'^type:\s*(\S+)', fm, re.MULTILINE)
-        if m:
-            result["type"] = m.group(1).strip()
-        result["source_count"] = len(re.findall(r'^\s+- ', fm, re.MULTILINE))
+    meta, body = parse_frontmatter(page_path.read_text(encoding="utf-8-sig"))
+    for key in ("summary", "type"):
+        if isinstance(meta.get(key), str):
+            result[key] = meta[key].strip()
+    sources = meta.get("sources")
+    result["source_count"] = len(sources) if isinstance(sources, list) else int(bool(sources))
+    result["type"] = result["type"].partition(" ")[0]   # 後ろのコメントは含めない
     if not result["summary"]:
-        body = text[text.find("---", 3) + 3:] if fm else text
         lines = [l.strip() for l in body.splitlines() if l.strip() and not l.startswith("#")]
         if lines:
             snippet = lines[0]

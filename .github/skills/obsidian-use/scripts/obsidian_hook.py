@@ -112,7 +112,8 @@ def ignored(cwd: str) -> bool:
     except OSError:
         return False
     norm = cwd.replace("\\", "/")
-    return any(norm.startswith(str(p).replace("\\", "/")) for p in rules().get("exclude_cwd", []))
+    folders = (str(p).replace("\\", "/").rstrip("/") for p in rules().get("exclude_cwd", []))
+    return any(norm == folder or norm.startswith(folder + "/") for folder in folders)   # /work/app で /work/app2 は止めない
 
 
 def client_label(client: str) -> str:

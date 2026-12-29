@@ -35,6 +35,7 @@ def _load(name: str, filename: str):
 
 
 wq = _load("wiki_query", "wiki_query.py")
+wi = _load("wiki_ingest", "wiki_ingest.py")
 
 
 def _mk_page(wiki_root: Path, category: str, stem: str, *, title: str,
@@ -49,6 +50,33 @@ def _mk_page(wiki_root: Path, category: str, stem: str, *, title: str,
     p = d / f"{stem}.md"
     p.write_text(text, encoding="utf-8")
     return p
+
+
+class PageReadingTests(unittest.TestCase):
+    def test_related_drops_table_escape(self):
+        with tempfile.TemporaryDirectory() as d:
+            page = _mk_page(Path(d), "atoms", "p", title="P",
+                            body="| [[題\\|表示名]] | [[別の題|x]] | [[節#見出し]] | [[素]] |\n")
+            row = wq._normalize_search_results([(1, 1, "atoms", page, set())], Path(d))[0]
+        self.assertEqual(row["related"], sorted(["題", "別の題", "節", "素"]))
+
+    def test_bom_page_keeps_title_and_aliases(self):
+        with tempfile.TemporaryDirectory() as d:
+            page = Path(d) / "p.md"
+            page.write_text("\ufeff---\ntitle: 題\naliases: [別名]\nsummary: a --- b\n---\n本文\n", encoding="utf-8")
+            fields = wq.get_page_fields(page)
+            self.assertEqual((fields["title"], fields["aliases"]), ("題", ["別名"]))
+            self.assertEqual(wq.get_page_snippet(page), "本文")
+
+    def test_index_counts_only_sources(self):
+        cases = (("tags:\n  - a\n  - b\nsources:\n  - s1\n", 1), ("sources: [s1, s2]\n", 2), ("tags: [a]\n", 0))
+        with tempfile.TemporaryDirectory() as d:
+            page = Path(d) / "p.md"
+            for fields, count in cases:
+                with self.subTest(fields=fields):
+                    page.write_text(f"---\ntype: concept\n{fields}summary: \"a --- b\"\n---\n本文\n", encoding="utf-8")
+                    self.assertEqual(wi._read_page_meta(page),
+                                     {"summary": "a --- b", "type": "concept", "source_count": count})
 
 
 class WikiSearchNeighborTests(unittest.TestCase):
