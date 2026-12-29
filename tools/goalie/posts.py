@@ -52,6 +52,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -498,7 +499,9 @@ def _entries(root: Path, suffixes: tuple[str, ...] | None = (".md",), *, onerror
             continue
         try:
             real = Path(folder).resolve()
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError) as exc:
+            if onerror:
+                onerror(exc)
             continue
         if not real.is_relative_to(base) or real in seen:
             continue   # 置き場所の外を指すジャンクションと、同じ実体への二度目の到達（循環）
@@ -513,7 +516,9 @@ def _entries(root: Path, suffixes: tuple[str, ...] | None = (".md",), *, onerror
                     folders.append(entry.path)
                 elif (suffixes is None or name.lower().endswith(suffixes)) and entry.is_file():
                     yield Path(entry.path), entry.stat(follow_symlinks=False)
-            except OSError:
+            except OSError as exc:
+                if onerror:
+                    onerror(exc)
                 continue
         stack.extend(reversed(folders))
 
@@ -1883,6 +1888,110 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
     if restricted:
         _restricted(hub, restricted, rows, warnings, private_ids)
     return rows, warnings, private_ids
+
+
+def _scope_ledger_path(hub: Path) -> Path:
+    return Path(hub) / ".goalie/discovery/intake-versions.json"
+
+
+def _check_scope_path(path: Path) -> None:
+    # ウィザードでの台帳操作はリンクや Windows の再解析ポイントを通らない。
+    for part in (*reversed(path.parents), path):
+        try:
+            info = part.lstat()
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError("取得範囲の点検先にリンクがあります。変更しません")
+
+
+def _scope_candidates(hub: Path, ledger: dict) -> tuple[dict, set]:
+    places = read_roots(hub)
+    if not places:
+        return {}, set()
+    if (not all(isinstance(ledger.get(name), dict) for name in ("sources", "versions"))
+            or not isinstance(ledger.get("warnings", {}), dict)):
+        raise ValueError("取得範囲の台帳が不正です")
+    if not ledger["sources"]:
+        return {}, set()
+    roots = all_roots(places)
+    root_names = {str(root) for root in roots}
+    for root in roots:
+        _check_scope_path(root)
+    block = read_config(hub)
+    seen, file_scopes = {}, {}
+    _, warnings = read_places(places, seen_scopes=seen, sources=read_sources(block),
+                              all_private_declared=sources_state(block) == "empty", file_scopes=file_scopes)
+    # 本文の不備や非共有の誤配置で読めなくても、ヘッダで範囲が分かるファイルは存在とみなす。
+    # 範囲不明のファイル・列挙できないフォルダがあるルートは欠落と断定しない。
+    blocked_roots = set()
+    present = set(seen)
+    for file, pair in file_scopes.items():
+        for root in roots:
+            if Path(file).is_relative_to(root):
+                if pair is None:
+                    blocked_roots.add(str(root))
+                else:
+                    present.add(_joined_key(str(root), *pair))
+    for warning in warnings:
+        if warning["kind"] in ("root", "encoding"):
+            blocked_roots.update(str(root) for root in roots if Path(warning["path"]).is_relative_to(root))
+    candidates = {}
+    active_missing = set()
+    for key, parts in ledger["sources"].items():
+        if (not isinstance(parts, list) or len(parts) != 3 or not all(isinstance(p, str) for p in parts)
+                or key != _joined_key(*parts)):
+            raise ValueError("取得範囲の台帳が不正です")
+        root, _, _ = parts
+        if root not in root_names or key in seen:
+            continue
+        active_missing.add(key)
+        if key not in present and root not in blocked_roots:
+            candidates[key] = parts
+    return candidates, active_missing
+
+
+def missing_scope_candidates(hub: Path) -> dict:
+    """現在の設定範囲で欠落を確認できた監視登録だけ提示。原文・台帳・キャッシュは更新しない。"""
+    import runner
+    path = _scope_ledger_path(hub)
+    _check_scope_path(path)
+    try:
+        ledger = runner.read_export_json(path)
+    except FileNotFoundError:
+        return {}
+    return _scope_candidates(hub, ledger)[0]
+
+
+def retire_missing_scopes(hub: Path, selected: dict) -> int:
+    """人が選んだ監視登録だけ解除。選択後の再走査で変わっていれば何も変更しない。"""
+    import runner
+    if not selected:
+        return 0
+    path = _scope_ledger_path(hub)
+    lock = path.with_suffix(".lock")
+    _check_scope_path(path)
+    _check_scope_path(lock)
+    with runner.result_export_lock(lock):
+        _check_scope_path(path)
+        ledger = runner.read_export_json(path)
+        candidates, active_missing = _scope_candidates(hub, ledger)
+        if any(candidates.get(key) != parts for key, parts in selected.items()):
+            raise ValueError("監視解除の候補が変わりました。設定ウィザードで確認し直してください")
+        for key in selected:
+            ledger["sources"].pop(key)
+        # 同じ source/scope の別ルートに欠落が残る場合は、その警告を消さない。
+        remaining = {scoped_key(*ledger["sources"][key][1:], "") for key in active_missing - selected.keys()}
+        records = ledger.get("warnings", {})
+        for _, source, scope in selected.values():
+            identity = scoped_key(source, scope, "")
+            if identity not in remaining:
+                key = "iw-" + _hash("missing\0" + identity)[:20]
+                warning = records.get(key)
+                if isinstance(warning, dict) and warning.get("kind") == "missing" and not warning.get("resolved_at"):
+                    warning["resolved_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+        _atomic_write(path, json.dumps(ledger, ensure_ascii=False).encode())
+        return len(selected)
 
 
 def _reconcile_blockers(source, scope, ledger, seen_scopes, held, warnings, file_scopes):

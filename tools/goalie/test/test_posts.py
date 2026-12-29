@@ -432,6 +432,59 @@ class PostsTests(unittest.TestCase):
         self.load()
         self.assertTrue(row()["resolved_at"])
 
+    def test_retire_missing_scope_preserves_versions_and_tracks_return(self):
+        old = post_file(self.private, "mail.md", id="m1", source="mail", scope="outlook")
+        keep = post_file(self.private, "other.md", id="m2", source="mail", scope="other")
+        self.load()
+        old.unlink()
+        keep.unlink()
+        self.load()
+        path = self.hub / ".goalie/discovery/intake-versions.json"
+        original = path.read_bytes()
+        candidates = posts.missing_scope_candidates(self.hub)
+        self.assertEqual({tuple(parts[1:]) for parts in candidates.values()}, {("mail", "outlook"), ("mail", "other")})
+        self.assertEqual(path.read_bytes(), original)
+        selected = {key: parts for key, parts in candidates.items() if parts[-1] == "outlook"}
+        self.assertEqual(posts.retire_missing_scopes(self.hub, selected), 1)
+        ledger = json.loads(path.read_bytes())
+        self.assertEqual(ledger["versions"], json.loads(original)["versions"])
+        self.assertNotIn("outlook", [parts[-1] for parts in ledger["sources"].values()])
+        self.assertIn("other", [parts[-1] for parts in ledger["sources"].values()])
+        _, warnings = self.load()
+        self.assertEqual([w["identity"] for w in warnings if w["kind"] == "missing"], ["mail:other:"])
+        # 一時欠落した元が戻れば、監視対象へ自然に戻る。版・処理済みの記録はリセットされない。
+        old = post_file(self.private, "mail.md", id="m1", source="mail", scope="outlook")
+        self.load()
+        old.unlink()
+        self.assertIn("mail:outlook:", [w["identity"] for w in self.load()[1] if w["kind"] == "missing"])
+
+    def test_retire_missing_scope_requires_readable_unchanged_current_snapshot(self):
+        old = post_file(self.private, "mail.md", id="m1", source="mail", scope="outlook")
+        self.load()
+        old.unlink()
+        plan = posts.missing_scope_candidates(self.hub)
+        self.assertEqual(len(plan), 1)
+        path = self.hub / ".goalie/discovery/intake-versions.json"
+        before = path.read_bytes()
+        for text in ("not a Markdown aggregate", "---\nschema_version: 1\nsource: mail\nscope: outlook\n---\n"):
+            bad = self.write(self.private, "suspicious.md", text)
+            self.assertEqual(posts.missing_scope_candidates(self.hub), {})
+            with self.assertRaises(ValueError):
+                posts.retire_missing_scopes(self.hub, plan)
+            self.assertEqual(path.read_bytes(), before)
+            bad.unlink()
+        away = self.private.rename(self.base / "away")
+        self.assertEqual(posts.missing_scope_candidates(self.hub), {})
+        with self.assertRaises(ValueError):
+            posts.retire_missing_scopes(self.hub, plan)
+        self.assertEqual(path.read_bytes(), before)
+        away.rename(self.private)
+        post_file(self.private, "mail.md", id="m1", source="mail", scope="outlook")
+        self.assertEqual(posts.missing_scope_candidates(self.hub), {})
+        with self.assertRaises(ValueError):
+            posts.retire_missing_scopes(self.hub, plan)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_warning_in_two_roots_waits_for_both(self):
         records = {}
         places = posts.read_roots(self.hub)
