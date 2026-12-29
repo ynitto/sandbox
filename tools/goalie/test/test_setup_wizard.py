@@ -1594,6 +1594,69 @@ for name in sys.argv[5:]:
             self.assertIn("状態ファイルを読めない", self.invoke(mode, "--sync-dir", str(self.sync)))
             self.assertEqual(self.snapshot(), before)
 
+    def test_sync_hub_target_is_registered_and_original_request_can_be_retried(self):
+        # 旧ウィザードで作った空の宛先表。既に届いた依頼は編集しない。
+        self.box.mkdir(parents=True)
+        self.targets.write_text(json.dumps({"targets": {}, "custom": 42}), encoding="utf-8")
+        inbox = self.sync / "inbox"
+        inbox.mkdir(parents=True)
+        request = inbox / "tm-123.json"
+        payload = {"request_id": "tm-123", "team_id": "team", "channel_id": "channel",
+                   "message_id": "123", "author": "test", "posted_at": "2026-12-29T09:00:00Z",
+                   "target": "hub", "text": "疎通確認"}
+        request.write_text(json.dumps(payload), encoding="utf-8")
+        before = request.read_bytes()
+        bridge = WIZARD.parent.parent / "change-watch/agents/teams-sharepoint-bridge-agent/teams_bridge.py"
+        common = ["--path", str(request), "--targets", str(self.targets),
+                  "--ledger", str(self.box / "submitted.json")]
+        def bridge_call(action, *extra):
+            return subprocess.run([sys.executable, str(bridge), action, *common, *extra],
+                                  capture_output=True, encoding="utf-8", check=True)
+        self.assertEqual(bridge_call("check-file").stdout.strip(), "invalid")
+        snapshot = self.snapshot()
+        self.invoke("--check", "--sync-dir", str(self.sync))
+        self.assertEqual(self.snapshot(), snapshot)
+
+        self.invoke("--yes", "--sync-dir", str(self.sync))
+        data = setup_wizard.read_object(self.targets)
+        self.assertEqual(runner.norm(data["targets"]["hub"]["dir"]), runner.norm(self.hub))
+        self.assertEqual(data["targets"]["hub"]["mode"], "result")
+        self.assertEqual(data["default"], "hub")
+        self.assertEqual(data["custom"], 42)
+        self.assertEqual(bridge_call("check-file").stdout.strip(), "submit")
+        goalie_path = self.root / "tools/goalie/goalie.py"
+        result = json.loads(bridge_call("submit", "--jobs-py", str(goalie_path)).stdout)
+        self.assertEqual(result["status"], "submitted")
+        self.assertTrue((self.box / "pending" / (result["job"] + ".md")).is_file())
+        self.assertEqual(json.loads(bridge_call("submit", "--jobs-py", str(goalie_path)).stdout)["status"], "already")
+        self.assertEqual(request.read_bytes(), before)
+        saved = self.targets.read_bytes()
+        self.invoke("--yes", "--sync-dir", str(self.sync))
+        self.assertEqual(self.targets.read_bytes(), saved)
+
+    def test_sync_hub_default_preserves_existing_user_targets(self):
+        self.box.mkdir(parents=True)
+        self.sync.mkdir()
+        other = self.root / "other"
+        other.mkdir()
+        manual = {"dir": str(other), "mode": "result", "description": "本人の宛先"}
+        self.targets.write_text(json.dumps({"targets": {"other": manual}, "default": "other"}), encoding="utf-8")
+        self.invoke("--yes", "--sync-dir", str(self.sync))
+        data = setup_wizard.read_object(self.targets)
+        self.assertEqual(data["targets"]["other"], manual)
+        self.assertEqual(data["default"], "other")
+        self.assertEqual(data["targets"]["hub"]["mode"], "result")
+        # 同名の手編集済みの宛先は上書きしない。
+        data["targets"]["hub"] = manual
+        self.targets.write_text(json.dumps(data), encoding="utf-8")
+        self.invoke("--yes", "--sync-dir", str(self.sync))
+        self.assertEqual(setup_wizard.read_object(self.targets)["targets"]["hub"], manual)
+
+    def test_no_sync_does_not_enable_teams_target(self):
+        self.invoke("--yes")
+        data = setup_wizard.read_object(self.targets)
+        self.assertNotIn("hub", data["targets"])
+
     def test_yes_creates_local_files_and_keeps_manual_targets_on_replay(self):
         self.box.mkdir(parents=True)
         manual = {"dir": str(self.root), "mode": "issue", "description": "手動"}
@@ -2512,23 +2575,20 @@ for name in sys.argv[5:]:
         self.invoke("--yes")
         self.assertFalse(self.dag.with_name("agent-cycle.yaml.3.new").exists())
 
-    def test_dummy_request_without_result_target(self):
-        output = self.invoke("--root", str(self.root), "--sync-dir", str(self.sync),
-                             "--test-request")
-
-        self.assertFalse((self.sync / "inbox/setup-wizard-test.json").exists())
-        self.assertIn("ダミー依頼は投入しませんでした", output)
-        self.assertIn("job target add", output)
-        self.assertIn('"mode": "result"', output)
+    def test_dummy_request_uses_default_hub_target(self):
+        self.sync.mkdir()
+        self.invoke("--root", str(self.root), "--sync-dir", str(self.sync), "--test-request")
+        request = setup_wizard.read_object(self.sync / "inbox/setup-wizard-test.json")
+        self.assertEqual(request["target"], "hub")
 
     def test_dummy_request_skips_relative_result_target(self):
-        self.invoke("--yes")
-        data = json.loads(self.targets.read_text(encoding="utf-8"))
-        data["targets"]["relative"] = {"dir": ".", "mode": "result"}
-        self.targets.write_text(json.dumps(data), encoding="utf-8")
-
+        # 同名の手動設定を上書きしない。絶対パスでない宛先には投入しない。
+        self.box.mkdir(parents=True)
+        self.targets.write_text(json.dumps({"targets": {
+            "hub": {"dir": ".", "mode": "result"},
+        }}), encoding="utf-8")
+        self.sync.mkdir()
         output = self.invoke("--sync-dir", str(self.sync), "--test-request")
-
         self.assertFalse((self.sync / "inbox/setup-wizard-test.json").exists())
         self.assertIn("ダミー依頼は投入しませんでした", output)
 
@@ -2579,7 +2639,7 @@ for name in sys.argv[5:]:
         request = self.sync / "inbox/setup-wizard-test.json"
         payload = json.loads(request.read_text(encoding="utf-8"))
         self.assertEqual(payload["request_id"], "setup-wizard-test")
-        self.assertEqual(payload["target"], "project")
+        self.assertEqual(payload["target"], "hub")
         original_hub_policy["discovery"]["routine_dir"] = str(routines)
         self.assertEqual(json.loads(hub_policy.read_text(encoding="utf-8")), original_hub_policy)
         del original_hub_policy["discovery"]["routine_dir"]

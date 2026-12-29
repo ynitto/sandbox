@@ -103,6 +103,7 @@ change-watch と goalie は、いつも設定ルートの配下（`tools/change-
 ハブは、ワークスペースでも目標でもなければワークスペースにします（`goalie goal init --workspace` と同じ構成を足し、既存の `policy.json` はそのまま）。ハブが既にワークスペースか目標なら、そのまま使います。読めない目標の `state.json` があるハブはワークスペースにできないため、出来事のフィード・提案・候補収集（harvest、既定は 6・13・20 時）は使えず、確認画面にその旨を表示します。
 
 ウィザードは受け箱と振り先の索引を作り、指定した同期先のサブフォルダと成果物フォルダを用意します。
+Teams との受け渡し用の同期先を指定すると、ハブの `.copilot-jobs/targets.json` にハブ自身を `hub`（`mode: result`）として登録し、`default` が未設定なら `hub` を設定します。新規設定でも既存環境の再設定でも対象です。同名や同じ作業先の既存設定と明示した既定値は保持します（同じハブの `hub` で mode が未指定の場合は不足分だけ補います）。同期先が仮置きの場合は Teams 用の宛先を追加しません。
 Dagu YAML と Copilot 自動実行用のプロンプトを生成します。業務係の雛形は、「業務係／業務係を使う」でワークスペースを選ぶと作成します。ダミー依頼は、「Teamsとの受け渡し／試しの依頼を1件置く」で「置く」を選ぶと同期 inbox に置きます。
 Dagu YAML は `tools/goalie/dags/` の `agent-cycle.example.yaml`（毎分の受付と [`goalie run`](../../../tools/goalie/README.md#毎分まとめて動かすgoalie-run)）と `agent-batch.example.yaml`（毎分の `goalie batch`）から生成する 2 本です。印付け・候補収集（harvest、既定は 6・13・20 時）は、ウィザードがハブの `.goalie/config/goalie.json` に書き、`goalie batch` が番を決めて 1 件ずつ動かします。以前のウィザードが作った `goalie-harvest.yaml`・`intake-adapters.yaml`・`intake-mark.yaml`・`intake-archive.yaml`・`intake-teams.yaml`・`intake-crawler.yaml` が残っている場合、通常設定では消さず、開始メニューの「旧設定・旧経路の点検と削除」へ案内します。
 change-watch と個人用スキルはリポジトリ内の各ツールからコピーします。権限と作法のフックは goalie の配布物に含まれます。見つからない場合は、必要なファイルの場所と対処を表示して該当の手順を「要確認」にします。
@@ -356,7 +357,7 @@ C:/Users/you/Example Org/Muse/
 
 ## goalie と Copilot
 
-ハブで受け箱を共有し、宛先を登録する。
+ハブで受け箱を共有する。ウィザードで同期先を選択済みなら `target: "hub"` の依頼はハブ自身に振れる。別の作業先を追加する場合は宛先を登録する。
 
 ```powershell
 python goalie.py job target add --dir C:/work/hub --to C:/work/docs --name docs --description "手順書"
