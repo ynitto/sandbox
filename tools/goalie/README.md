@@ -725,64 +725,25 @@ goalie は、外の収集の仕組みが書いた**集約マークダウン**を
 #### 集約マークダウンの形式
 
 1 ファイルに複数の投稿（1 スレッドなど）を書くか、1 ファイルに 1 投稿を書きます。文字コードは UTF-8 です（BOM 付き・CRLF も読みます）。
-外部の集約スクリプトが `<!-- post {...} -->` で JSON の属性を出力する形も読み取ります。`at`・`share`・`container`・`subject` はそれぞれ投稿日時・共有区分・場所・題へ読み替え、`url` と宛先 `to` を保持します。詳しくは [集約マークダウンの書き出しガイドライン](../../docs/guides/goalie-posts-guideline.md#html-コメント形式外部の集約スクリプトの既存書式) を参照してください。
+外部の集約スクリプトが `<!-- post {...} -->` で JSON の属性を出力する形も読み取ります。`at`・`share`・`container`・`subject` はそれぞれ投稿日時・共有区分・場所・題へ読み替え、`url` と宛先 `to` を保持します。詳しくは [集約マークダウンの書き出しガイドライン](../../docs/guides/goalie-posts-guideline.md#goalie-が読める書式) を参照してください。
 
-ファイルの frontmatter:
-
-| 欄 | 必須 | 内容 |
-|---|---|---|
-| `schema_version` | 必須 | `1` |
-| `source` | 必須 | 取得元（`teams`・`mail` など） |
-| `scope` | 必須 | 取得元の中の範囲（チャンネル・フォルダなど） |
-| `visibility` | 任意 | `public` か `private`。省略時は警告せず、置き場所と `posts.sources` に従う |
-| `title`・`thread_id`・`channel`・`observed_at`・`updated_at` | 任意 | `thread_id` はファイル内の投稿の既定のスレッド。`channel` が無ければ置き場所からのフォルダ |
-| `kind` | 任意 | 投稿の種類。ファイル内の投稿の既定（下の投稿の欄の `kind`） |
-| `count` | 集約側で書く | 投稿数（標準形式は posts の要素数と連番を照合。旧複数節の形式では必須）。投稿なしは `updated_at` と `count: 0` |
-| `posts` | 標準形式では必須 | frontmatter の JSON 配列。本文の `## [post:N]` と対応 |
-
-新しい集約側は [集約マークダウンの正規スキーマ](../../docs/guides/goalie-posts-guideline.md) に従い、投稿属性を frontmatter の posts 配列へ、原文を連番付きの Markdown 見出しへ置きます。
-
-```markdown
----
-schema_version: 1
-source: teams
-scope: 開発/general
-visibility: public
-updated_at: 2026-12-24T09:15:00+09:00
-count: 1
-posts: [{"id":"1700000000000","posted_at":"2026-12-24T09:00:00+09:00","author":"田中","visibility":"public"}]
----
-
-## [post:1] リリース準備
-
-山田さん、金曜までに確認をお願いします。
-```
-
-旧属性行形式・単一投稿形式・HTML コメント形式も読み取り可能です。旧 HTML コメント付きファイルをまとめて移行する場合は、`python tools/goalie/setup_wizard.py` の開始メニュー **「集約Markdownの旧形式をfrontmatterに変換」** を選びます。集約フォルダを指定すると配下のMarkdownを再帰的に確認します。集約処理を止め、同じアクセス権の場所に控えを取って、件数を確認してから `y` で変換します。保留は変更しません。CLI からも同じ処理を実行できます。
+集約Markdownの書式・投稿メタデータは外の集約側が所有します。Goalie は読み取り専用で、保存済みの投稿属性を生成・移動・変換・追記しません。インストール済みの Goalie が読む形式と属性は次のコマンドで参照できます（ハブ不要）。
 
 ```sh
-python goalie.py posts migrate --dir C:/work/aggregated         # 再帰的に確認だけ
-python goalie.py posts migrate --dir C:/work/aggregated --apply # 明示的に変換
+python goalie.py posts format
+```
+
+[読み取り仕様](setup_assets/posts-format.md) と [書き出し・運用ガイド](../../docs/guides/goalie-posts-guideline.md) を参照してください。HTML コメント形式、frontmatter 配列、単一投稿、属性行形式をそのまま読みます。
+
+ウィザードの開始メニュー **「集約MarkdownのBOM除去・改行LF統一」**、または次のCLIは、指定フォルダ配下のMarkdownのUTF-8 BOMを除き、CRLF/CRをLFへ統一するだけです。投稿メタデータの形式変換は廃止しました。
+
+```sh
+python goalie.py posts normalize --dir C:/work/aggregated         # 再帰的に確認だけ
+python goalie.py posts normalize --dir C:/work/aggregated --apply # 明示的に適用
 python goalie.py posts check --dir C:/work/hub
 ```
 
-移行は投稿の読み取り結果・ID・ハッシュを変えず、同一パスで原子的に置換します。件数不一致や不正・曖昧なファイルは保留し、再実行しても変換済みファイルは変更しません。通常運用は読み取り専用です。
-
-投稿の欄:
-
-| 欄 | 必須 | 内容 |
-|---|---|---|
-| `id` | 必須 | 取得元での変わらない ID（別名 `post_id`・`external_id`・`message_id`）。並び順や取得時刻から作らない |
-| `posted_at` | 削除時は版の日時で代用可 | 投稿日時（ISO 8601。別名 `日時`） |
-| `author` | 削除時は省略可 | 書き手 |
-| 本文 | 必須 | `deleted: true` のときは無くてよい |
-| `deleted` | 任意 | `true` で削除。削除はこの書き方でだけ伝わります。ファイルや投稿が無くなっただけでは削除にしません |
-| `visibility` | 任意 | 投稿ごとの共有・非共有 |
-| `thread_id`・`url`・`channel`・`title`・`to` | 任意 | スレッド・元URL・場所・件名・メール宛先 |
-| `assignee`・`due_at`・`needs_reply`・`status` | 任意 | 担当（`self` で本人）・期限・返信待ち・状態（`done` などで完了） |
-| `kind` | 任意 | 種類。無ければファイルの `kind`。投稿とファイルの両方にあれば厳しい方（チャット・DM・会議 → 未知の値 → 既知の種類の順）が効き、同じキーや大文字小文字違いのキー（`Kind`）で重ねても厳しい方が残ります（`visibility` も同じく `private` が残ります）。`channel`・`thread`・`post`・`announcement`・`mail`・`email`・`task`・`ticket`・`document` は区分を変えません。`chat`・`dm`・`meeting`（語として含むものも）は常に非共有、それ以外の値は安全側で非共有。書かなければ従来どおり。以前から投稿の属性に `kind` 行を書いていたファイルは読み取りが変わります（以前は `kind` で属性が終わり、後ろの `id` などは本文でした。今は後ろの属性まで読み、`kind` で区分も決まります） |
-| `thread_rule` | 任意 | 同じ鍵で何度も来る通知の種類（`gitlab`・`jira`・`system`）。再発の判定に使います |
-| `observed_at`・`updated_at`・`edited_at` | 任意 | 観測時刻・更新時刻・編集時刻 |
+適用前に集約処理を停止して同じアクセス権の場所に控えを取ります。UTF-8で読めないファイルやリンクは変更せず、変換不要なファイルはそのままです。通常運用は読み取り専用です。
 
 - 必須の欄が欠けたファイル・投稿、読めない日時、未確定の ID（`?`・`unknown`・`TBD` など）の投稿は読まずに警告します。goalie は ID を採番しません。
 - 投稿の同一性は `source:scope:id` です。各欄の `%` は `%25`、`:` は `%3A` に置き換えてからつなぎます。スレッドも `source` と `scope` の範囲で識別します。

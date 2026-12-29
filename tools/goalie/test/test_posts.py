@@ -623,8 +623,55 @@ class PostsTests(unittest.TestCase):
             ("一", {"id": "a", "share": "public", "container": "general"}, "本文"),
             ("二", {"id": "b", "share": "public", "container": "general"}, "本文"),
         ], count=False)
-        self.assertIn("count", {w["kind"] for w in self.load()[1]})
-        self.assertEqual(self.load()[0], [])
+        items, warnings = self.load()
+        self.assertEqual(warnings, [])
+        self.assertEqual({row["external_id"] for row in items}, {"a", "b"})
+        self.assertNotIn("count:", path.read_text(encoding="utf-8"))
+        # 件数なしでも不完全・重複IDなら全体を保留し、原文は変更しない。
+        original = path.read_text(encoding="utf-8")
+        for invalid in (original + "\n```md\n未終端\n",
+                        original.replace('"id": "b"', '"id": "a"'),
+                        original.replace('"id": "b"', '"id": ""'),
+                        original.replace('"author": "書き手", "id": "b"', '"author": "", "id": "b"')):
+            with self.subTest(invalid=invalid):
+                self.assertNotEqual(invalid, original)
+                path.write_text(invalid, encoding="utf-8")
+                before = path.read_bytes()
+                self.assertEqual(self.load()[0], [])
+                self.assertTrue(self.load()[1])
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_frontmatter_array_remains_readable_and_holds_private(self):
+        raw = """---
+schema_version: 1
+source: teams
+scope: general
+count: 2
+posts: [{"id":"id","posted_at":"2026-12-19T09:00:00+09:00","author":"a","visibility":"private"},{"id":"id2","posted_at":"2026-12-19T09:00:00+09:00","author":"b","visibility":"public"}]
+---
+
+## [post:1] private
+
+secret
+
+## [post:2] public
+
+body
+"""
+        path = self.public / "array.md"
+        for malformed in (raw.replace("## [post:2]", "## [post:3]"),
+                          raw.replace("count: 2", "count: 3"),
+                          raw.replace("schema_version: 1", "schema_version: 9")):
+            path.write_text(malformed, encoding="utf-8")
+            reader = posts._FileReader({"teams": "public"})
+            posts._read_file(path, self.public, "public", reader)
+            self.assertIn("teams:general:id", reader.restricted)
+            self.assertFalse(any(op[0] == "item" for op in reader.ops))
+        path.write_text(raw, encoding="utf-8")
+        reader = posts._FileReader({"teams": "public"})
+        posts._read_file(path, self.public, "public", reader)
+        self.assertIn("teams:general:id", reader.restricted)
+        self.assertEqual([op[2]["external_id"] for op in reader.ops if op[0] == "item"], ["id2"])
 
     def test_visibility_omitted_inherits_place_and_source_ceiling(self):
         # ファイルと節の両方に区分がなくても、許可済みの共有側と非共有側を読める。

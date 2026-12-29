@@ -38,7 +38,7 @@ GOALIE = HERE / "goalie.py"
 GOALIE_MODULES = (
     "goalie.py", "setup_wizard.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
-    "personal_ops.py", "posts.py", "posts_migrate.py", "posts_mark.py", "feed_events.py",
+    "personal_ops.py", "posts.py", "posts_normalize.py", "posts_mark.py", "feed_events.py",
     "stages.py", "auto_update.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py", "knowledge_digest.py",
     "knowledge_curate.py", "feed_switch.py", "derivatives.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py", "layout.py", "report_ticket.py",
@@ -719,7 +719,7 @@ MODES = (
     ("wiki-migrate", "Wiki の移行・保存先変更"),
     ("approve-checks", "検査・設定コマンドを承認・登録する"),
     ("legacy", "旧設定・旧経路の点検と削除"),
-    ("posts-migrate", "集約Markdownの旧形式をfrontmatterに変換"),
+    ("posts-normalize", "集約MarkdownのBOM除去・改行LF統一"),
 )
 # 確認画面の項目の並び。番号はここから決まり、案内の文もこの番号を使う。
 GROUPS = (
@@ -2439,6 +2439,7 @@ class Wizard:
         """集約マークダウンの置き場所・印付けの設定を含めた goalie.json。"""
         public, private = self.written_places()
         if public or private:
+            self.note(f'外の集約側には python "{self.goalie_path}" posts format で読み取り仕様を取得させてください。')
             self.note("集約マークダウン: フィード・「今日」・印付けが、共有と非共有の置き場所の集約マークダウンを読みます"
                       "（書き換えません）。非共有の投稿を Copilot に渡すのは posts.allow_private_copilot が true の場合だけです。")
             self.note("共有として扱うのは posts.sources に public で登録したソースだけです（未登録は非共有。"
@@ -3303,9 +3304,9 @@ def restore(options: Options) -> int:
     )
 
 
-def migrate_aggregate_posts() -> int:
-    """人が指定した集約フォルダだけを、既存の posts migrate と同じ処理で変換する。"""
-    import posts_migrate
+def normalize_aggregate_posts() -> int:
+    """人が指定した集約フォルダだけを、既存の posts normalize と同じ処理で変換する。"""
+    import posts_normalize
 
     # path_for() はリンクを解決してしまう。リンクは変換側で拒否するため、
     # 入力されたパスのまま渡す。
@@ -3314,8 +3315,8 @@ def migrate_aggregate_posts() -> int:
         return 130
     root = Path(answer).expanduser().absolute()
     print(f"対象フォルダ: {root}")
-    print("配下のMarkdownを再帰的に確認します（保護対象のパス・リンクは除外）。")
-    preview = posts_migrate.migrate_tree(root)
+    print("配下のMarkdownのBOMと改行を再帰的に確認します（保護対象のパス・リンクは除外）。")
+    preview = posts_normalize.normalize_tree(root)
     if preview is None:
         return 1
     candidates, _, held = preview
@@ -3329,11 +3330,11 @@ def migrate_aggregate_posts() -> int:
     if input("停止・控えの確認後、変換してよいですか？（y: 実行、その他: 中止） > ").strip().lower() != "y":
         print("中止しました。ファイルは変更していません。")
         return 130
-    result = posts_migrate.migrate_tree(root, apply=True)
+    result = posts_normalize.normalize_tree(root, apply=True)
     if result is None or result[2]:
         print("保留があります。元のファイル・控えを確認してください。")
         return 1
-    print("変換が完了しました。集約側の書き出しも新形式に変更してから再開してください。")
+    print("変換が完了しました。BOMと改行以外の内容は変更していません。集約処理を再開できます。")
     return 0
 
 
@@ -3831,7 +3832,7 @@ def register_configured(hub: Path, asked: bool) -> int:
 
 
 OLD_MODULES = ("intake", "intake_mark", "intake_adapters", "intake_archive", "intake_cleanup", "intake_import", "mail_adapter",
-               "meeting_adapter", "raw_cleanup", "teams_adapter", "knowledge_intake", "knowledge_notes")
+               "meeting_adapter", "raw_cleanup", "teams_adapter", "knowledge_intake", "knowledge_notes", "posts_migrate")
 OLD_SCRIPTS = {m + ".py" for m in OLD_MODULES}
 # 旧 DAG が呼ぶ現役のスクリプトと外部アダプターも参照だけ点検する。
 DAG_SCRIPTS = OLD_SCRIPTS | {"goalie.py", "posts_mark.py", "posts.py", "teams_export.py"}
@@ -3926,6 +3927,7 @@ OLD_COMMANDS = ("intake", "derivatives", "obsidian", "init", "event", "tick", "a
 OLD_GOALIE_CLI = re.compile(
     r"(?:(?:(?:^|[/\\\s])goalie\.(?:py|cmd)|^(?:\S*[/\\])?goalie)\s+(?:" + "|".join(OLD_COMMANDS) + r")"
     r"|(?:^|[/\\\s])goalie\s+(?:intake|derivatives)"
+    r"|(?:^|[/\\\s])goalie(?:\.py|\.cmd)?\s+posts\s+migrate"
     r"|(?:^|[/\\\s])(?:posts|posts_mark|knowledge_curate|knowledge_digest|derivatives|feed_events|feed_triage)\.py)(?:\s|$)", re.I)
 
 
@@ -4420,8 +4422,8 @@ def start(options: Options | None = None) -> int:
             return migrate_layout(options)
         if mode == "wiki-migrate":
             return migrate_wiki(options)
-        if mode == "posts-migrate":
-            return migrate_aggregate_posts()
+        if mode == "posts-normalize":
+            return normalize_aggregate_posts()
         if mode == "legacy":
             return cleanup_legacy(options)
         if mode == "approve-checks":
