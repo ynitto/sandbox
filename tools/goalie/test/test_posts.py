@@ -517,6 +517,80 @@ class PostsTests(unittest.TestCase):
         self.assertEqual((item["title"], item["due_at"], item["body"]), ("見積りの件", "2026-12-24", "添付の通りです"))
         self.assertEqual(item["channel"], "mail")   # channel が無ければ置き場所からのフォルダ
 
+    def test_visibility_omitted_inherits_place_and_source_ceiling(self):
+        # ファイルと節の両方に区分がなくても、許可済みの共有側と非共有側を読める。
+        stamp = "2026-12-19T09:00:00+09:00"
+        single = post_file(self.public, "single.md", id="single", visibility="")
+        thread = thread_file(self.public, "thread.md", [
+            {"id": "one", "author": "x", "posted_at": stamp, "body": "本文"},
+            {"id": "two", "author": "x", "posted_at": stamp, "body": "続報", "visibility": "public"},
+        ], visibility="")
+        private = post_file(self.private, "private.md", id="private", visibility="")
+        thread_file(self.private, "private-thread.md", [
+            {"id": "three", "author": "x", "posted_at": stamp, "body": "秘密", "visibility": "public"},
+        ], visibility="")
+        thread_file(self.public, "heartbeat.md", [], visibility="", count=0)
+        before = {path: path.read_bytes() for path in (single, thread, private)}
+        items, warnings = self.load()
+        self.assertEqual(warnings, [])
+        self.assertEqual({row["external_id"]: row["visibility"] for row in items},
+                         {"single": "public", "one": "public", "two": "public",
+                          "private": "private", "three": "private"})
+        self.assertEqual({row["external_id"] for row in posts.model_items(self.hub)}, {"single", "one", "two"})
+        self.assertEqual(self.check_output()[0], 0)
+        for path, original in before.items():
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_visibility_omitted_does_not_bypass_private_or_invalid_declarations(self):
+        configure(self.hub, [self.public], [self.private], sources={"teams": "public", "mail": "private"})
+        stamp = "2026-12-19T09:00:00+09:00"
+        post_file(self.public, "unknown.md", id="unregistered", source="unknown", visibility="")
+        post_file(self.public, "mail.md", id="misplaced", source="mail", visibility="")
+        post_file(self.public, "chat.md", id="chat", kind="chat", visibility="")
+        post_file(self.public, "bad.md", id="bad", visibility="maybe")
+        thread_file(self.public, "mixed.md", [
+            {"id": "public", "author": "x", "posted_at": stamp, "body": "本文"},
+            {"id": "strict", "author": "x", "posted_at": stamp, "body": "秘密", "visibility": "private"},
+            {"id": "badpost", "author": "x", "posted_at": stamp, "body": "本文", "visibility": "maybe"},
+        ], visibility="")
+        items, warnings = self.load()
+        self.assertEqual({row["external_id"]: row["visibility"] for row in items},
+                         {"public": "public", "unregistered": "private"})
+        self.assertEqual({row["external_id"] for row in posts.model_items(self.hub)}, {"public"})
+        self.assertEqual(sum(w["kind"] == "misplaced" for w in warnings), 3)
+        self.assertEqual(sum(w["kind"] == "visibility" for w in warnings), 2)
+        self.assertTrue(all("visibility がありません" not in w.get("reason", "") for w in warnings))
+
+    def test_visibility_omitted_does_not_hide_an_explicit_restriction(self):
+        # 書式が旧仕様で認識されなかった明示区分を、省略と誤って共有しない。
+        stamp = "2026-12-19T09:00:00+09:00"
+        for ident, declaration in (("quoted", '"visibility": private'),
+                                   ("blank", "visibility:"),
+                                   ("empty", 'visibility: ""')):
+            self.write(self.public, ident + ".md", (
+                f"---\nschema_version: 1\nsource: teams\nscope: general\n{declaration}\n"
+                f"id: {ident}\nposted_at: {stamp}\nauthor: x\n---\n本文\n"))
+        thread_file(self.public, "section.md", [
+            {"id": "private-section", "posted_at": stamp, "author": "x",
+             '"visibility"': "private", "body": "秘密"},
+        ], visibility="")
+        post_file(self.public, "ok.md", id="ok", visibility="", unknownsecretkey="x")
+        items, warnings = self.load()
+        self.assertEqual([row["external_id"] for row in items], ["ok"])
+        self.assertEqual(sum(w["kind"] == "misplaced" for w in warnings), 2)
+        self.assertEqual(sum(w["kind"] == "visibility" for w in warnings), 2)
+        self.assertNotIn("unknownsecretkey", "\n".join(posts.inventory_lines(posts.inventory(self.hub))))
+
+    def test_visibility_omitted_preserves_previously_private_id(self):
+        path = post_file(self.private, "a.md", id="same", visibility="")
+        self.assertEqual(self.load()[0][0]["visibility"], "private")
+        path.unlink()
+        post_file(self.public, "a.md", id="same", visibility="")
+        items, warnings = self.load()
+        self.assertEqual(warnings, [])
+        self.assertEqual(items[0]["visibility"], "private")
+        self.assertEqual(posts.model_items(self.hub), [])
+
     def test_missing_required_fields_are_skipped_with_warnings(self):
         self.write(self.public, "no-front.md", "# ただのメモ\n")
         self.write(self.public, "no-scope.md", "---\nschema_version: 1\nsource: teams\nvisibility: public\n---\n")
@@ -732,7 +806,7 @@ class PostsTests(unittest.TestCase):
         with redirect_stdout(out):
             self.assertEqual(posts.main(["check", "--dir", str(self.hub)]), 1)
         self.assertIn("bad.md", out.getvalue())
-        self.assertIn("source・scope・visibility がありません", out.getvalue())
+        self.assertIn("source・scope がありません", out.getvalue())
 
     # ------------------------------------------------------------ 書式の棚卸し・種類（kind）の契約
 

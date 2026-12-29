@@ -10,7 +10,8 @@ sources はソースごとの共有の上限。未登録のソースは非共有
 非共有として読むが、空の {}（すべて非共有として記録済み）とは区別する。Teams のチャット・DM・会議
 （forced_private）は設定・宣言にかかわらず常に非共有で、共有の置き場にあれば読まずに警告する。
 
-ファイルの frontmatter（必須）: schema_version・source・scope・visibility（public か private）。
+ファイルの frontmatter（必須）: schema_version・source・scope。
+visibility（public か private）は任意。省略時は置き場所に従い、共有には取得元の public 登録も必要。
 任意: title・thread_id（ファイル単位の所属）・channel・updated_at（稼働の印）・count（複数投稿の形では必須）・
 kind（投稿の種類。投稿の属性でも書け、無ければファイルから継ぐ）。kind がチャット・DM・会議の種類なら、
 取得元・visibility・posts.sources にかかわらず常に非共有。未知の kind も安全側で非共有として扱う
@@ -72,7 +73,7 @@ ALIASES = {
 POST_KEYS = ("id", "thread_id", "posted_at", "author", "url", "visibility", "deleted", "assignee", "due_at",
              "needs_reply", "status", "title", "channel", "thread_rule", "kind")
 VERSION_KEYS = ("observed_at", "updated_at", "edited_at")
-FILE_KEYS = ("schema_version", "source", "scope", "visibility")
+FILE_KEYS = ("schema_version", "source", "scope")
 # frontmatter の任意項目（必須の FILE_KEYS・投稿の属性・版の日時と合わせて「既知のキー」とする。棚卸しで使う）。
 FILE_OPTIONAL_KEYS = ("title", "thread_id", "channel", "updated_at", "count", "kind")
 # goalie.json の posts で読むキー。これ以外（旧設定の archive_shared・teams・wiki など）は読まない。
@@ -420,7 +421,18 @@ def all_roots(places: dict[str, list[Path]] | None) -> list[Path]:
 
 # ---------------------------------------------------------------- 読み取り
 
-def parse_frontmatter(text: str) -> tuple[dict, str]:
+# 欠落は任意だが、明示された区分の空値や引用符付きキーを「欠落」に化けさせない。
+_VISIBILITY_LINE = re.compile(r"""^\s*(?:visibility|'visibility'|"visibility")\s*[:：]\s*(.*?)\s*$""", re.I)
+
+
+def _visibility_pair(line: str) -> tuple[str, str] | None:
+    match = _VISIBILITY_LINE.match(line)
+    if not match:
+        return None
+    return "visibility", _value(match[1]).strip() or "?"
+
+
+def parse_frontmatter(text: str, *, strict_visibility: bool = False) -> tuple[dict, str]:
     """--- で囲んだ冒頭の key: value（文字列のみ）と本文を返す。閉じていなければ ({}, text)。"""
     lines = text.splitlines(keepends=True)
     if not lines or lines[0].strip() != "---":
@@ -429,6 +441,9 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
     for number, line in enumerate(lines[1:], 1):
         if line.strip() in ("---", "..."):
             return fields, "".join(lines[number + 1:])
+        if strict_visibility and (pair := _visibility_pair(line)):
+            _put(fields, *pair)
+            continue
         match = re.match(r"^([\w-]+)\s*:\s*(.*?)\s*$", line)
         if not match or not match[2]:
             continue
@@ -579,6 +594,8 @@ def _sections(body: str) -> list[tuple[str, dict, str]]:
 
 
 def _attribute(line: str) -> tuple[str, str] | None:
+    if pair := _visibility_pair(line):
+        return pair
     match = ATTRIBUTE.match(line)
     if not match:
         return None
@@ -801,7 +818,7 @@ def _read_file(path: Path, root: Path, place: str, out: _FileReader) -> None:
                 # 投稿節の属性を frontmatter の値として読まないよう、最初の「## 見出し」の手前までで判定する。
                 end = next((i for i, line in enumerate(header) if SECTION.match(line)), len(header))
                 text = "".join(line for line in header[:end] if not BAD_TEXT.search(line))
-                fields, _ = parse_frontmatter(text + "\n---\n")
+                fields, _ = parse_frontmatter(text + "\n---\n", strict_visibility=True)
                 meta = _normalize(fields)
                 out.identify(meta, meta.get("id", ""))
                 if place == "private":
@@ -819,7 +836,7 @@ def _read_file(path: Path, root: Path, place: str, out: _FileReader) -> None:
                 return
             if BAD_TEXT.search(text):
                 clean = "".join(line for line in header if not BAD_TEXT.search(line))
-                fields, _ = parse_frontmatter(clean)
+                fields, _ = parse_frontmatter(clean, strict_visibility=True)
                 meta = _normalize(fields)
                 if place == "private":
                     _hold_private(out, meta, stream)
@@ -833,7 +850,7 @@ def _read_file(path: Path, root: Path, place: str, out: _FileReader) -> None:
                         _hold_declared(path, out, meta, folder, rest)
                 raise UnicodeError
             _check_text(text)
-            raw_meta, _ = parse_frontmatter(text)
+            raw_meta, _ = parse_frontmatter(text, strict_visibility=True)
             _read_posts(path, root, place, out, raw_meta, stream)
     except (OSError, UnicodeError) as exc:
         out.failed = isinstance(exc, OSError)
@@ -947,8 +964,8 @@ def _read_posts(path: Path, root: Path, place: str, out: _FileReader, raw_meta: 
     if meta["schema_version"] not in SCHEMA_VERSIONS:
         reject("schema", f"schema_version {meta['schema_version']} は読めません（{'・'.join(SCHEMA_VERSIONS)} のみ）")
         return
-    visibility = meta["visibility"].lower()
-    if visibility not in VISIBILITIES:
+    visibility = meta.get("visibility", "").lower()
+    if visibility and visibility not in VISIBILITIES:
         reject("visibility", "visibility は public か private です")
         return
     body = stream.read()
@@ -1022,7 +1039,9 @@ def _add(out: _FileReader, path: Path, place: str, base: dict, post: dict, body:
         out.warn("misplaced", path, reason, where)
         return
     # 投稿の宣言はファイルの宣言を緩めない（厳しい方を効かせる）。
-    visibility = strictest("visibility", post.get("visibility", ""), base["visibility"]).lower()
+    # どちらにも宣言がなければ置き場所を継ぐ。宣言済みの非共有・不正値の検査はそのまま。
+    # 共有側でも、取得元の共有上限と過去の非共有台帳はこの後に適用する。
+    visibility = (strictest("visibility", post.get("visibility", ""), base["visibility"]) or place).lower()
     if visibility not in VISIBILITIES:
         invalid("visibility", "visibility は public か private です")
         return
@@ -1742,8 +1761,8 @@ def _source_label(value, sources: dict[str, str]) -> str:
 
 
 def shared_file(meta: dict, sources: dict[str, str]) -> bool:
-    """共有の置き場のファイルが実効的に共有か（visibility: public と確認でき、取得元が public で登録済み）。
-    誤配置（misplaced_reason）の判定は呼び出し側で先に行う。未登録・visibility の不正や欠落は共有と扱わない。"""
+    """棚卸しに未知のキー名を出せるか（visibility: public の明示と取得元の public 登録が必要）。
+    誤配置（misplaced_reason）の判定は呼び出し側で先に行う。省略時は投稿を取り込むが、未知のキー名は秘匿する。"""
     return (meta.get("visibility", "").lower() == "public"
             and sources.get(_source_name(meta.get("source", ""))) == "public")
 
@@ -1812,9 +1831,13 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
     for line in lines:
         if line.strip() in ("---", "..."):
             break
-        if not (match := FRONT_PAIR.match(line)):
+        visibility_pair = _visibility_pair(line)
+        if visibility_pair:
+            name, value = visibility_pair
+        elif match := FRONT_PAIR.match(line):
+            name, value = match.groups()
+        else:
             continue
-        name, value = match.groups()
         key = _key(name)
         keys[key] += 1
         if _raw_key(name) in ALIASES:
@@ -1824,7 +1847,7 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
         # parse_frontmatter と同じ規則（空の値は読まない・visibility・kind は重ねても厳しい方を残す）。
         # 綴りの違うキー（Visibility・Kind など）で重ねた分は _normalize が厳しい方にまとめる。集計に使う欄だけ持つ。
         if value and key in META_KEYS:
-            _put(fields, name, _value(value))
+            _put(fields, name, value if visibility_pair else _value(value))
     else:
         local["shapes"][SHAPES["unclosed"]] += 1
         return 0
