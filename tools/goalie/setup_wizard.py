@@ -1737,6 +1737,36 @@ class Wizard:
             self.note(f"現在の force_copilot は {json.dumps(config.get('force_copilot', False))}、ハブの工程指定は {json.dumps(config.get('stage_engines', {}), ensure_ascii=False)} です。")
         return self.configured("engine_switch", str(path), ready, configure)
 
+    def review_missing_scopes(self) -> None:
+        """通常設定の読み込み段でだけ、欠落した旧取得範囲の監視解除を確認する。"""
+        candidates = posts.missing_scope_candidates(self.hub)
+        if not candidates:
+            return
+        if self.read_only or not self.confirming:
+            self.note(f"旧取得範囲の監視解除候補が {len(candidates)} 件あります。通常の対話設定で確認できます。")
+            return
+        entries = sorted(candidates.items(), key=lambda row: (row[1][1], row[1][2], row[1][0]))
+        print("\n現在の集約に見つからない取得範囲（使わなくなったものだけ監視解除できます）")
+        for number, (_, (root, source, scope)) in enumerate(entries, 1):
+            # 端末上で示すだけ。投稿本文も ID も表示・記録しない。
+            print(f"  {number}. {source!r} / {scope!r} （{root!r}）")
+        print("取得・集約とDaguを停止し、廃止した範囲だけを選んでください。原文・投稿履歴・既読・印は保持します。")
+        while True:
+            answer = input("解除する番号（カンマ区切り / all: 全件 / Enter: 何もしない） > ").strip().lower()
+            if not answer:
+                return
+            parts = [part.strip() for part in answer.split(",")]
+            if answer == "all":
+                selected = dict(entries)
+            elif all(n.isdecimal() and 1 <= int(n) <= len(entries) for n in parts):
+                selected = dict(entries[int(n) - 1] for n in parts)
+            else:
+                print("表示された番号か all を入力してください。")
+                continue
+            count = posts.retire_missing_scopes(self.hub, selected)
+            self.note(f"旧取得範囲の監視を {count} 件解除しました（原文・版台帳・投稿履歴はそのまま）。", alert=True)
+            return
+
     def aggregate_markdown(self) -> str:
         public, private = self.posts_places["posts_public"], self.posts_places["posts_private"]
         if public or private:
@@ -1760,6 +1790,8 @@ class Wizard:
                 if place is not None and path.resolve().is_relative_to(place.resolve()):
                     self.note(f"非共有の置き場所 {path.as_posix()} が{label}の中にあります。同期・検索の索引の外に置いてください。",
                               alert=True)
+        if not overlap:
+            self.review_missing_scopes()
         # 設定に反映しない重複指定で、共有フォルダを除外しない。
         privacy_rules = {path: posts.INBOX_IGNORE for path in self.written_places()[1] if path.is_dir()}
         if self.knowledge_wiki:

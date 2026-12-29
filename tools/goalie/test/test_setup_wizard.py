@@ -1906,6 +1906,46 @@ for name in sys.argv[5:]:
         self.assertIn("重なっています", output)
         self.assertEqual(json.loads(config_path.read_text(encoding="utf-8"))["posts"], posts)
 
+    def test_normal_wizard_retires_only_selected_old_scope_after_confirmation(self):
+        import posts
+        public, private = self.root / "aggregated", self.root / "aggregated-private"
+        public.mkdir()
+        private.mkdir()
+        fixtures.configure(self.hub, [public], [private], sources={"teams": "public", "mail": "public"})
+        # 古い mail/outlook と、別のメール範囲（こちらは監視継続）。
+        old = fixtures.post_file(public, "outlook.md", id="m1", source="mail", scope="outlook")
+        other = fixtures.post_file(public, "other.md", id="m2", source="mail", scope="other")
+        fixtures.post_file(public, "current.md", id="t", source="teams")
+        fixtures.thread_file(private, "zero.md", [], count=0)
+        posts.load(self.hub)
+        old.unlink()
+        other.unlink()
+        posts.load(self.hub)
+        ledger_path = self.hub / ".goalie/discovery/intake-versions.json"
+        prior = json.loads(ledger_path.read_text(encoding="utf-8"))
+        # 確認のみ・非対話設定では選択も書き込みも行わない。
+        for option in ("--check", "--yes"):
+            before = ledger_path.read_bytes()
+            with patch("builtins.input") as prompt:
+                wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub, option)
+                wizard.resolve_settings()
+                wizard.review_missing_scopes()
+            prompt.assert_not_called()
+            self.assertEqual(ledger_path.read_bytes(), before)
+        # 旧スコープを自動削除しない。通常の対話設定だけ、選択の機会を出す。
+        code, screen, _ = self.converse(["", ""], "--feed", "off")
+        self.assertEqual(code, 0)
+        self.assertIn("'mail' / 'outlook'", screen)
+        self.assertEqual(json.loads(ledger_path.read_text(encoding="utf-8"))["sources"], prior["sources"])
+        code, screen, _ = self.converse(["", "2"], "--feed", "off")
+        self.assertEqual(code, 0)
+        self.assertIn("監視を 1 件解除", screen)
+        after = json.loads(ledger_path.read_text(encoding="utf-8"))
+        self.assertEqual(after["versions"], prior["versions"])
+        self.assertNotIn("outlook", [parts[-1] for parts in after["sources"].values()])
+        self.assertIn("other", [parts[-1] for parts in after["sources"].values()])
+        self.assertEqual([w["identity"] for w in posts.load(self.hub)[1] if w["kind"] == "missing"], ["mail:other:"])
+
     def test_git_exclusions_are_limited_to_private_locations(self):
         import runner
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
