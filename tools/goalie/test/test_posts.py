@@ -948,6 +948,81 @@ body
         ledger = self.hub / ".goalie/discovery/intake-versions.json"
         self.assertNotIn("secret-", ledger.read_text(encoding="utf-8"))
 
+    def reconcile(self, *args):
+        out = io.StringIO()
+        err = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = posts.main(["check", "--dir", str(self.hub), "--reconcile-source", "teams", *args])
+        return code, out.getvalue() + err.getvalue()
+
+    def test_regenerated_teams_reconcile_keeps_history_and_visibility(self):
+        stamp = "2026-12-19T09:00:00Z"
+        file = post_file(self.private, "teams.md", id="x", observed_at=stamp, visibility="private", body="before")
+        post_file(self.public, "mail.md", source="mail", id="m", observed_at=stamp, body="before")
+        self.assertEqual(len(self.load()[0]), 2)
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        old = json.loads(ledger.read_text())
+        # 再生成で共有側に移っても以前の非共有は保持する。別ソースの競合は変更しない。
+        file.unlink()
+        thread_file(self.private, "heartbeat.md", [], count=0)
+        file = post_file(self.public, "teams.md", id="x", observed_at=stamp, body="after")
+        post_file(self.public, "mail.md", source="mail", id="m", observed_at=stamp, body="after")
+        self.assertEqual(self.load()[0], [])
+        before = ledger.read_bytes()
+        source_bytes = file.read_bytes()
+        code, output = self.reconcile()
+        self.assertEqual(code, 0, output)
+        self.assertIn("再受理候補: 1 件", output)
+        token = output.split("確認番号: ")[1].splitlines()[0]
+        self.assertEqual(ledger.read_bytes(), before)
+        self.assertNotIn("after", output)
+        self.assertEqual(self.reconcile("--confirm-reconcile", "bad")[0], 1)
+        self.assertEqual(ledger.read_bytes(), before)
+        with patch("derivatives.record_restricted", side_effect=OSError("failed")):
+            self.assertEqual(self.reconcile("--confirm-reconcile", token)[0], 1)
+        self.assertEqual(ledger.read_bytes(), before)
+        code, output = self.reconcile("--confirm-reconcile", token)
+        self.assertEqual(code, 0, output)
+        rows, warnings = self.load()
+        self.assertEqual([(r["external_id"], r["visibility"], r["body"]) for r in rows],
+                         [("x", "private", "after")])
+        self.assertEqual(len([w for w in warnings if w["kind"] == "conflict"]), 1)
+        new = json.loads(ledger.read_text())
+        self.assertEqual(old["versions"]["mail:general:m"], new["versions"]["mail:general:m"])
+        self.assertEqual(old["versions"]["teams:general:x"]["rank"], new["versions"]["teams:general:x"]["rank"])
+        self.assertEqual(new["reconciliations"][0]["versions"]["teams:general:x"]["old_hash"],
+                         old["versions"]["teams:general:x"]["hash"])
+        self.assertEqual(file.read_bytes(), source_bytes)
+        self.assertIn("再受理候補: 0 件", self.reconcile()[1])
+
+    def test_reconcile_rejects_changed_input_and_current_conflict(self):
+        stamp = "2026-12-19T09:00:00Z"
+        post_file(self.public, "a.md", id="x", observed_at=stamp)
+        self.load()
+        post_file(self.public, "a.md", id="x", observed_at=stamp, body="after")
+        code, output = self.reconcile()
+        self.assertEqual(code, 0, output)
+        token = output.split("確認番号: ")[1].splitlines()[0]
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        before = ledger.read_bytes()
+        post_file(self.public, "a.md", id="x", observed_at=stamp, body="changed again")
+        self.assertEqual(self.reconcile("--confirm-reconcile", token)[0], 1)
+        self.assertEqual(ledger.read_bytes(), before)
+        post_file(self.public, "b.md", id="x", observed_at=stamp, body="conflict")
+        self.assertEqual(self.reconcile()[0], 1)
+        self.assertEqual(ledger.read_bytes(), before)
+
+    def test_reconcile_never_accepts_older_rank_or_missing_scope(self):
+        stamp = "2026-12-19T09:00:00Z"
+        post_file(self.public, "a.md", id="x", observed_at=stamp)
+        other = post_file(self.public, "b.md", id="y", scope="second", observed_at=stamp)
+        self.load()
+        post_file(self.public, "a.md", id="x", observed_at="2026-12-18T09:00:00Z", body="older")
+        self.assertIn("再受理候補: 0 件", self.reconcile()[1])
+        other.unlink()
+        self.assertEqual(self.reconcile()[0], 1)
+        self.assertIn("再受理候補: 0 件", self.reconcile("--reconcile-scope", "general")[1])
+
     def test_conflict_warning_is_only_for_latest_rank_independent_of_scan_order(self):
         old = "2026-12-19T09:00:00Z"
         new = "2026-12-19T10:00:00Z"
