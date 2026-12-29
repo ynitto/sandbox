@@ -68,7 +68,7 @@ def build_snapshot(memory_dir: str, min_access: int = DEFAULT_MIN_ACCESS,
         mem_id = str(meta.get("id") or "")
         if not mem_id or meta.get("status", "active") != "active":
             continue
-        access = int(meta.get("access_count", 0) or 0)
+        access = memory_utils.as_int(meta.get("access_count"))
         if access < min_access:
             continue
         title = meta.get("title", "")

@@ -54,8 +54,8 @@ def load_all_memories(scope: str = "home", category: str = None,
                 "status": status,
                 "scope": meta.get("scope", "home"),
                 "tags": tags,
-                "access_count": int(meta.get("access_count", 0)),
-                "share_score": int(meta.get("share_score", 0)),
+                "access_count": memory_utils.as_int(meta.get("access_count")),
+                "share_score": memory_utils.as_int(meta.get("share_score")),
                 "summary": meta.get("summary", ""),
             })
 

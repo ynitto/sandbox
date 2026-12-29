@@ -148,7 +148,7 @@ def find_duplicate_targets(memory_dir: str, threshold: float = 0.85) -> list[dic
                 "filepath": lower_fp,
                 "title": lower_meta.get("title", os.path.basename(lower_fp)),
                 "status": lower_meta.get("status", "active"),
-                "access_count": int(lower_meta.get("access_count", 0)),
+                "access_count": memory_utils.as_int(lower_meta.get("access_count")),
                 "share_score": memory_utils.compute_share_score(lower_meta, lower_body),
                 "quality_score": lower_q,
                 "reason": f"重複記憶検出（類似度 {sim:.3f} >= {threshold}、保持: {os.path.basename(keep_fp)}）",
@@ -169,7 +169,7 @@ def find_cleanup_targets(memory_dir: str, inactive_days: int, archived_days: int
         meta, body = memory_utils.parse_frontmatter(text)
 
         status = meta.get("status", "active")
-        access_count = int(meta.get("access_count", 0))
+        access_count = memory_utils.as_int(meta.get("access_count"))
         created = meta.get("created", "")
         updated = meta.get("updated", "")
         age_created = memory_utils.days_since(created)

@@ -39,6 +39,22 @@ def find_by_id(mem_id: str, scope: str) -> str | None:
     return None
 
 
+CORRECTION_LOG = re.compile(r"^## 修正ログ[ \t]*$", re.M)
+NEXT_HEADING = re.compile(r"^#{1,2}[ \t]", re.M)
+
+
+def append_correction_note(body: str, line: str) -> str:
+    """本文の「## 修正ログ」の見出しの中（次の見出しの手前）に 1 行足す。見出しが無ければ末尾に作る。"""
+    log = CORRECTION_LOG.search(body)
+    if not log:
+        return body.rstrip() + f"\n\n## 修正ログ\n{line}\n"
+    following = NEXT_HEADING.search(body, log.end())
+    end = following.start() if following else len(body)
+    section = body[:end].rstrip() + f"\n{line}\n"
+    rest = body[end:]
+    return section + ("\n" + rest if rest else "")
+
+
 def apply_rating(filepath: str, good: bool = False, bad: bool = False,
                  correction: bool = False, note: str = "") -> dict:
     """評価を適用してファイルを更新する。更新内容を辞書で返す"""
@@ -46,8 +62,8 @@ def apply_rating(filepath: str, good: bool = False, bad: bool = False,
         text = f.read()
     meta, body = memory_utils.parse_frontmatter(text)
 
-    user_rating = int(meta.get("user_rating", 0))
-    correction_count = int(meta.get("correction_count", 0))
+    user_rating = memory_utils.as_int(meta.get("user_rating"))
+    correction_count = memory_utils.as_int(meta.get("correction_count"))
 
     if good:
         user_rating += 1
@@ -68,11 +84,7 @@ def apply_rating(filepath: str, good: bool = False, bad: bool = False,
     }
 
     if note:
-        # 修正ログを本文に追記
-        if "## 修正ログ" in body:
-            body = body.rstrip() + f"\n- [{today}] {note}\n"
-        else:
-            body = body.rstrip() + f"\n\n## 修正ログ\n- [{today}] {note}\n"
+        body = append_correction_note(body, f"- [{today}] {note}")
         memory_utils.update_file_with_body(filepath, updates, body)
     else:
         memory_utils.update_frontmatter_fields(filepath, updates)

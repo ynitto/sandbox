@@ -4,7 +4,9 @@
 
 各項目は `*`・数・`a-b`・`*/n`・`a-b/n`・`a/n`・カンマ区切りの組み合わせ。月は JAN〜DEC、曜日は SUN〜SAT
 （0 と 7 が日曜）も使える。`@hourly`・`@daily`（`@midnight`）・`@weekly`・`@monthly`・`@yearly`（`@annually`）も使える。
-日と曜日の両方を絞ったときは、どちらかに当たれば当たり（一般的な cron と同じ）。時刻はこの PC の時刻（ローカル時刻）で見る。
+日と曜日の両方を絞ったときは、どちらかに当たれば当たり（一般的な cron と同じ）。`*/2` のように `*` で始まる
+日・曜日は、一般的な cron（Vixie 系）と同じく「指定なし」の扱いで、もう片方を絞ると両方に当たる日だけが当たる
+（例: "0 9 */2 * 1" は奇数日の月曜）。時刻はこの PC の時刻（ローカル時刻）で見る。
 """
 from __future__ import annotations
 
@@ -27,18 +29,14 @@ class Cron:
     days: frozenset
     months: frozenset
     weekdays: frozenset         # 0 = 日曜
-    day_any: bool
-    weekday_any: bool
+    day_any: bool               # 日が * で始まる（*・*/2 など）。Vixie cron の DOM_STAR
+    weekday_any: bool           # 曜日が * で始まる。Vixie cron の DOW_STAR
 
     def _day_ok(self, t: datetime) -> bool:
         dom = t.day in self.days
         dow = (t.isoweekday() % 7) in self.weekdays
-        if self.day_any and self.weekday_any:
-            return True
-        if self.day_any:
-            return dow
-        if self.weekday_any:
-            return dom
+        if self.day_any or self.weekday_any:
+            return dom and dow
         return dom or dow
 
     def matches(self, t: datetime) -> bool:
@@ -112,7 +110,7 @@ def _field(text: str, lo: int, hi: int, names: dict[str, int], what: str) -> tup
     if what == "曜日" and 7 in out:
         out.discard(7)
         out.add(0)
-    return frozenset(out), text == "*"
+    return frozenset(out), text.startswith("*")
 
 
 def parse(text: str) -> Cron:
