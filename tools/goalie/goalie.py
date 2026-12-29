@@ -63,7 +63,8 @@ from urllib.parse import unquote, urlsplit
 PERSONAL_OPS = {"system doctor": "doctor", "system e2e": "e2e", "system drift": "drift",
                 "system backup": "backup", "system restore": "restore", "system status-page": "status_page"}
 
-if __name__ == "__main__" and sys.argv[1:2] and sys.argv[1] in ("system", "policy"):
+if __name__ == "__main__" and (sys.argv[1:2] and sys.argv[1] in ("system", "policy")
+                               or sys.argv[1:3] == ["posts", "format"]):
     sys.dont_write_bytecode = True
 
 import layout

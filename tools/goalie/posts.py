@@ -2299,6 +2299,20 @@ def inventory_summary(report: dict) -> str:
     return "集約マークダウンの棚卸し：" + "・".join(parts) + "（内訳は goalie posts check）"
 
 
+def format_main(argv=None) -> int:
+    """集約側が、実行中の Goalie と同じ版の正規スキーマを取得する入口。"""
+    parser = argparse.ArgumentParser(prog="goalie posts format",
+                                     description="集約Markdownの正規フォーマットをMarkdownで標準出力へ表示（ハブ不要）")
+    parser.parse_args(argv)
+    try:
+        spec = (Path(__file__).resolve().parent / "setup_assets/posts-format.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        print("goalie posts format: 書式ファイルを読めません。ウィザードで配置・更新してください。", file=sys.stderr)
+        return 1
+    print(spec, end="")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="goalie posts", description="集約マークダウンの投稿を一覧・検査する（読むだけ）")
     commands = parser.add_subparsers(dest="command", required=True)

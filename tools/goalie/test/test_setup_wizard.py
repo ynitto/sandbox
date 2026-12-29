@@ -444,6 +444,13 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(routing["statemachines"], str(root / "routines/.statemachine"))
         for module in setup_wizard.GOALIE_MODULES:
             self.assertTrue((root / "tools/goalie" / module).is_file())
+        installed = root / "tools/goalie"
+        spec = WIZARD.parent / "setup_assets/posts-format.md"
+        self.assertEqual((installed / "setup_assets/posts-format.md").read_bytes(), spec.read_bytes())
+        result = subprocess.run([sys.executable, str(installed / "goalie.py"), "posts", "format"],
+                                capture_output=True, encoding="utf-8", cwd=root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, spec.read_text(encoding="utf-8"))
         assets = root / "tools/goalie/setup_assets/obsidian-agent"
         for name in (
             "ideas.base", "feed.base", "requests.base", "threads.base", "today.md",

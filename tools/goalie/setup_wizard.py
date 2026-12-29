@@ -2439,6 +2439,7 @@ class Wizard:
         """集約マークダウンの置き場所・印付けの設定を含めた goalie.json。"""
         public, private = self.written_places()
         if public or private:
+            self.note(f'外の集約側には python "{self.goalie_path}" posts format で正規書式を取得させてください。')
             self.note("集約マークダウン: フィード・「今日」・印付けが、共有と非共有の置き場所の集約マークダウンを読みます"
                       "（書き換えません）。非共有の投稿を Copilot に渡すのは posts.allow_private_copilot が true の場合だけです。")
             self.note("共有として扱うのは posts.sources に public で登録したソースだけです（未登録は非共有。"

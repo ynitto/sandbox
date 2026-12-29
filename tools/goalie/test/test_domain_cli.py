@@ -40,10 +40,51 @@ class DomainCliTests(unittest.TestCase):
 
     def test_help_shows_the_public_command_names(self):
         for command in (("knowledge", "curate"), ("knowledge", "digest"), ("knowledge", "undo"),
-                        ("posts", "mark", "run"), ("posts", "stats"), ("job", "run"), ("vault",), ("run",), ("batch",)):
+                        ("posts", "mark", "run"), ("posts", "stats"), ("posts", "format"), ("job", "run"), ("vault",), ("run",), ("batch",)):
             with self.subTest(command=command):
                 name = " ".join(command)
                 self.assertRegex(self.okay(*command, "--help"), rf"^usage: goalie {name}\s")
+
+    def test_posts_format_matches_installed_spec_and_examples(self):
+        import posts
+        spec = GOALIE / "setup_assets/posts-format.md"
+        output = self.okay("posts", "format")
+        self.assertIn("format", self.okay("posts", "--help"))
+        self.assertEqual(output, spec.read_text(encoding="utf-8"))
+        self.assertIn(f"{posts.HEADER_BYTES // 1024} KiB・{posts.HEADER_LINES} 行以内", output)
+        examples = re.findall(r"(?ms)^```markdown\n(.*?)^```$", output)
+        self.assertEqual(len(examples), 3)
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            for i, (example, place, expected) in enumerate(zip(examples, ["public", "private", "public"], [2, 1, 0])):
+                path = root / f"post-{i}.md"
+                path.write_text(example, encoding="utf-8")
+                reader = posts._FileReader({"teams": "public", "mail": "private"})
+                posts._read_file(path, root, place, reader)
+                self.assertFalse([op for op in reader.ops if op[0] == "warn"], reader.ops)
+                items = [op[2] for op in reader.ops if op[0] == "item"]
+                self.assertEqual(len(items), expected)
+                self.assertTrue(all(row["visibility"] == place for row in items))
+                if i == 0:
+                    self.assertTrue(items[1]["deleted"])
+                if i == 1:
+                    self.assertEqual(items[0]["title"], "件名")
+                    self.assertEqual(items[0]["to"], "user@example.invalid")
+            # リポジトリ・docs・ハブに依存しない単独配置、出力は UTF-8。
+            tool = root / "standalone"
+            shutil.copytree(GOALIE, tool, ignore=shutil.ignore_patterns("test", "__pycache__"))
+            cmd = [sys.executable, str(tool / "goalie.py"), "posts", "format"]
+            before = set(tool.rglob("*"))
+            result = subprocess.run(cmd, cwd=root, capture_output=True, encoding="utf-8")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, output)
+            self.assertEqual(set(tool.rglob("*")), before)
+            (tool / "setup_assets/posts-format.md").unlink()
+            result = subprocess.run(cmd, cwd=root, capture_output=True, encoding="utf-8")
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("書式ファイルを読めません", result.stderr)
+            self.assertEqual(run("posts", "format", "--dir", root).returncode, 2)
 
     def test_every_parser_is_a_public_command(self):
         # 引数の定義に、利用者が打てない内部だけのコマンド名を残さない。
@@ -87,7 +128,7 @@ class DomainCliTests(unittest.TestCase):
                     goalie.main([*name.split(), "--help"])
                 [parser] = seen
                 self.assertEqual(parser.prog, f"goalie {name}".strip())
-                if name.strip() != "policy ack":
+                if name.strip() not in {"policy ack", "posts format"}:
                     self.assertIn("--dir", parser.format_help())
                 self.assertEqual([action.dest for action in parser._actions if not action.help], [])
 
