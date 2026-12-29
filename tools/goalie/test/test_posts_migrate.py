@@ -1,15 +1,19 @@
 """Frontmatter format and explicit migration through the public CLI."""
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import posts
 import posts_migrate
+import setup_wizard
 
 STAMP = "2026-12-29T10:00:00+09:00"
 
@@ -34,6 +38,73 @@ class PostsMigrateTest(unittest.TestCase):
     def run_cli(self, *args):
         return subprocess.run([sys.executable, str(Path(posts.__file__).with_name("goalie.py")), "posts", "migrate",
                                "--dir", str(self.root), *args], capture_output=True, text=True, encoding="utf-8")
+
+    def run_wizard(self, *answers):
+        menu = str(next(i for i, (mode, _) in enumerate(setup_wizard.MODES, 1)
+                        if mode == "posts-migrate"))
+        screen = io.StringIO()
+        with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)), \
+                patch("builtins.input", side_effect=[menu, *answers]) as prompt, \
+                patch.object(setup_wizard.Wizard, "run", side_effect=AssertionError("not setup")), \
+                redirect_stdout(screen), redirect_stderr(screen):
+            code = setup_wizard.main([])
+        self.assertEqual(prompt.call_count, len(answers) + 1)
+        return code, screen.getvalue()
+
+    def test_wizard_recursive_preview_cancel_apply_and_repeat(self):
+        deep = self.root / "nested" / "deep"
+        deep.mkdir()
+        data = legacy([("title", "id", {}, "body")]).encode()
+        files = [self.root / "root.md", self.path, deep / "日本語.MD"]
+        for path in files:
+            path.write_bytes(data)
+        unrelated = deep / "unrelated.md"
+        unrelated.write_bytes(b"# plain\n")
+        non_md = deep / "data.txt"
+        non_md.write_bytes(data)
+        code, screen = self.run_wizard(f'"{self.root}"', "")
+        self.assertEqual(code, 130)
+        self.assertIn("変換候補: 3", screen)
+        for path in files:
+            self.assertEqual(path.read_bytes(), data)
+        code, screen = self.run_wizard(str(self.root), "y")
+        self.assertEqual(code, 0, screen)
+        self.assertIn("変換済み: 3", screen)
+        after = [path.read_bytes() for path in files]
+        for content in after:
+            self.assertIn(b"posts: [", content)
+            self.assertIn(b"## [post:1]", content)
+        self.assertEqual(unrelated.read_bytes(), b"# plain\n")
+        self.assertEqual(non_md.read_bytes(), data)
+        self.assertEqual(self.run_wizard(str(self.root))[0], 0)
+        self.assertEqual([path.read_bytes() for path in files], after)
+
+    def test_wizard_mixed_hold_and_invalid_root(self):
+        data = legacy([("title", "id", {}, "body")]).encode()
+        self.path.write_bytes(data)
+        invalid = self.root / "invalid.md"
+        broken = data.replace(b"count: 1", b"count: 2")
+        invalid.write_bytes(broken)
+        code, screen = self.run_wizard(str(self.root), "y")
+        self.assertEqual(code, 1)
+        self.assertIn("変換済み: 1", screen)
+        self.assertIn("保留: 1", screen)
+        self.assertEqual(invalid.read_bytes(), broken)
+        self.assertIn(b"posts: [", self.path.read_bytes())
+        self.assertEqual(self.run_wizard(str(self.root / "missing"))[0], 1)
+        self.assertEqual(self.run_wizard("")[0], 130)
+
+    def test_wizard_rejects_link_root_without_resolving(self):
+        actual = self.path.parent
+        data = legacy([("title", "id", {}, "body")]).encode()
+        self.path.write_bytes(data)
+        link = self.root / "link"
+        try:
+            link.symlink_to(actual, target_is_directory=True)
+        except OSError:
+            self.skipTest("symlinks unavailable")
+        self.assertEqual(self.run_wizard(str(link))[0], 1)
+        self.assertEqual(self.path.read_bytes(), data)
 
     def rows(self, path=None, place="public"):
         reader = posts._FileReader({"teams": "public", "mail": "public"})

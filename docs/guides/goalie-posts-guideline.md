@@ -84,6 +84,8 @@ posts: [{"id":"p1","posted_at":"2026-12-26T09:00:00+09:00","author":"田中","ch
 
 集約側のコードを書き出しガイドラインに合わせて変更し、取得と集約の定期実行を止め、元のフォルダをアクセス権の変わらない場所にバックアップしたうえで、既存ファイルを変換する。変換中は同じフォルダに一時ファイルが置かれるため、非共有の内容はフォルダ自体のアクセス権が非共有であることを確認する（個別ファイルの ACL だけに頼らない）。通常の goalie 取り込みは今後も読み取り専用。
 
+ウィザード（`python tools/goalie/setup_wizard.py`）の開始メニュー **「集約Markdownの旧形式をfrontmatterに変換」** からも実行できる。指定した集約フォルダ配下を再帰確認し、件数を表示してから `y` で適用する。保留ファイルは変更しない。変換処理は次の CLI と共通。
+
 ```sh
 python goalie.py posts migrate --dir C:/work/aggregated
 python goalie.py posts migrate --dir C:/work/aggregated --apply

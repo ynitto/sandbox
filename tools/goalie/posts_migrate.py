@@ -211,15 +211,12 @@ def _replace(path: Path, original: bytes, replacement: bytes, identity):
             temp.unlink(missing_ok=True)
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(prog="goalie posts migrate", description="HTML投稿コメントをfrontmatterへ移行（既定は確認のみ）")
-    parser.add_argument("--dir", "--path", dest="path", required=True, help="集約Markdownの親フォルダ（ハブではない）")
-    parser.add_argument("--apply", action="store_true", help="取得・集約の実行を止めたうえで、同じファイルを原子的に置換")
-    args = parser.parse_args(argv)
-    root = Path(os.path.abspath(args.path))
+def migrate_tree(path, *, apply=False):
+    """Scan the selected folder recursively; return counts, or None for an invalid root."""
+    root = Path(os.path.abspath(path))
     if not _safe(root) or not root.is_dir():
         print("posts migrate: フォルダが無効かリンクです", file=sys.stderr)
-        return 1
+        return None
     changed = skipped = held = 0
     def scan_error(_):
         nonlocal held
@@ -234,11 +231,20 @@ def main(argv=None):
             if replacement is None:
                 skipped += 1
                 continue
-            if args.apply:
+            if apply:
                 _replace(path, original, replacement, identity)
             changed += 1
         except (OSError, ValueError, UnicodeError, RecursionError):
             # Do not print file names or post contents; aggregates may be private.
             held += 1
-    print(f"{'変換済み' if args.apply else '変換候補'}: {changed} / 対象外・移行済み: {skipped} / 保留: {held}")
-    return int(held > 0)
+    print(f"{'変換済み' if apply else '変換候補'}: {changed} / 対象外・移行済み: {skipped} / 保留: {held}")
+    return changed, skipped, held
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="goalie posts migrate", description="HTML投稿コメントをfrontmatterへ移行（既定は確認のみ）")
+    parser.add_argument("--dir", "--path", dest="path", required=True, help="集約Markdownの親フォルダ（ハブではない）")
+    parser.add_argument("--apply", action="store_true", help="取得・集約の実行を止めたうえで、同じファイルを原子的に置換")
+    args = parser.parse_args(argv)
+    result = migrate_tree(args.path, apply=args.apply)
+    return int(result is None or result[2] > 0)
