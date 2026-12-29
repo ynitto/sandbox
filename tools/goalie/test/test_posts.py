@@ -1023,6 +1023,108 @@ body
         self.assertEqual(self.reconcile()[0], 1)
         self.assertIn("再受理候補: 0 件", self.reconcile("--reconcile-scope", "general")[1])
 
+    def test_reconcile_gets_clean_ids_even_when_current_conflict_in_same_scope(self):
+        stamp = "2026-12-19T09:00:00Z"
+        for ident in ("x", "y"):
+            post_file(self.public, f"{ident}.md", id=ident, observed_at=stamp, body="old")
+        self.assertEqual(len(self.load()[0]), 2)
+        for ident in ("x", "y"):
+            post_file(self.public, f"{ident}.md", id=ident, observed_at=stamp, body="new")
+        post_file(self.public, "x-copy.md", id="x", observed_at=stamp, body="other")
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        before = ledger.read_bytes()
+        code, output = self.reconcile()
+        self.assertEqual(code, 0, output)
+        self.assertIn("同一版の競合: 1 件", output)
+        self.assertIn("再受理候補: 1 件", output)
+        self.assertEqual(ledger.read_bytes(), before)
+        token = output.split("確認番号: ")[1].splitlines()[0]
+        self.assertEqual(self.reconcile("--confirm-reconcile", token)[0], 0)
+        rows, warnings = self.load()
+        self.assertEqual([r["external_id"] for r in rows], ["y"])
+        self.assertTrue(any(w["kind"] == "conflict" and w.get("other_path") for w in warnings))
+        self.assertEqual(json.loads(ledger.read_text())["versions"]["teams:general:x"],
+                         json.loads(before)["versions"]["teams:general:x"])
+
+    def test_reconcile_can_skip_broken_or_missing_scopes_and_other_sources(self):
+        stamp = "2026-12-19T09:00:00Z"
+        for ident in ("clean", "broken", "missing"):
+            post_file(self.public, f"{ident}.md", id=ident, scope=ident, observed_at=stamp, body="old")
+        post_file(self.public, "mail.md", id="m", source="mail", observed_at=stamp)
+        self.assertEqual(len(self.load()[0]), 4)
+        for ident in ("clean", "broken"):
+            post_file(self.public, f"{ident}.md", id=ident, scope=ident, observed_at=stamp, body="new")
+        (self.public / "missing.md").unlink()
+        # 集約を読めない別 scope のファイルと別ソースのファイル。全体を止めず該当範囲のみ保留。
+        bad = post_file(self.public, "bad.md", id="bad", scope="broken", count=2, observed_at=stamp)
+        post_file(self.public, "badmail.md", id="badmail", source="mail", count=2, observed_at=stamp)
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        old = json.loads(ledger.read_text())
+        code, out = self.reconcile()
+        self.assertEqual(code, 0, out)
+        self.assertIn("再受理候補: 1 件", out)
+        self.assertIn(str(bad), out)
+        self.assertIn("集約欠落: 1 件", out)
+        self.assertNotIn("badmail.md", out)
+        token = out.split("確認番号: ")[1].splitlines()[0]
+        code, out = self.reconcile("--confirm-reconcile", token)
+        self.assertEqual(code, 0, out)
+        new = json.loads(ledger.read_text())
+        for ident in ("broken", "missing"):
+            key = f"teams:{ident}:{ident}"
+            self.assertEqual(new["versions"][key], old["versions"][key])
+        self.assertNotEqual(new["versions"]["teams:clean:clean"]["hash"], old["versions"]["teams:clean:clean"]["hash"])
+
+    def test_reconcile_invalid_post_in_same_scope_keeps_other_candidate(self):
+        stamp = "2026-12-19T09:00:00Z"
+        for ident in ("x", "y"):
+            post_file(self.public, f"{ident}.md", id=ident, observed_at=stamp, body="old")
+        self.load()
+        post_file(self.public, "x.md", id="x", observed_at=stamp, body="new", author="")
+        post_file(self.public, "y.md", id="y", observed_at=stamp, body="new")
+        code, out = self.reconcile()
+        self.assertEqual(code, 0, out)
+        self.assertIn("保留投稿: 1 件", out)
+        self.assertIn("保留範囲: 0 件", out)
+        self.assertIn("再受理候補: 1 件", out)
+        self.assertIn("author がありません", out)
+
+    def test_reconcile_unknown_scope_displays_blocker_and_changes_nothing(self):
+        stamp = "2026-12-19T09:00:00Z"
+        post_file(self.public, "a.md", id="x", observed_at=stamp)
+        self.load()
+        post_file(self.public, "a.md", id="x", observed_at=stamp, body="new")
+        bad = self.private / "unknown.md"
+        bad.write_text("not a valid aggregate", encoding="utf-8")
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        before = ledger.read_bytes()
+        code, out = self.reconcile()
+        self.assertEqual(code, 1, out)
+        self.assertIn(str(bad), out)
+        self.assertIn("取得範囲を特定できない", out)
+        self.assertNotIn("確認番号:", out)
+        self.assertEqual(ledger.read_bytes(), before)
+
+    def test_check_summarizes_ledger_conflicts_but_preserves_reading_errors(self):
+        stamp = "2026-12-19T09:00:00Z"
+        for i in range(12):
+            post_file(self.public, f"{i}.md", id=str(i), observed_at=stamp)
+        self.load()
+        for i in range(12):
+            post_file(self.public, f"{i}.md", id=str(i), observed_at=stamp, body="changed")
+        bad = self.public / "bad.md"
+        bad.write_text("not an aggregate", encoding="utf-8")
+        code, out = self.check_output()
+        self.assertEqual(code, 1)
+        self.assertIn("版台帳との比較）: 12 件", out)
+        self.assertIn(str(bad), out)
+        self.assertLessEqual(out.count("前回受理した版台帳との比較"), 4)
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            self.assertEqual(posts.main(["check", "--dir", str(self.hub), "--all-warnings"]), 1)
+        self.assertEqual(out.getvalue().count("前回受理した版台帳との比較"), 12)
+        self.assertIn(str(bad), out.getvalue())
+
     def test_conflict_warning_is_only_for_latest_rank_independent_of_scan_order(self):
         old = "2026-12-19T09:00:00Z"
         new = "2026-12-19T10:00:00Z"
