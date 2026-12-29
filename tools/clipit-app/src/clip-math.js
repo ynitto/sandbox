@@ -7,7 +7,17 @@ const missing = /^(?:N\/?A|NULL|[—–−-])$/i;
 const decimalPattern = /^([+-]?)(\d+(?:\.\d*)?|\.\d+)(?:e([+-]?\d+))?$/i;
 const pow10 = (exponent) => 10n ** BigInt(exponent);
 
+// NFKC alone would read "10²" as 102 and "①100" as 1100. A superscript is a power; other such symbols are refused.
+const SUPERSCRIPT = /[⁰¹²³⁴-⁹⁺⁻]+/g;
+const NUMBER_SYMBOL = /[\p{No}⁺⁻]/u;
+function normalizeExpression(expression) {
+  const text = expression.trim().replace(SUPERSCRIPT, (power) => `^(${power.normalize("NFKC")})`);
+  if (NUMBER_SYMBOL.test(text)) throw new Error("使用できない文字があります。");
+  return text.normalize("NFKC");
+}
+
 function decimal(text) {
+  if (NUMBER_SYMBOL.test(text)) return null;
   let s = text.trim().normalize("NFKC").replaceAll("−", "-");
   if (/^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(s)) s = s.replaceAll(",", "");
   const m = decimalPattern.exec(s);
@@ -28,7 +38,7 @@ function stringify(integer, scale = 0) {
 }
 
 function evaluateForDisplay(expression) {
-  const normalized = expression.trim().normalize("NFKC").replaceAll("−", "-");
+  const normalized = normalizeExpression(expression).replaceAll("−", "-");
   if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(normalized) && !/^[+-]?0\d/.test(normalized)) {
     const literal = decimal(normalized);
     if (literal) return stringify(literal.integer, literal.scale);
@@ -187,15 +197,15 @@ function analyzeClipboardMath(text, requestedHeader) {
   const trimmed = text.trim();
   // Preserve dates, months, postal codes and phone numbers as ordinary clips rather than minus expressions.
   if (!/[\r\n\t]/.test(trimmed) && trimmed.length <= 500) {
-    const expression = trimmed.normalize("NFKC");
-    if (!/^pi$/i.test(expression) && !/^\d{2,4}[-/]\d{1,2}[-/]\d{1,4}$/.test(expression) &&
-        !/^\d{1,2}([-/])\d{1,2}\1\d{4}$/.test(expression) && !/^\+\d{1,3}(?:-\d{1,4}){1,3}-\d{4}$/.test(expression) &&
-        !/^0\d{1,3}-\d{1,4}-\d{3,4}$/.test(expression) &&
-        !/^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])$/.test(expression) && !/^\d{3}-\d{4}$/.test(expression)) {
-      try {
+    try {
+      const expression = normalizeExpression(trimmed);
+      if (!/^pi$/i.test(expression) && !/^\d{2,4}[-/]\d{1,2}[-/]\d{1,4}$/.test(expression) &&
+          !/^\d{1,2}([-/])\d{1,2}\1\d{4}$/.test(expression) && !/^\+\d{1,3}(?:-\d{1,4}){1,3}-\d{4}$/.test(expression) &&
+          !/^0\d{1,3}-\d{1,4}-\d{3,4}$/.test(expression) &&
+          !/^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])$/.test(expression) && !/^\d{3}-\d{4}$/.test(expression)) {
         return { kind: "expression", expression, value: evaluateForDisplay(expression) };
-      } catch {}
-    }
+      }
+    } catch {}
   }
 
   let rows;

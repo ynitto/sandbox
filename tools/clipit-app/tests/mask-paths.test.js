@@ -57,6 +57,25 @@ test("only text that likely holds a key, password or card number is marked", () 
   }
 });
 
+test("camelCase credential names are hidden like snake_case ones", () => {
+  for (const [source, expected] of [
+    ['{"accessToken":"abcd1234","n":1}', '{"accessToken":"[キー1]","n":1}'],
+    ["clientSecret: abcd1234", "clientSecret: [キー1]"],
+    ["dbPassword=abcd1234", "dbPassword=[キー1]"],
+    ["awsSecretAccessKey=abcd1234", "awsSecretAccessKey=[キー1]"],
+    ["myApiKey=abcd1234 oauth2Token=efgh5678", "myApiKey=[キー1] oauth2Token=[キー2]"],
+    ["AWSSecretKey=abcd1234", "AWSSecretKey=[キー1]"],
+    ["PassWord=abcd1234", "PassWord=[キー1]"],
+  ]) {
+    assert.equal(maskSecrets(source), expected, source);
+    assert.equal(hasSecret(source), true, source);
+  }
+  for (const text of ["maxTokens: 4096", "mytoken=abcd1234", "MYTOKEN=abcd1234", "accessToken = getToken2()"]) {
+    assert.equal(hasSecret(text), false, text);
+  }
+  assert.equal(maskSecrets("maxTokens: 4096"), "maxTokens: 4096");
+});
+
 test("long input is masked quickly", () => {
   const started = Date.now();
   for (const text of ["a".repeat(300_000), "0".repeat(300_000), "a.".repeat(100_000), "1-".repeat(100_000), "a:".repeat(100_000),

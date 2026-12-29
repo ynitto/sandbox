@@ -478,6 +478,15 @@ def saved_today(hub: Path) -> dict | None:
     return {"today_pilot": data["today_pilot"]} if "today_pilot" in data else {}
 
 
+def auto_update_on(hub: Path) -> bool:
+    """goalie.json で Git からの自動更新を有効にしているか（stages と同じ判定。読めなければ無効とみなす）。"""
+    try:
+        update = read_object(hub / GOALIE_CONFIG, {}).get("auto_update")
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(update, dict) and update.get("enabled") is True
+
+
 def today_active(block) -> bool:
     return isinstance(block, dict) and block.get("enabled") is True and block.get("private_hub") is True
 
@@ -1131,6 +1140,8 @@ class Wizard:
         while True:
             self.resolve_settings()
             vault = self.select_obsidian_vault()
+            # 更新元が要るのは自動更新を使うときだけ。使わない人や ZIP で入手した人は、未選択のまま進める。
+            needs_source = self.update_source is None and auto_update_on(self.hub)
             sync = f"{self.sync.as_posix()}（{self.sources['sync']}）" if self.sync else "未定（仮置き）"
             if self.sync:
                 missing = [name for name in SYNC_DIRS if not (self.sync / name).is_dir()]
@@ -1142,7 +1153,8 @@ class Wizard:
                 "root_dir": self.root.as_posix(), "hub": self.hub.as_posix(),
                 "artifacts": self.artifacts.as_posix(), "roots": ", ".join(self.requested_roots),
                 "update_source": (self.update_source.as_posix() if self.update_source
-                                  else "未選択（選んでください）"),
+                                  else "未選択（選んでください）" if needs_source
+                                  else "未選択（自動更新を使うときに選択）"),
                 "sync": sync, "dagu": self.dagu.as_posix(), "stay": self.stay_label(),
                 "obsidian": vault.as_posix() if vault else "未選択（選んでください）",
                 "wiki_dir": self.wiki_dir,
@@ -1216,7 +1228,7 @@ class Wizard:
                     print(f"  {'、'.join(cli)} は CLI も導入・更新します（npm / PyPI）。")
             if vault is None:
                 print(f"Obsidian の vault を {item('obsidian')} で選んでください。")
-            if self.update_source is None:
+            if needs_source:
                 print(f"更新元のフォルダを {item('update_source')} で選んでください。")
             for root, hook in self.existing_goalie_hooks():
                 print(f'  既存フック: {hook.as_posix()}。goalie が置いたものは新しい内容に更新し、'
@@ -1231,7 +1243,7 @@ class Wizard:
                 if vault is None:
                     print(f"Obsidian の vault を {item('obsidian')} で選んでください。")
                     continue
-                if self.update_source is None:
+                if needs_source:
                     print(f"更新元のフォルダを {item('update_source')} で選んでください。")
                     continue
                 if not self.read_only:
