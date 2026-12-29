@@ -1125,6 +1125,128 @@ body
         self.assertEqual(out.getvalue().count("前回受理した版台帳との比較"), 12)
         self.assertIn(str(bad), out.getvalue())
 
+    def test_reconcile_older_accepts_only_confirmed_version_and_keeps_high_watermark(self):
+        high = "2026-12-19T10:00:00Z"
+        low = "2026-12-18T10:00:00Z"
+        newer = "2026-12-20T10:00:00Z"
+        old_file = post_file(self.private, "x.md", id="x", observed_at=high,
+                             visibility="private", body="old high")
+        post_file(self.public, "mail.md", id="m", source="mail", observed_at=high)
+        self.load()
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        original = json.loads(ledger.read_text())
+        old_file.unlink()
+        file = post_file(self.public, "x.md", id="x", observed_at=low, body="rebuilt")
+        post_file(self.public, "mail.md", id="m", source="mail", observed_at=low, body="older different")
+        rows, warnings = self.load()
+        self.assertEqual(rows, [])
+        self.assertEqual(len([w for w in warnings if w["kind"] == "stale"]), 2)
+        before = ledger.read_bytes()
+        self.assertIn("古い版 1 件は対象外", self.reconcile()[1])
+        code, out = self.reconcile("--reconcile-older")
+        self.assertEqual(code, 0, out)
+        self.assertIn("うち古い版: 1 件", out)
+        token = out.split("確認番号: ")[1].splitlines()[0]
+        self.assertEqual(ledger.read_bytes(), before)
+        self.assertEqual(self.reconcile("--confirm-reconcile", token)[0], 1)  # older flag is pinned too
+        self.assertEqual(ledger.read_bytes(), before)
+        self.assertEqual(self.reconcile("--reconcile-older", "--confirm-reconcile", token)[0], 0)
+        rows, warnings = self.load()
+        self.assertEqual([(r["external_id"], r["body"], r["visibility"]) for r in rows], [("x", "rebuilt", "private")])
+        self.assertEqual(posts.model_items(self.hub), [])
+        current = json.loads(ledger.read_text())["versions"]
+        key = "teams:general:x"
+        self.assertEqual(current[key]["rank"], original["versions"][key]["rank"])
+        self.assertLess(current[key]["reaccepted_rank"], current[key]["rank"])
+        self.assertEqual(current["mail:general:m"], original["versions"]["mail:general:m"])
+        self.assertIn("再受理候補: 0 件", self.reconcile("--reconcile-older")[1])
+        # 以前の高い版がもう一度届いても採用しない。違う同じ低い版も勝手に採用しない。
+        post_file(self.public, "x.md", id="x", observed_at=high, body="old high")
+        self.assertEqual(self.load()[0], [])
+        self.assertTrue(any(w["kind"] == "stale" and w["identity"] == key for w in self.load()[1]))
+        post_file(self.public, "x.md", id="x", observed_at=low, body="different")
+        self.assertEqual(self.load()[0], [])
+        self.assertTrue(any(w["kind"] == "conflict" and w["identity"] == key for w in self.load()[1]))
+        post_file(self.public, "x.md", id="x", observed_at=low, body="rebuilt")
+        self.assertEqual(self.load()[0][0]["body"], "rebuilt")
+        # 本物の新しい版で例外を解除し、旧版は再び通常どおり拒否する。
+        post_file(self.public, "x.md", id="x", observed_at=newer, body="new")
+        self.assertEqual(self.load()[0][0]["body"], "new")
+        self.assertNotIn("reaccepted_rank", json.loads(ledger.read_text())["versions"][key])
+        post_file(self.public, "x.md", id="x", observed_at=low, body="rebuilt")
+        self.assertEqual(self.load()[0], [])
+
+    def test_reconcile_older_never_revives_deleted_or_accepts_older_tombstone(self):
+        high = "2026-12-19T10:00:00Z"
+        low = "2026-12-18T10:00:00Z"
+        post_file(self.public, "dead.md", id="dead", observed_at=high, deleted=True, body="")
+        post_file(self.public, "live.md", id="live", observed_at=high)
+        self.assertEqual(len(self.load()[0]), 2)
+        post_file(self.public, "dead.md", id="dead", observed_at=low, body="resurrect")
+        post_file(self.public, "live.md", id="live", observed_at=low, deleted=True, body="")
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        before = ledger.read_bytes()
+        code, out = self.reconcile("--reconcile-older")
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("確認番号:", out)
+        self.assertEqual(ledger.read_bytes(), before)
+
+    def test_older_identical_content_is_read_without_resetting_highest_rank(self):
+        high = "2026-12-19T10:00:00Z"
+        low = "2026-12-18T10:00:00Z"
+        post_file(self.public, "x.md", id="x", observed_at=high)
+        self.load()
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        before = json.loads(ledger.read_text())["versions"]
+        post_file(self.public, "x.md", id="x", observed_at=low)
+        rows, warnings = self.load()
+        self.assertEqual(len(rows), 1)
+        self.assertFalse([w for w in warnings if w["kind"] == "stale"])
+        self.assertEqual(json.loads(ledger.read_text())["versions"], before)
+        self.assertIn("再受理候補: 0 件", self.reconcile("--reconcile-older")[1])
+
+    def test_reconcile_older_confirmation_refuses_changed_snapshot_and_hash_migration_keeps_ceiling(self):
+        high = "2026-12-19T10:00:00Z"
+        low = "2026-12-18T10:00:00Z"
+        post_file(self.public, "x.md", id="x", observed_at=high, body="old high")
+        self.load()
+        post_file(self.public, "x.md", id="x", observed_at=low, body="new")
+        code, out = self.reconcile("--reconcile-older")
+        self.assertEqual(code, 0, out)
+        token = out.split("確認番号: ")[1].splitlines()[0]
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        before = ledger.read_bytes()
+        post_file(self.public, "x.md", id="x", observed_at=low, body="changed before apply")
+        self.assertEqual(self.reconcile("--reconcile-older", "--confirm-reconcile", token)[0], 1)
+        self.assertEqual(ledger.read_bytes(), before)
+        _, out = self.reconcile("--reconcile-older")
+        token = out.split("確認番号: ")[1].splitlines()[0]
+        self.assertEqual(self.reconcile("--reconcile-older", "--confirm-reconcile", token)[0], 0)
+        record = json.loads(ledger.read_text())
+        record["hash_version"] = 1
+        ledger.write_text(json.dumps(record))
+        post_file(self.public, "x.md", id="x", observed_at=high, body="old high")
+        rows, warnings = self.load()
+        self.assertEqual(rows, [])
+        self.assertTrue(any(w["kind"] == "stale" for w in warnings))
+        migrated = json.loads(ledger.read_text())
+        self.assertEqual(migrated["versions"]["teams:general:x"], record["versions"]["teams:general:x"])
+
+    def test_check_summarizes_old_versions(self):
+        for i in range(12):
+            post_file(self.public, f"{i}.md", id=str(i), observed_at="2026-12-19T09:00:00Z")
+        self.load()
+        for i in range(12):
+            post_file(self.public, f"{i}.md", id=str(i), observed_at="2026-12-18T09:00:00Z", body="older different")
+        code, out = self.check_output()
+        self.assertEqual(code, 1)
+        self.assertIn("古い版を無視しました: 12 件", out)
+        self.assertLessEqual(out.count("古い版を無視しました"), 4)
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            self.assertEqual(posts.main(["check", "--dir", str(self.hub), "--all-warnings"]), 1)
+        self.assertEqual(out.getvalue().count("古い版を無視しました"), 12)
+
     def test_conflict_warning_is_only_for_latest_rank_independent_of_scan_order(self):
         old = "2026-12-19T09:00:00Z"
         new = "2026-12-19T10:00:00Z"
