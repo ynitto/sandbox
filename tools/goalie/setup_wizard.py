@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace as replaced
 from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -275,6 +276,39 @@ def same_bytes(source: Path, destination: Path) -> bool:
         return destination.read_bytes() == source.read_bytes()
     except OSError:
         return False
+
+
+def skill_history(source: Path) -> set[str]:
+    """同じパスの直近 200 版をまとめて読む。履歴が取れないときは控えを優先する。"""
+    def git(*args: str, data: bytes | None = None) -> bytes:
+        return subprocess.run(["git", *args], cwd=source.parent, input=data, capture_output=True,
+                              check=True, timeout=10).stdout
+
+    try:
+        if "\n" in source.name:  # cat-file --batch の入力は 1 行 1 件。
+            return set()
+        commits = git("--literal-pathspecs", "log", "-n", "200", "--format=%H", "--", source.name).splitlines()
+        if not commits:
+            return set()
+        requests = b"".join(commit + b":./" + os.fsencode(source.name) + b"\n"
+                            for commit in commits)
+        blobs = io.BytesIO(git("cat-file", "--batch", data=requests))
+        digests = set()
+        for _ in commits:
+            header = blobs.readline()
+            if header.endswith(b" missing\n"):  # 削除された版
+                continue
+            _, kind, size = header.split()
+            content = blobs.read(int(size))
+            if kind != b"blob" or blobs.read(1) != b"\n":
+                return set()
+            try:
+                digests.add(content_digest(content.decode("utf-8")))
+            except UnicodeDecodeError:
+                continue
+        return digests
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return set()
 
 
 def replace_copy(source: Path, destination: Path) -> None:
@@ -840,6 +874,9 @@ class Wizard:
         # 端末で対話できるときだけ確認画面を出す。ほかは渡された値・前回の値・既定値で進める。
         self.confirming = not getattr(args, "yes", False) and interactive()
         self.lines: list[str] = []
+        self.skill_versions: dict[Path, set[str]] = {}
+        self.skill_backups = 0
+        self.skill_backup_failures = 0
         self.remaining: list[str] = []
         self.picked: dict[str, str | None] = {}
         self.picked_names: dict[str, list[str]] = {}
@@ -2471,14 +2508,51 @@ class Wizard:
             check_skill_directory(path)
         return ready
 
-    def copy_skill(self, source: Path, destination: Path) -> bool:
+    def backup_skill_file(self, source: Path, target: Path, skills_dir: Path) -> None:
+        content = target.read_bytes()
+        try:
+            digest = content_digest(content.decode("utf-8"))
+        except UnicodeDecodeError:
+            digest = None
+        if digest is not None:
+            if source not in self.skill_versions:
+                self.skill_versions[source] = skill_history(source)
+            if digest in self.skill_versions[source]:
+                return
+
+        folder = skills_dir.parent / "skill-backups"
+        self.skill_directory(folder)
+        for part in target.parent.relative_to(skills_dir).parts:
+            folder /= part
+            self.skill_directory(folder)
+        fingerprint = hashlib.sha256(content).hexdigest()[:12]
+        backup = folder / f"{target.name}.{fingerprint}.bak"
+        try:
+            output = backup.open("xb")
+        except FileExistsError:
+            # 短いハッシュの衝突や書きかけの控えを同一視しない。
+            if not stat.S_ISREG(backup.lstat().st_mode) or backup.read_bytes() != content:
+                raise ValueError(f"既存の控えを確認してください ({backup})")
+        else:
+            try:
+                with output:
+                    output.write(content)
+            except (OSError, KeyboardInterrupt):
+                # 書きかけの控えを残すと次回も更新が止まるため消す。
+                backup.unlink(missing_ok=True)
+                raise
+        self.skill_backups += 1
+
+    def copy_skill(self, source: Path, destination: Path, skills_dir: Path | None = None) -> bool:
+        if skills_dir is None:
+            skills_dir = destination.parent
         ready = self.skill_directory(destination)
         for item in sorted(source.iterdir()):
             if item.name == "__pycache__" or item.is_symlink():
                 continue
             target = destination / item.name
             if item.is_dir():
-                present = self.copy_skill(item, target)
+                present = self.copy_skill(item, target, skills_dir)
             else:
                 info = path_stat(target)
                 if info is not None and not stat.S_ISREG(info.st_mode):
@@ -2488,7 +2562,13 @@ class Wizard:
                     if info is None:
                         copy_missing(item, target)
                     else:
-                        replace_copy(item, target)
+                        try:
+                            self.backup_skill_file(item, target, skills_dir)
+                        except (OSError, ValueError) as exc:
+                            self.skill_backup_failures += 1
+                            self.note(f"{target} の控えを保存できず、上書きを見送りました（{exc}）。", alert=True)
+                        else:
+                            replace_copy(item, target)
             ready = present and ready
         return ready
 
@@ -2663,16 +2743,23 @@ class Wizard:
             self.note(f"{agent / 'skill-registry.json'} にナレッジ設定の不足分を補います。")
         ready = self.skill_directory(knowledge)
         registry_statuses = []
+        self.skill_backup_failures = 0
+        self.skill_versions.clear()
         for agent in self.skill_homes.values():
             self.skill_directory(agent)
             skills_dir = agent / "skills"
             self.skill_directory(skills_dir)
+            self.skill_backups = 0
             for name in skills:
+                failures = self.skill_backup_failures
                 if not self.copy_skill(source / name, skills_dir / name):
                     ready = False
-                    self.note(f"{skills_dir / name} を{'導入・更新します' if preview else '導入・更新しました'}。")
+                    if self.skill_backup_failures == failures:
+                        self.note(f"{skills_dir / name} を{'導入・更新します' if preview else '導入・更新しました'}。")
+            if self.skill_backups:
+                self.note(f"未知の差分 {self.skill_backups} 件を {agent / 'skill-backups'} に控えました。")
             registry_statuses.append(self.configure_skill_registry(agent / "skill-registry.json", defaults, preview))
-        if "要確認" in registry_statuses:
+        if self.skill_backup_failures or "要確認" in registry_statuses:
             return "要確認"
         if self.read_only and (not ready or any(status != "済" for status in registry_statuses)):
             return "未設定"

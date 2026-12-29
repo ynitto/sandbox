@@ -1328,6 +1328,92 @@ for name in sys.argv[5:]:
             wizard.install_external_skills()
         run.assert_not_called()
 
+    def skill_pair(self):
+        source = self.root / "repo/.github/skills/sample"
+        target = self.home / ".copilot/skills/sample"
+        source.mkdir(parents=True)
+        target.mkdir(parents=True)
+        (source / "SKILL.md").write_bytes(b"new\n")
+        return source, target, self.home / ".copilot/skill-backups"
+
+    def test_copy_skill_recognizes_history_with_different_newlines(self):
+        source, target, backups = self.skill_pair()
+        repo = self.root / "repo"
+
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.com",
+                            "-c", "commit.gpgsign=false", *args], cwd=repo, check=True, capture_output=True)
+
+        git("init")
+        for version in (b"old\ntext\n", b"new\n"):
+            (source / "SKILL.md").write_bytes(version)
+            git("add", ".")
+            git("commit", "-m", "version")
+        wizard = setup_wizard.Wizard()
+        with patch.object(setup_wizard, "skill_history", wraps=setup_wizard.skill_history) as history:
+            for ending in (b"\n", b"\r\n", b"\r"):
+                (target / "SKILL.md").write_bytes(b"old\ntext\n".replace(b"\n", ending))
+                self.assertFalse(wizard.copy_skill(source, target))
+                self.assertEqual((target / "SKILL.md").read_bytes(), b"new\n")
+                self.assertFalse(backups.exists())
+            history.assert_called_once_with(source / "SKILL.md")
+        (target / "SKILL.md").write_bytes(b"edited\r\n")
+        wizard.copy_skill(source, target)
+        self.assertEqual(next(backups.rglob("*.bak")).read_bytes(), b"edited\r\n")
+
+    def test_copy_skill_without_git_backs_up_once_before_replacing(self):
+        source, target, backups = self.skill_pair()
+        for folder in (source, target):
+            (folder / "scripts").mkdir()
+        (source / "scripts/run.py").write_bytes(b"new")
+        edited = target / "scripts/run.py"
+        edited.write_bytes(b"edited\r\n")
+        wizard = setup_wizard.Wizard()
+        wizard.read_only = True
+        with patch.object(subprocess, "run") as run:
+            self.assertFalse(wizard.copy_skill(source, target))
+            run.assert_not_called()
+        self.assertFalse(backups.exists())
+        self.assertEqual(edited.read_bytes(), b"edited\r\n")
+        wizard.read_only = False
+        replace = setup_wizard.replace_copy
+
+        def check_backup(item, path):
+            saved, = (backups / "sample/scripts").glob("run.py.*.bak")
+            self.assertEqual(saved.read_bytes(), path.read_bytes())
+            replace(item, path)
+
+        with patch.object(subprocess, "run", side_effect=FileNotFoundError), \
+                patch.object(setup_wizard, "replace_copy", side_effect=check_backup):
+            for _ in range(2):
+                edited.write_bytes(b"edited\r\n")
+                wizard.copy_skill(source, target)
+                self.assertEqual(edited.read_bytes(), b"new")
+                self.assertEqual(len(list(backups.rglob("*.bak"))), 1)
+
+    def test_install_skills_reports_backup_failure_and_continues(self):
+        wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
+        wizard.resolve_settings()
+        wizard.runner = runner
+        agent = self.home / ".copilot"
+        folder = agent / "skills/git-skill-manager"
+        folder.mkdir(parents=True)
+        manifest = folder / "SKILL.md"
+        manifest.write_bytes(b"edited")
+        backups = agent / "skill-backups"
+        backups.write_bytes(b"blocked")
+        screen = io.StringIO()
+        with patch.object(setup_wizard, "skill_history", return_value=set()), redirect_stdout(screen):
+            self.assertEqual(wizard.install_skills(), "要確認")
+            self.assertEqual(manifest.read_bytes(), b"edited")
+            self.assertTrue((folder / "scripts/registry.py").is_file())
+            self.assertIn("上書きを見送りました", screen.getvalue())
+            self.assertIn("上書きを見送りました", "\n".join(wizard.lines))
+            backups.unlink()
+            self.assertEqual(wizard.install_skills(), "済")
+            self.assertIn(f"未知の差分 1 件を {backups}", "\n".join(wizard.lines))
+            self.assertEqual(next(backups.rglob("*.bak")).read_bytes(), b"edited")
+
     def test_local_skills_include_copilot_dependencies_and_selected_skills(self):
         with patch.object(shutil, "which", return_value=None):
             wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
