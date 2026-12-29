@@ -690,18 +690,24 @@ def _comment_starts(body: str):
     return lines, starts, valid
 
 
-def _fences_closed(lines):
-    fence = ""
-    for line in lines:
+def _unclosed_fence(lines):
+    """最後まで閉じなかったフェンスの開始位置と記号。補完と読み取りで同じ規則を使う。"""
+    opening = None
+    for number, line in enumerate(lines):
         match = FENCE.match(line)
         if not match:
             continue
-        if fence:
+        if opening:
+            fence = opening[1]
             if match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip():
-                fence = ""
+                opening = None
         elif not (match[1][0] == "`" and "`" in match[2]):
-            fence = match[1]
-    return not fence
+            opening = number, match[1]
+    return opening
+
+
+def _fences_closed(lines):
+    return _unclosed_fence(lines) is None
 
 
 def _comment_sections(body: str) -> tuple[list[tuple[str, dict, str]], bool]:

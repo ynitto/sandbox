@@ -719,7 +719,7 @@ MODES = (
     ("wiki-migrate", "Wiki の移行・保存先変更"),
     ("approve-checks", "検査・設定コマンドを承認・登録する"),
     ("legacy", "旧設定・旧経路の点検と削除"),
-    ("posts-normalize", "集約MarkdownのBOM除去・改行LF統一"),
+    ("posts-normalize", "集約Markdownの正規化（BOM・LF・コードフェンス）"),
 )
 # 確認画面の項目の並び。番号はここから決まり、案内の文もこの番号を使う。
 GROUPS = (
@@ -3347,7 +3347,7 @@ def normalize_aggregate_posts() -> int:
         return 130
     root = Path(answer).expanduser().absolute()
     print(f"対象フォルダ: {root}")
-    print("配下のMarkdownのBOMと改行を再帰的に確認します（保護対象のパス・リンクは除外）。")
+    print("配下のMarkdownのBOM・改行・未終端コードフェンスを再帰的に確認します（保護対象のパス・リンクは除外）。")
     preview = posts_normalize.normalize_tree(root)
     if preview is None:
         return 1
@@ -3366,7 +3366,7 @@ def normalize_aggregate_posts() -> int:
     if result is None or result[2]:
         print("保留があります。元のファイル・控えを確認してください。")
         return 1
-    print("変換が完了しました。BOMと改行以外の内容は変更していません。集約処理を再開できます。")
+    print("変換が完了しました。BOM・改行・安全な末尾のコードフェンス補完以外は変更していません。集約処理を再開できます。")
     return 0
 
 

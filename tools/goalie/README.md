@@ -735,10 +735,11 @@ python goalie.py posts format
 
 [読み取り仕様](setup_assets/posts-format.md) と [書き出し・運用ガイド](../../docs/guides/goalie-posts-guideline.md) を参照してください。HTML コメント形式、frontmatter 配列、単一投稿、属性行形式をそのまま読みます。投稿の必須は ID・日時・本文（明示削除は例外）、author は省略・空値でも警告しません。
 
-ウィザードの開始メニュー **「集約MarkdownのBOM除去・改行LF統一」**、または次のCLIは、指定フォルダ配下のMarkdownのUTF-8 BOMを除き、CRLF/CRをLFへ統一するだけです。投稿メタデータの形式変換は廃止しました。
+ウィザードの開始メニュー **「集約Markdownの正規化（BOM・LF・コードフェンス）」**、または次のCLIは、指定フォルダ配下のMarkdownのUTF-8 BOMを除き、CRLF/CRをLFへ統一し、未終端のコードフェンスを確認します。次の投稿境界の候補が無い場合だけ末尾に一致する閉じ記号を追加します。曖昧ならファイル全体を保留します。投稿メタデータの形式変換は廃止しました。
 
 ```sh
 python goalie.py posts normalize --dir C:/work/aggregated         # 再帰的に確認だけ
+python goalie.py posts normalize --dir C:/work/aggregated --details # コードフェンス保留の相対パス・理由
 python goalie.py posts normalize --dir C:/work/aggregated --apply # 明示的に適用
 python goalie.py posts check --dir C:/work/hub
 ```
