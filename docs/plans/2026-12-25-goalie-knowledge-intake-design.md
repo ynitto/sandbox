@@ -58,7 +58,7 @@ goalie      集約マークダウン を読む ─→ 差分検出（ID＋本文
 
 1 ファイル複数投稿（スレッド単位など）と 1 ファイル 1 投稿の 2 形。UTF-8（BOM・CRLF 可）。
 
-ファイルの frontmatter（必須）: `schema_version`・`source`・`scope`・`visibility`（`public` / `private`）。任意で `thread_id`・`channel`・`title`・`observed_at`・`updated_at`・`count`（複数投稿の形式では必須）。
+ファイルの frontmatter（必須）: `schema_version`・`source`・`scope`。任意で `visibility`（`public` / `private`。省略時は置き場所と共有上限に従う）・`thread_id`・`channel`・`title`・`observed_at`・`updated_at`・`count`（複数投稿の形式では必須）。
 
 複数投稿の形では、投稿ごとに `## 見出し` を置き、直後に `key: value` の属性行、空行、本文の順で書く。1 投稿の形では属性を frontmatter に書き、本文はその後ろ。
 
