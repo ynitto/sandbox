@@ -21,7 +21,7 @@ kind・visibility は重複キー・大文字小文字の違うキーで重ね�
 
 check コマンドは警告の一覧の後に書式の棚卸し（inventory。件数・種別・キー名だけ）を出す。
 
-投稿は 3 つの形を読む。
+投稿は 4 つの形を読む。
 1. 1 ファイル複数投稿: コードフェンスの外の「## 見出し」の直後に属性行（key: value）が続く節が 1 投稿。
    属性行の後の空行から次の節の見出しまでが本文。属性行の続かない「## 見出し」、フェンスの中の見出し、
    エスケープした「\\## 見出し」は本文の一部。count と節の数が合わないファイルは丸ごと保留する。
@@ -29,6 +29,7 @@ check コマンドは警告の一覧の後に書式の棚卸し（inventory。�
 3. HTML コメント形式: フェンス外の独立した <!-- post {JSON} --> の行で投稿を区切る。
    直前の #/## 等の見出し（空行可）は題とする。at・share・container・subject は既存属性へ読み替える。
    複数件は count で照合し、1 件では省略可。既存の属性行形式との混在や壊れたコメントは保留する。
+4. 標準形式: frontmatter の posts（JSON 配列）と ## [post:連番] 見出しを照合。
 
 投稿の必須: ID（id・post_id・external_id・message_id）・日時（posted_at・日時）・author・本文
 （deleted: true のときは本文なしでよい）。thread_id・channel・title はファイルの frontmatter から継ぐ。
@@ -78,7 +79,7 @@ POST_KEYS = ("id", "thread_id", "posted_at", "author", "url", "visibility", "del
 VERSION_KEYS = ("observed_at", "updated_at", "edited_at")
 FILE_KEYS = ("schema_version", "source", "scope")
 # frontmatter の任意項目（必須の FILE_KEYS・投稿の属性・版の日時と合わせて「既知のキー」とする。棚卸しで使う）。
-FILE_OPTIONAL_KEYS = ("title", "thread_id", "channel", "updated_at", "count", "kind")
+FILE_OPTIONAL_KEYS = ("title", "thread_id", "channel", "updated_at", "count", "kind", "posts")
 # goalie.json の posts で読むキー。これ以外（旧設定の archive_shared・teams・wiki など）は読まない。
 CONFIG_KEYS = frozenset({"public", "private", "sources", "me", "allow_private_copilot"})
 # 投稿の種類（kind）。KINDS は共有の上限に従う既知の種類。PRIVATE_KINDS（チャット・DM・会議）は既知の集合に
@@ -435,6 +436,9 @@ def _visibility_pair(line: str) -> tuple[str, str] | None:
     return "visibility", _value(match[1]).strip() or "?"
 
 
+_POSTS_LINE = re.compile(r"^(?:posts|\'posts\'|\"posts\")\s*:\s*(.*?)\s*$", re.I)
+
+
 def parse_frontmatter(text: str, *, strict_visibility: bool = False) -> tuple[dict, str]:
     """--- で囲んだ冒頭の key: value（文字列のみ）と本文を返す。閉じていなければ ({}, text)。"""
     lines = text.splitlines(keepends=True)
@@ -446,6 +450,9 @@ def parse_frontmatter(text: str, *, strict_visibility: bool = False) -> tuple[di
             return fields, "".join(lines[number + 1:])
         if strict_visibility and (pair := _visibility_pair(line)):
             _put(fields, *pair)
+            continue
+        if match := _POSTS_LINE.match(line):
+            fields.setdefault("posts", []).append(match[1])
             continue
         match = re.match(r"^([\w-]+)\s*:\s*(.*?)\s*$", line)
         if not match or not match[2]:
@@ -528,6 +535,9 @@ def _normalize(fields: dict) -> dict:
     out = {}
     for name, value in fields.items():
         key = _key(name)
+        if key == "posts":
+            out[key] = value
+            continue
         if key in STRICT_KEYS:
             if picked := strictest(key, out.get(key, ""), value):
                 out[key] = "private" if key == "visibility" and picked.lower() == "private" else picked
@@ -595,6 +605,10 @@ def _comment_fields(line: str) -> tuple[dict, bool] | None:
                          parse_constant=_invalid_json_constant)
     except (ValueError, RecursionError):
         return {}, False
+    return _record_fields(raw)
+
+
+def _record_fields(raw) -> tuple[dict, bool]:
     if not isinstance(raw, _JsonPairs):
         return {}, False
     fields, valid = {}, True
@@ -646,7 +660,7 @@ def _comment_fields(line: str) -> tuple[dict, bool] | None:
     return fields, valid
 
 
-def _comment_sections(body: str) -> tuple[list[tuple[str, dict, str]], bool]:
+def _comment_starts(body: str):
     """コメントの直前の見出し（空行可）と次のコメントまでの原文。閉じていない JSON はファイルを保留する。"""
     lines = body.split("\n")
     starts, last, heading = [], -1, None
@@ -665,11 +679,67 @@ def _comment_sections(body: str) -> tuple[list[tuple[str, dict, str]], bool]:
             heading = (number, match[1])
         elif line.strip():
             heading = None
+    return lines, starts, valid
+
+
+def _comment_sections(body: str) -> tuple[list[tuple[str, dict, str]], bool]:
+    lines, starts, valid = _comment_starts(body)
     sections = []
     for index, (_, cursor, title, fields) in enumerate(starts):
         end = starts[index + 1][0] if index + 1 < len(starts) else len(lines)
         sections.append((title, fields, "\n".join(lines[cursor:end]).strip("\n")))
     return sections, valid
+
+
+# schema_version 1 の標準集約形式。先頭の posts は YAML の flow sequence（JSON 配列）とし、
+# 本文は位置ではなく連番付きの明示的な見出しに対応させる。
+FRONT_SECTION = re.compile(r"^## \[post:([1-9][0-9]*)\](?: (.*))?$")
+
+
+def _front_records(meta: dict) -> tuple[list[dict], bool]:
+    values = meta.get("posts", [])
+    if not isinstance(values, list):
+        return [], False
+    records, valid = [], len(values) == 1
+    for value in values:
+        try:
+            raw = json.loads(value, object_pairs_hook=_JsonPairs, parse_constant=_invalid_json_constant)
+        except (ValueError, RecursionError):
+            valid = False
+            continue
+        if not isinstance(raw, list) or isinstance(raw, _JsonPairs):
+            valid = False
+            continue
+        for row in raw:
+            fields, good = _record_fields(row)
+            records.append(fields)
+            valid = valid and good and bool(fields.get("id"))
+    ids = [r.get("id") for r in records]
+    return records, valid and len(ids) == len(set(ids))
+
+
+def _front_sections(meta: dict, body: str):
+    records, valid = _front_records(meta)
+    lines = body.split("\n")
+    starts = [(n, m) for n, line in _outside_fences(lines) if (m := FRONT_SECTION.fullmatch(line))]
+    valid = valid and len(starts) == len(records) and all(m[1] == str(i) for i, (_, m) in enumerate(starts, 1))
+    # count は配列そのものの件数と区切りの両方で照合。0 件は heartbeat のみ。
+    valid = valid and meta.get("count", str(len(records))) == str(len(records))
+    if not valid:
+        return [], False
+    if not starts and any(line.strip() and not line.startswith("# ") for line in lines):
+        return [], False
+    sections = []
+    for i, ((start, match), fields) in enumerate(zip(starts, records)):
+        end = starts[i + 1][0] if i + 1 < len(starts) else len(lines)
+        sections.append((match[2] or "", fields, "\n".join(lines[start + 1:end]).strip("\n")))
+    return sections, True
+
+
+def _front_ids(meta: dict):
+    records, _ = _front_records(meta)
+    for fields in records:
+        yield from fields.get("_comment_ids", [])
 
 
 def _section_ids(stream):
@@ -906,7 +976,7 @@ BAD_TEXT = re.compile(r"[\x00\udc80-\udcff]")
 
 
 def _hold_private(out: _FileReader, meta: dict, lines) -> None:
-    ids = [meta["id"]] if "id" in meta else _section_ids(lines)
+    ids = chain([meta["id"]] if "id" in meta else _section_ids(lines), _front_ids(meta))
     for ident in ids:
         if not BAD_TEXT.search(ident):
             out.identify(meta, ident)
@@ -985,6 +1055,10 @@ def _check_text(text: str) -> None:
 def _warn_misplaced(path: Path, out: _FileReader, meta: dict, stream, reason: str) -> None:
     """ファイルごと拒否するときも、識別できる投稿は共有側のコピーを保留する。"""
     found = False
+    for ident in _front_ids(meta):
+        out.identify(meta, ident)
+        out.warn("misplaced", path, reason)
+        found = True
     if "id" not in meta:
         for ident in _section_ids(stream):
             out.identify(meta, ident)
@@ -1044,7 +1118,8 @@ def _hold_declared(path: Path, out: _FileReader, meta: dict, folder: str, lines)
     宣言し ID が確定している投稿は、共有側の既存のコピーと派生物を止める対象にする。ID が確定しなければ何もしない。"""
     text = "\n".join(line.rstrip("\r\n") for line in lines if not BAD_TEXT.search(line))
     comments, _ = _comment_sections(text)
-    for heading, fields, _ in _sections(text) + comments:
+    front, _ = _front_records(meta)
+    for heading, fields, _ in _sections(text) + comments + [("", record, "") for record in front]:
         post = _normalize(fields)
         reason = declared_private(meta, post, folder)
         if not reason:
@@ -1080,7 +1155,7 @@ def _read_posts(path: Path, root: Path, place: str, out: _FileReader, raw_meta: 
         if place == "private":
             _hold_private(out, meta, lines)
         out.warn(kind, path, reason)
-        if place == "public" and "id" not in meta:
+        if place == "public" and ("id" not in meta or "posts" in meta):
             # 1 ファイル 1 投稿の宣言は misplaced_reason で判定済み。複数投稿は投稿節の宣言を見る。
             _hold_declared(path, out, meta, folder, lines)
 
@@ -1101,6 +1176,8 @@ def _read_posts(path: Path, root: Path, place: str, out: _FileReader, raw_meta: 
     except UnicodeError:
         if place == "private":
             _hold_private(out, meta, body.splitlines())
+        else:
+            _hold_declared(path, out, meta, folder, body.splitlines())
         raise
     beat = _moment(meta.get("updated_at", ""))
     if beat:
@@ -1114,12 +1191,38 @@ def _read_posts(path: Path, root: Path, place: str, out: _FileReader, raw_meta: 
             "visibility": visibility, "version": meta.get("observed_at") or meta.get("updated_at"),
             "root": str(root), "kind": meta.get("kind", "")}
     count = meta.get("count")
+    if "posts" in meta:
+        sections, valid = _front_sections(meta, body)
+        if not valid or "id" in meta:
+            reject("fields", "frontmatter の posts と本文の連番が一致しません。このファイルは保留します", body.splitlines())
+            return
+        for _, fields, text in sections:
+            post = _normalize(fields)
+            deleted = post.get("deleted", "false").lower()
+            version = next((post[k] for k in VERSION_KEYS if k in post), meta.get("observed_at") or meta.get("updated_at"))
+            moment = post.get("posted_at") or (version if deleted == "true" else "")
+            if (deleted not in ("true", "false") or not _moment(moment or "") or
+                    (version and not _moment(version)) or
+                    (deleted != "true" and (not post.get("author") or not text.strip())) or
+                    post.get("id", "").casefold().replace(" ", "") in UNRESOLVED_IDS or
+                    (deleted != "true" and post.get("status", "").lower() == "removed")):
+                reject("fields", "frontmatter の posts に不完全な投稿があります。このファイルは保留します", body.splitlines())
+                return
+        if not sections and not beat:
+            reject("empty", "0 件の集約には有効な updated_at が必要です", body.splitlines())
+            return
+        for heading, fields, text in sections:
+            _add(out, path, place, base, _normalize(fields), text, heading, heading)
+        return
     if "id" in meta:   # 1 ファイル 1 投稿
         if count is not None and count != "1":
             reject("count", f"count {count[:20]} が 1 投稿のファイルと合いません。このファイルは保留します")
             return
         post = {key: meta[key] for key in POST_KEYS + VERSION_KEYS if key in meta}
         _add(out, path, place, base, post, body.strip("\n"), meta.get("title") or path.stem, "")
+        return
+    if any(FRONT_SECTION.fullmatch(line) for _, line in _outside_fences(body.split("\n"))):
+        reject("fields", "連番付き投稿見出しに対応する frontmatter の posts がありません", body.splitlines())
         return
     sections = _sections(body)
     comments, valid = _comment_sections(body)
@@ -1974,6 +2077,8 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
         visibility_pair = _visibility_pair(line)
         if visibility_pair:
             name, value = visibility_pair
+        elif match := _POSTS_LINE.match(line):
+            name, value = "posts", match[1]
         elif match := FRONT_PAIR.match(line):
             name, value = match.groups()
         else:
@@ -1986,7 +2091,9 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
             unknown[name] += 1   # 名前を出すかは共有区分が決まってから（_name_label）
         # parse_frontmatter と同じ規則（空の値は読まない・visibility・kind は重ねても厳しい方を残す）。
         # 綴りの違うキー（Visibility・Kind など）で重ねた分は _normalize が厳しい方にまとめる。集計に使う欄だけ持つ。
-        if value and key in META_KEYS:
+        if key == "posts":
+            fields.setdefault("posts", []).append(value)
+        elif value and key in META_KEYS:
             _put(fields, name, value if visibility_pair else _value(value))
     else:
         local["shapes"][SHAPES["unclosed"]] += 1
@@ -2006,6 +2113,20 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
         # 読み取りと同じく、共有区分が非共有と分かったファイルの本文（節・属性・投稿）は解析しない。
         local["shapes"][SHAPES["misplaced"]] += 1
         return 0
+    if "posts" in meta:
+        records, valid = _front_records(meta)
+        if not valid:
+            local["shapes"][SHAPES["no_posts"]] += 1
+            return 0
+        # 本文や投稿の属性値は出さない。連番を行単位で照合する。
+        indexes = [m[1] for _, line in _outside_fences(lines) if (m := FRONT_SECTION.fullmatch(line))]
+        if indexes != [str(i) for i in range(1, len(records) + 1)]:
+            local["shapes"][SHAPES["no_posts"]] += 1
+            return 0
+        local["shapes"][SHAPES["multi"] if records else SHAPES["no_posts"]] += 1
+        for record in records:
+            _tally_kind(local, strictest("kind", record.get("kind", ""), meta.get("kind", "")))
+        return len(records)
     sections, section_kinds = 0, Counter()
     run, fence = None, ""
     for line in lines:

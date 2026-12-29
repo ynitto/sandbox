@@ -1,0 +1,1 @@
+- Goalie: 集約Markdownの正規形式を frontmatter の posts 配列＋本文の連番見出しに統一。旧HTML投稿コメントを `goalie posts migrate --dir <集約フォルダ> [--apply]` で再帰移行し、変換前後の投稿ID・版・本文・共有区分を照合。既定は確認のみ、通常の取り込みは読み取り専用。書き出しガイドとウィザード配布も更新。

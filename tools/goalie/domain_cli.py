@@ -8,7 +8,7 @@ import sqlite3
 import sys
 
 ACTIONS = {
-    "posts": ("event", "harvest", "list", "check", "mark", "stats"),
+    "posts": ("event", "harvest", "list", "check", "mark", "stats", "migrate"),
     "knowledge": ("curate", "digest", "audit", "undo", "selfcheck"),
     "goal": ("init", "show", "tick", "act", "review"),
     "work": ("add", "list", "bind", "archive", "check", "resolve-send", "cycle", "pattern"),
@@ -47,7 +47,7 @@ def help_main():
     print("""usage: goalie <command> [options]
 
 管理対象:
-  posts      投稿・出来事（event・harvest・list・check・mark preview/run・stats）
+  posts      投稿・出来事（event・harvest・list・check・mark preview/run・stats・migrate）
   knowledge  ナレッジ（curate・digest・audit・undo・selfcheck）
   proposal   候補・提案の確認と採否
   request    承認済みの依頼
@@ -104,6 +104,9 @@ def main(argv, dispatch):
     if command == "posts stats":
         import feed_events
         return feed_events.main([*path, *rest])
+    if command == "posts migrate":
+        import posts_migrate
+        return posts_migrate.main([*path, *rest])
     if command in ("posts list", "posts check"):
         import posts
         return posts.main([action, *path, *rest])
