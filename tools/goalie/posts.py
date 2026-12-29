@@ -1845,6 +1845,93 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
     return rows, warnings, private_ids
 
 
+def reconcile_versions(hub: Path, source: str, scope: str | None = None, confirm: str | None = None) -> int:
+    """外で再生成した集約を人が正本と確認した場合だけ、同一版の受理ハッシュを更新する。
+    通常の読み取りは引き続き競合を保留する。確認番号は対象と旧・新の版に固定する。
+    """
+    import runner
+    import derivatives
+    hub = Path(hub)
+    source = _source_name(source)
+    if not source:
+        raise ValueError("再受理する source を指定してください")
+    path = hub / ".goalie/discovery/intake-versions.json"
+    with runner.result_export_lock(path.with_suffix(".lock"), blocking=True):
+        ledger = runner.read_export_json(path)
+        if (not isinstance(ledger, dict) or ledger.get("hash_version") != HASH_VERSION
+                or not all(isinstance(ledger.get(k), dict) for k in ("sources", "versions"))):
+            raise ValueError("現行の版台帳を確認できません。通常の posts check を先に実行してください")
+        places = read_roots(hub)
+        if places is None:
+            raise ValueError("集約の置き場所が未設定です")
+        settings = _read_settings(hub)
+        block = read_config(hub)
+        if "intake" in settings or block.keys() - CONFIG_KEYS:
+            raise ValueError("旧設定または未知の posts 設定があります。先に通常の posts check で確認してください")
+        beats, held = {}, {}
+        # キャッシュではなく、今ある集約を毎回直接走査する。
+        items, warnings = read_places(places, beats=beats, held=held, sources=read_sources(block),
+                                      all_private_declared=sources_state(block) == "empty")
+        if held or any(not w.get("heartbeat_only") for w in warnings):
+            raise ValueError("集約自体に保留や読み取りの警告があります。再受理せず通常の posts check で確認してください")
+        for key, parts in ledger["sources"].items():
+            if not isinstance(parts, list) or len(parts) != 3 or not all(isinstance(v, str) for v in parts):
+                raise ValueError("版台帳の取得元が不正です")
+            if (_source_name(parts[1]) == source and (scope is None or parts[2] == scope)
+                    and key not in beats):
+                raise ValueError("対象の取得範囲に未確認の集約があります。再受理しません")
+        versions = ledger["versions"]
+        candidates = {}
+        for item in items:
+            if _source_name(item["source"]) != source or (scope is not None and item["scope"] != scope):
+                continue
+            key = item["identity"]
+            prior = versions.get(key)
+            if prior is None or prior == {"visibility": "private"}:
+                continue
+            if (not isinstance(prior, dict) or not isinstance(prior.get("rank"), list)
+                    or len(prior["rank"]) != 2 or type(prior["rank"][0]) not in (float, int)
+                    or type(prior["rank"][1]) is not bool or prior.get("visibility") not in VISIBILITIES
+                    or (prior.get("hash") is not None and (not isinstance(prior["hash"], str)
+                        or not re.fullmatch(r"[0-9a-f]{64}", prior["hash"])))):
+                raise ValueError("対象の版台帳が不正です")
+            rank = [_moment(item["observed_at"]).timestamp(), item["deleted"]]
+            if rank != prior["rank"] or not prior.get("hash") or prior["hash"] == item["content_hash"]:
+                continue
+            # 削除済みの同一版を選び直す機能ではない。削除の変更は集約側の新しい版が必要。
+            if item["deleted"]:
+                raise ValueError("削除済みの投稿の競合があります。再受理しません")
+            candidates[key] = {"rank": rank, "old_hash": prior["hash"], "new_hash": item["content_hash"],
+                               "old_visibility": prior["visibility"], "visibility": visibility(prior, item)}
+        # 確認後に別の内容・範囲・共有区分が混ざらないよう、確認番号を固定する。
+        token = _hash(json.dumps([str(hub.resolve()), source, scope, block, candidates],
+                                 ensure_ascii=False, sort_keys=True))
+        print(f"再受理候補: {len(candidates)} 件（版台帳との同一版競合のみ）")
+        if not confirm:
+            if candidates:
+                print(f"確認番号: {token}")
+                print("集約が正本であることを確認し、取得・集約・goalie の定期処理を停止してから"
+                      " --confirm-reconcile に確認番号を指定してください。")
+            return 0
+        if confirm != token or not candidates:
+            raise ValueError("確認番号が一致しないか対象が変わりました。再度確認してください")
+        audit = ledger.setdefault("reconciliations", [])
+        if not isinstance(audit, list):
+            raise ValueError("再受理の記録が不正です")
+        # 旧版の派生物の失効を先に永続化する。本文・印・既読・出来事の台帳は変更しない。
+        derivatives.record_restricted(hub, candidates)
+        _cache_path(hub).unlink(missing_ok=True)
+        for key, row in candidates.items():
+            versions[key] = dict(versions[key], hash=row["new_hash"], visibility=row["visibility"])
+        audit.append({"at": dt.datetime.now(dt.timezone.utc).isoformat(), "source": source, "scope": scope,
+                      "digest": token, "versions": candidates})
+        _atomic_write(path, json.dumps(ledger, ensure_ascii=False).encode())
+    # 通常の読み取りで警告の解消と派生物の安全確認を行う。途中停止でも受け口は残る。
+    derivatives.on_restricted(hub, candidates, recorded=True)
+    print(f"再受理: {len(candidates)} 件。集約Markdown・処理済み履歴は変更していません。")
+    return 0
+
+
 def _restricted(hub: Path, identities: set[str], rows: list[dict], warnings: list[dict], private_ids: set[str]) -> None:
     """共有→非共有・削除・版違いになった投稿の派生物を逆引きして止める（derivatives.on_restricted）。
 
@@ -2369,10 +2456,19 @@ def main(argv: list[str] | None = None) -> int:
     listing = commands.add_parser("list", help="共有投稿を JSON で表示")
     listing.add_argument("--include-private", action="store_true", help="非共有投稿も本文を含めて表示")
     check = commands.add_parser("check", help="設定や集約マークダウンの警告を一覧する")
+    check.add_argument("--reconcile-source", help="外で再生成した取得元の同一版競合の再受理候補を確認する（既定は確認のみ）")
+    check.add_argument("--reconcile-scope", help="再受理を指定 scope に限定する")
+    check.add_argument("--confirm-reconcile", help="再受理候補の確認番号を指定して適用する")
     for command in (listing, check):
         command.add_argument("--dir", required=True, help="ハブのフォルダ")
     args = parser.parse_args(argv)
     try:
+        if args.command == "check" and (args.reconcile_source is not None or args.reconcile_scope is not None
+                                        or args.confirm_reconcile is not None):
+            if not args.reconcile_source:
+                parser.error("--reconcile-source が必要です")
+            return reconcile_versions(Path(args.dir), args.reconcile_source, args.reconcile_scope,
+                                      args.confirm_reconcile)
         settings = _read_settings(Path(args.dir))
         legacy = isinstance(settings, dict) and "intake" in settings
         if legacy:
