@@ -1632,9 +1632,46 @@ class Wizard:
             self.settings["root_dir"] = str(self.root)
         targets = self.box / "targets.json"
         self.note(f"{self.box} に {', '.join(QUEUE_DIRS)} と targets.json を用意します。")
+        if targets.is_symlink():
+            raise ValueError(f"targets.json のシンボリックリンクを確認してください ({targets})")
         data = read_object(targets, {})
-        if not isinstance(data.get("targets", {}), dict):
-            raise ValueError(f"{targets} の targets はオブジェクトにしてください")
+
+        def with_hub(current):
+            table = current.get("targets", {})
+            if not isinstance(table, dict):
+                raise ValueError(f"{targets} の targets はオブジェクトにしてください")
+            updated = {**current, "targets": dict(table)}
+            # 同期先が未選択（仮の置き場所）なら Teams の受付を新たに有効にしない。
+            if self.sync is None:
+                return updated
+            def is_hub(entry):
+                return (isinstance(entry, dict) and isinstance(entry.get("dir"), str)
+                        and Path(entry["dir"]).is_absolute()
+                        and os.path.normcase(str(Path(entry["dir"]).resolve())) == os.path.normcase(str(self.hub.resolve())))
+            if "hub" in table:
+                # 手動の同名設定を上書きしない。同じハブの mode が未指定なら、不足分だけ補う。
+                entry = table["hub"]
+                if is_hub(entry) and "mode" not in entry and "gitlab_project" not in entry:
+                    updated["targets"]["hub"] = {**entry, "mode": "result"}
+            elif not any(name.lower() == "hub" or is_hub(entry) for name, entry in table.items()):
+                updated["targets"]["hub"] = {
+                    "dir": self.hub.as_posix(), "mode": "result", "description": "ハブでの調査・資料作成",
+                }
+            entry = updated["targets"].get("hub")
+            if is_hub(entry) and entry.get("mode") == "result":
+                updated.setdefault("default", "hub")
+            return updated
+
+        desired = with_hub(data)
+        if self.sync is not None:
+            if desired != data and desired["targets"].get("hub") != data.get("targets", {}).get("hub"):
+                self.note("Teamsとの受け渡し用にハブの宛先 hub（result）を補います。")
+            elif "hub" not in desired["targets"]:
+                self.note("ハブと同じ場所・名前の宛先があるため、既存の宛先名を使ってください。")
+            else:
+                self.note("既存の hub 宛先の設定を保持します。")
+            if "default" not in data and desired.get("default") == "hub":
+                self.note("既定の宛先が未設定のため hub を指定します。")
 
         convert = self.make_workspace
         if convert:
@@ -1646,11 +1683,12 @@ class Wizard:
         def create():
             self.runner.ensure_box(self.box)
             with self.runner.result_export_lock(self.box / self.runner.TARGETS_LOCK, blocking=True):
+                if targets.is_symlink():
+                    raise ValueError(f"targets.json のシンボリックリンクを確認してください ({targets})")
                 current = read_object(targets, {})
-                if "targets" not in current:
-                    if targets.is_symlink():
-                        raise ValueError(f"targets.json のシンボリックリンクを確認してください ({targets})")
-                    self.runner.save_targets(self.box, {**current, "targets": {}})
+                updated = with_hub(current)
+                if updated != current:
+                    self.runner.save_targets(self.box, updated)
             # 以前の「ワークスペースにしない」の記録は使わない。
             self.settings.pop("workspace", None)
             if convert:
@@ -1658,7 +1696,7 @@ class Wizard:
                 self.goalie("goal", "init", "--dir", str(self.hub), "--name", name, "--workspace")
                 self.note(f"ハブをワークスペースにしました（名前 {name}）。")
 
-        ready = ("targets" in data and all((self.box / name).is_dir() for name in QUEUE_DIRS)
+        ready = (desired == data and all((self.box / name).is_dir() for name in QUEUE_DIRS)
                  and not convert)
         return self.configured("hub", str(self.hub), ready, create)
 
