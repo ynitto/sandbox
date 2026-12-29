@@ -95,6 +95,82 @@ class TodayPilot(unittest.TestCase):
             self.assertEqual(tp.Pilot(self.hub, NOW).prepare()["state"], "no_new_items")
         self.assertNotIn("初回履歴", str(stderr.write.call_args_list))
 
+    def install_partial_legacy(self, *, already_migrated=False):
+        source = Path(__file__).parent / "fixtures/a47fc404-partial"
+        self.p.catalog.parent.mkdir(parents=True, exist_ok=True)
+        self.p.catalog.write_bytes((source / "catalog.json").read_bytes())
+        for ref in ("a", "b"):
+            fixtures.post_file(self.inbox, f"{ref}.md", id=ref, title=ref, scope=ref.upper(),
+                               posted_at=NOW.isoformat(), updated_at=NOW.isoformat())
+        fixtures.post_file(self.inbox, "lateB.md", id="lateB", title="lateB", scope="B",
+                           posted_at="2026-10-29T23:00:00-07:00", updated_at=NOW.isoformat())
+        if already_migrated:
+            with self.p.state()._transaction() as db:
+                for statement in (source / "state-after-1481.sql").read_text().splitlines():
+                    if statement.strip():
+                        db.execute(statement)
+
+    def test_partial_legacy_scope_recovers_after_missing_original_returns(self):
+        self.install_partial_legacy()
+        b = self.inbox / "b.md"
+        missing = self.root / "missing-b.md"
+        b.rename(missing)
+        with patch("sys.stderr") as stderr:
+            self.assertEqual(self.p.prepare()["state"], "no_new_items")
+        self.assertIn("未照合の投稿 1 件", str(stderr.write.call_args_list))
+        with self.p.state()._transaction(write=False) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM legacy_scope_unmatched").fetchone()[0], 1)
+        with patch("sys.stderr") as stderr:
+            self.assertEqual(tp.Pilot(self.hub, NOW).prepare()["state"], "no_new_items")
+        self.assertNotIn("未照合", str(stderr.write.call_args_list))
+        missing.rename(b)
+        pilot = tp.Pilot(self.hub, NOW)
+        result = pilot.prepare()
+        self.assertEqual(result["state"], "prepared")
+        self.assertEqual([s["title"] for s in tp.read_json(pilot.pending)["snapshot"]], ["lateB"])
+        pilot.collect(json.dumps({"work_id": result["batch_id"], "proposals": []}))
+        self.assertEqual(tp.Pilot(self.hub, NOW).prepare()["state"], "no_new_items")
+        with pilot.state()._transaction(write=False) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM legacy_scope_unmatched").fetchone()[0], 0)
+
+    def test_partial_legacy_scope_recovers_after_sync_and_other_collect(self):
+        self.install_partial_legacy()
+        b = self.inbox / "b.md"
+        missing = self.root / "missing-b.md"
+        b.rename(missing)
+        # C is really new. A fresh message in C rotates the catalog before B returns.
+        fixtures.post_file(self.inbox, "oldC.md", id="oldC", title="oldC", scope="C",
+                           posted_at="2026-10-01T00:00:00Z")
+        fixtures.post_file(self.inbox, "freshC.md", id="freshC", title="freshC", scope="C",
+                           posted_at=NOW.isoformat())
+        with patch("sys.stderr") as stderr:
+            result = self.p.prepare()
+        self.assertEqual([s["title"] for s in tp.read_json(self.p.pending)["snapshot"]], ["freshC"])
+        self.assertIn("未照合", str(stderr.write.call_args_list))
+        self.p.collect(json.dumps({"work_id": result["batch_id"], "proposals": []}))
+        self.assertEqual(tp.Pilot(self.hub, NOW).prepare()["state"], "no_new_items")
+        missing.rename(b)
+        # Source disabled while the original comes back: no release until enabled.
+        self.config["today_pilot"]["sources"] = ["mail"]
+        tp.write_json(self.conf, self.config)
+        self.assertEqual(tp.Pilot(self.hub, NOW).prepare()["state"], "no_new_items")
+        self.config["today_pilot"]["sources"] = ["teams"]
+        tp.write_json(self.conf, self.config)
+        pilot = tp.Pilot(self.hub, NOW)
+        result = pilot.prepare()
+        self.assertEqual(result["state"], "prepared")
+        self.assertEqual([s["title"] for s in tp.read_json(pilot.pending)["snapshot"]], ["lateB"])
+        pilot.collect(json.dumps({"work_id": result["batch_id"], "proposals": []}))
+        self.assertEqual(tp.Pilot(self.hub, NOW).prepare()["state"], "no_new_items")
+
+    def test_partial_legacy_recovers_already_misclassified_scope(self):
+        self.install_partial_legacy(already_migrated=True)
+        result = self.p.prepare()
+        self.assertEqual(result["state"], "prepared")
+        self.assertEqual([s["title"] for s in tp.read_json(self.p.pending)["snapshot"]], ["lateB"])
+        self.p.collect(json.dumps({"work_id": result["batch_id"], "proposals": []}))
+        self.assertEqual(tp.Pilot(self.hub, NOW).prepare()["state"], "no_new_items")
+
     def test_recheck_includes_regular_old_history_once_with_counts(self):
         fixtures.post_file(self.inbox, "old.md", id="old", title="old",
                            posted_at="2026-09-01T00:00:00Z")

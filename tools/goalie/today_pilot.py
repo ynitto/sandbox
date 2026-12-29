@@ -256,20 +256,16 @@ class Pilot:
             initial.append((posts.scope_key(item["identity"]), ref, item["scan_revision"],
                             ref not in prior and posts.initial_backlog(item, horizon)))
         state = self.state()
-        # 更新前の台帳には SQLite の初回範囲が無い。記録済みの投稿から既知の範囲を戻す。
-        if (prior or cat["rows"] or cat.get("collected_batch")) and not state.scopes_ready():
-            used = set(prior)
-            for row in cat["rows"].values():
-                used.update(row.get("source_ids") or ())
-            restored = {posts.scope_key(item["identity"]) for item in items
-                        if candidates.source_key(item) in used}
-            # 範囲を復元できないときは、古い一般投稿を初回履歴として隠さない。
-            state.remember_scopes(restored or {scope for scope, *_ in initial})
+        # 更新前の確認済みIDの一部だけ見つかっても、残るIDは次回以降の照合に残す。
+        legacy_refs = set(prior)
+        for row in cat["rows"].values():
+            legacy_refs.update(row.get("source_ids") or ())
         if cat["rows"]:
             handled = state.dismissed() | {(j.candidate_id, j.version) for j in state.jobs()}
             self._protect_handled_history(state, cat["rows"].values(), handled,
                                           {candidates.source_key(item): item for item in items})
-        ignored = state.initial_items(initial, prior)
+        ignored = state.initial_items(initial, prior, legacy_refs=legacy_refs,
+                                      legacy_catalog=bool(prior or cat["rows"] or cat.get("collected_batch")))
         # 基準を撤回した未依頼の候補は選び直す。既に実行・見送り・対応済みの分は再起案しない。
         stale = [r for r in cat["rows"].values() if self._criteria_current(r) is False]
         if stale:
