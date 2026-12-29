@@ -32,13 +32,13 @@ check コマンドは警告の一覧の後に書式の棚卸し（inventory。�
 4. frontmatter 配列形式（読み取り互換）: frontmatter の posts（JSON 配列）と ## [post:連番] 見出しを照合。
 
 投稿の必須: ID（id・post_id・external_id・message_id）・日時（posted_at・日時）・本文
-（deleted: true のときは本文なしでよい）。thread_id・channel・title はファイルの frontmatter から継ぐ。
+（deleted: true またはタイムゾーン付き削除日時のときは本文なしでよい）。thread_id・channel・title はファイルの frontmatter から継ぐ。
 任意: author（省略・空文字・JSON null は書き手不明）・url・visibility・deleted・assignee・due_at・needs_reply・status・title・channel・kind・thread_rule
 （gitlab・jira・system のとき、同じ鍵で何度も来る通知として扱う）。
 
 必須が欠けたファイル・投稿、ID 未確定の投稿、共有の置き場にある非共有のファイル・投稿は読まずに警告にする
 （load の戻り値・check コマンド）。非共有の置き場にある投稿は、区分の記載にかかわらず非共有として扱う。
-削除は deleted: true の明示だけ。入力に無い投稿は消えたとみなさない（出来事の台帳側はそのまま残す）。
+削除は deleted: true またはタイムゾーン付き削除日時の明示だけ。入力に無い投稿は消えたとみなさない（出来事の台帳側はそのまま残す）。
 goalie は ID を採番しない。
 """
 from __future__ import annotations
@@ -1327,12 +1327,18 @@ def _add(out: _FileReader, path: Path, place: str, base: dict, post: dict, body:
     if visibility not in VISIBILITIES:
         invalid("visibility", "visibility は public か private です")
         return
-    if post.get("deleted", "false").lower() not in ("true", "false"):
-        invalid("deleted", "deleted は true か false です")
-        return
-    deleted = post.get("deleted", "").lower() == "true"
+    deleted_value = post.get("deleted", "false")
+    deleted_at = None
+    if deleted_value.lower() not in ("true", "false"):
+        deleted_at = _moment(deleted_value)
+        if deleted_at is None:
+            invalid("deleted", "deleted は true/false またはタイムゾーン付きの削除日時です")
+            return
+        # 書き出し時刻で過去の削除を新しい削除にしない。日時指定は削除の版そのもの。
+        version = deleted_value
+    deleted = deleted_at is not None or deleted_value.lower() == "true"
     if not deleted and post.get("status", "").lower() == "removed":
-        invalid("deleted", "削除には deleted: true が必要です")
+        invalid("deleted", "削除には deleted: true または削除日時の明示が必要です")
         return
     post.setdefault("author", "")
     if deleted:
@@ -1346,6 +1352,9 @@ def _add(out: _FileReader, path: Path, place: str, base: dict, post: dict, body:
     moment = _moment(post["posted_at"])
     if moment is None:
         invalid("date", f"日時を読めません（タイムゾーン必須）: {post['posted_at'][:40]}")
+        return
+    if deleted_at is not None and deleted_at < moment:
+        invalid("deleted", "削除日時が投稿日時より前です")
         return
     if deleted:
         body = ""

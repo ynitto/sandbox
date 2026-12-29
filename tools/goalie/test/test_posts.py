@@ -1368,6 +1368,81 @@ body
         self.assertTrue(row["deleted"])
         self.assertFalse(warnings)
 
+    def test_deleted_timestamp_formats_and_minimal_records(self):
+        deleted_at = "2026-12-20T10:00:00+09:00"
+        original_at = "2026-12-19T09:00:00+09:00"
+        stamp = posts._moment(deleted_at)
+        path = self.comment_note(self.public, "delete.md", [
+            ("削除", {"id": "dated", "deleted": deleted_at, "author": "", "at": original_at}, "原文の残り"),
+            ("最小", {"id": "minimal", "deleted": deleted_at, "author": None, "at": ""}, ""),
+            ("真偽", {"id": "bool", "deleted": True, "author": "", "at": original_at}, ""),
+            ("生存", {"id": "live", "deleted": False}, "本文"),
+        ], count=False)
+        # 取得・集約時刻が新しくても、削除の実時刻を版として使う。
+        before = path.read_bytes()
+        single = post_file(self.public, "single.md", id="single", posted_at="", author="", deleted=deleted_at, body="")
+        rows = [{"id": "array", "deleted": deleted_at}]
+        array = self.write(self.public, "array.md",
+            "---\nschema_version: 1\nsource: teams\nscope: general\nposts: " + json.dumps(rows) +
+            "\n---\n## [post:1] a\n")
+        items, warnings = self.load()
+        self.assertEqual(warnings, [])
+        found = {row["external_id"]: row for row in items}
+        self.assertEqual(set(found), {"dated", "minimal", "bool", "live", "single", "array"})
+        for ident in ("dated", "minimal", "single", "array"):
+            self.assertIs(found[ident]["deleted"], True)
+            self.assertEqual(found[ident]["body"], "")
+            self.assertEqual(posts._moment(found[ident]["observed_at"]), stamp)
+        self.assertEqual(found["dated"]["posted_at"], original_at)
+        self.assertEqual(found["minimal"]["posted_at"], deleted_at)
+        self.assertTrue(found["bool"]["deleted"])
+        self.assertFalse(found["live"]["deleted"])
+        self.assertEqual(self.check_output()[0], 0)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_deleted_timestamp_is_not_promoted_by_later_observation(self):
+        live = "2026-12-21T09:00:00+09:00"
+        early = "2026-12-20T09:00:00+09:00"
+        late_observation = "2026-12-22T09:00:00+09:00"
+        path = post_file(self.public, "x.md", id="x", observed_at=live, body="新版")
+        self.assertEqual(self.load()[0][0]["body"], "新版")
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        saved = json.loads(ledger.read_text())["versions"]
+        post_file(self.public, "x.md", id="x", deleted=early, observed_at=late_observation, body="")
+        items, warnings = self.load()
+        self.assertEqual(items, [])
+        self.assertEqual([w["kind"] for w in warnings], ["stale"])
+        self.assertEqual(json.loads(ledger.read_text())["versions"], saved)
+        code, out = self.reconcile("--reconcile-older")
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("確認番号:", out)
+        # 同時刻なら従来どおり削除を優先し、生存版の再送で復活しない。
+        post_file(self.public, "x.md", id="x", deleted=live, observed_at=late_observation, body="")
+        [row], warnings = self.load()
+        self.assertTrue(row["deleted"])
+        self.assertEqual(warnings, [])
+        saved = json.loads(ledger.read_text())["versions"]
+        post_file(self.public, "x.md", id="x", observed_at=live, body="新版")
+        items, warnings = self.load()
+        self.assertEqual(items, [])
+        self.assertEqual([w["kind"] for w in warnings], ["stale"])
+        self.assertEqual(json.loads(ledger.read_text())["versions"], saved)
+        # 本当に新しい版は通常どおり受け取る。
+        post_file(self.public, "x.md", id="x", observed_at=late_observation, body="復元")
+        self.assertEqual(self.load()[0][0]["body"], "復元")
+
+    def test_invalid_deleted_timestamp_does_not_remove_items(self):
+        # 日付だけ、タイムゾーンなし、認識不能、投稿より前を削除確定としない。
+        for i, value in enumerate(("2026-12-20", "2026-12-20T00:00:00",
+                                    "not-a-date", "2026-12-18T00:00:00Z")):
+            post_file(self.public, f"{i}.md", id=f"bad-{i}", deleted=value)
+        items, warnings = self.load()
+        self.assertEqual(items, [])
+        self.assertEqual(len(warnings), 4)
+        self.assertTrue(all(w["kind"] == "deleted" for w in warnings))
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        self.assertEqual(json.loads(ledger.read_text())["versions"], {})
+
     def test_unknown_intake_keys_warn_only_on_check(self):
         post_file(self.public, "ok.md", id="ok")
         block = dict(posts.read_config(self.hub), me=["山田"], allow_private_copilot=False)
