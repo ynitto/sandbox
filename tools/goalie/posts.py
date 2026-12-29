@@ -47,6 +47,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -1751,6 +1752,23 @@ def load(hub: Path) -> tuple[list[dict], list[dict]]:
     return items, warnings
 
 
+def _valid_rank(rank) -> bool:
+    return (isinstance(rank, list) and len(rank) == 2 and type(rank[0]) in (float, int)
+            and (type(rank[0]) is int or math.isfinite(rank[0])) and type(rank[1]) is bool)
+
+
+def _valid_reaccepted_rank(record) -> bool:
+    if "reaccepted_rank" not in record:
+        return True
+    rank, high = record["reaccepted_rank"], record.get("rank")
+    return (_valid_rank(rank) and _valid_rank(high) and rank < high and not rank[1] and not high[1]
+            and isinstance(record.get("hash"), str) and bool(re.fullmatch(r"[0-9a-f]{64}", record["hash"])))
+
+
+def _accepted_rank(record):
+    return record.get("reaccepted_rank", record.get("rank"))
+
+
 def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
     """項目・警告に加え、この回の版台帳で非共有と確かめた投稿 ID を返す。誤配置で取り込めなかった投稿も含む。"""
     places = read_roots(hub)
@@ -1804,8 +1822,10 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
         if ledger.get("hash_version") != HASH_VERSION:
             # 版の式が変わった。古い式のハッシュと比べると全投稿が「同じ版の競合」になるので、版の日時と区分だけ残す。
             for record in versions.values():
-                if isinstance(record, dict):
+                if isinstance(record, dict) and "reaccepted_rank" not in record:
                     record.pop("hash", None)
+                # ハッシュに固定した古い版の例外は旧ハッシュのまま保持する。
+                # 式が変われば再確認を求め、高い旧版を勝手に復活させない。
             ledger["hash_version"] = HASH_VERSION
             changed = True
         for key, conflict in held.items():
@@ -1823,17 +1843,28 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
             prior = versions.get(key, {})
             if key in versions and prior != {"visibility": "private"}:
                 old = prior.get("rank") if isinstance(prior, dict) else None
-                if (not isinstance(old, list) or len(old) != 2 or type(old[0]) not in (float, int)
-                        or type(old[1]) is not bool or prior.get("visibility") not in VISIBILITIES):
+                if (not _valid_rank(old) or prior.get("visibility") not in VISIBILITIES
+                        or not _valid_reaccepted_rank(prior)):
                     raise ValueError(f"{path} の版情報が不正です")
             rank = [_moment(item["observed_at"]).timestamp(), item["deleted"]]
             item["visibility"] = visibility(prior, item)
-            if rank == prior.get("rank") and prior.get("hash", item["content_hash"]) != item["content_hash"]:
+            current = _accepted_rank(prior)
+            if rank == current and prior.get("hash", item["content_hash"]) != item["content_hash"]:
                 warnings.append(dict(path=item["path"], post=key, kind="conflict", identity=key,
                                      sensitive=item["visibility"] == "private",
                                      reason="同じ版の内容が競合しています（前回受理した版台帳との比較）"))
                 record = dict(prior, visibility=item["visibility"])
-            elif rank < prior.get("rank", []):
+            elif rank == current and "reaccepted_rank" in prior:
+                # 再生成後に人が明示的に確認した版だけを読む。到達済みの最高版は下げない。
+                accepted.append(item)
+                record = dict(prior, visibility=item["visibility"])
+            elif (rank <= prior.get("rank", []) and not item["deleted"]
+                  and prior.get("hash") == item["content_hash"] and not prior["rank"][1]):
+                # 古い日時でも、本文と有効属性が受理済みの版と完全一致するなら変更ではない。
+                # 最高到達版と共有上限はそのまま。異なる内容・削除の変更には適用しない。
+                accepted.append(item)
+                record = dict(prior, visibility=item["visibility"])
+            elif rank < prior.get("rank", []) or (rank == prior.get("rank") and current != rank):
                 warnings.append(dict(path=item["path"], post=key, kind="stale", identity=key, reason="古い版を無視しました"))
                 record = dict(prior, visibility=item["visibility"])
             else:
@@ -1937,8 +1968,10 @@ def _print_reconcile_problems(problems, block_ids, block_scopes, unknown):
         print("取得範囲を特定できない読み取り異常があります。このファイルを直してから再実行してください。")
 
 
-def reconcile_versions(hub: Path, source: str, scope: str | None = None, confirm: str | None = None) -> int:
-    """外で再生成した集約を人が正本と確認した場合だけ、同一版の受理ハッシュを更新する。
+def reconcile_versions(hub: Path, source: str, scope: str | None = None, confirm: str | None = None,
+                       *, include_older: bool = False) -> int:
+    """外で再生成した集約を人が正本と確認した場合だけ、受理ハッシュを更新する。
+    include_older は現在の古い版も候補にするが、到達済みの最高版を下げない。
     通常の読み取りは引き続き競合を保留する。確認番号は対象と旧・新の版に固定する。
     """
     import runner
@@ -1972,6 +2005,7 @@ def reconcile_versions(hub: Path, source: str, scope: str | None = None, confirm
             return 1
         versions = ledger["versions"]
         candidates = {}
+        older_count = 0
         for item in items:
             if _source_name(item["source"]) != source or (scope is not None and item["scope"] != scope):
                 continue
@@ -1981,26 +2015,40 @@ def reconcile_versions(hub: Path, source: str, scope: str | None = None, confirm
             prior = versions.get(key)
             if prior is None or prior == {"visibility": "private"}:
                 continue
-            if (not isinstance(prior, dict) or not isinstance(prior.get("rank"), list)
-                    or len(prior["rank"]) != 2 or type(prior["rank"][0]) not in (float, int)
-                    or type(prior["rank"][1]) is not bool or prior.get("visibility") not in VISIBILITIES
+            if (not isinstance(prior, dict) or not _valid_rank(prior.get("rank"))
+                    or not _valid_reaccepted_rank(prior) or prior.get("visibility") not in VISIBILITIES
                     or (prior.get("hash") is not None and (not isinstance(prior["hash"], str)
                         or not re.fullmatch(r"[0-9a-f]{64}", prior["hash"])))):
                 raise ValueError("対象の版台帳が不正です")
             rank = [_moment(item["observed_at"]).timestamp(), item["deleted"]]
-            if rank != prior["rank"] or not prior.get("hash") or prior["hash"] == item["content_hash"]:
+            current = _accepted_rank(prior)
+            older = rank <= prior["rank"] and rank != current
+            if not prior.get("hash") or rank > prior["rank"] or (
+                    prior["hash"] == item["content_hash"] and (rank == current or
+                        (not item["deleted"] and not prior["rank"][1]))):
                 continue
-            # 削除済みの同一版を選び直す機能ではない。削除の変更は集約側の新しい版が必要。
-            if item["deleted"]:
+            # 削除済みを古い生存版で復活させたり、古い削除を採用したりしない。
+            if item["deleted"] or prior["rank"][1]:
                 block_ids.add(key)
                 print("削除済みの投稿の競合は再受理対象外です。")
                 continue
-            candidates[key] = {"rank": rank, "old_hash": prior["hash"], "new_hash": item["content_hash"],
+            if older:
+                older_count += 1
+                if not include_older:
+                    continue
+            candidates[key] = {"rank": rank, "previous_rank": prior["rank"], "previous_accepted_rank": current,
+                               "old_hash": prior["hash"], "new_hash": item["content_hash"],
                                "old_visibility": prior["visibility"], "visibility": visibility(prior, item)}
         # 確認後に別の内容・範囲・共有区分が混ざらないよう、確認番号を固定する。
-        token = _hash(json.dumps([str(hub.resolve()), source, scope, block, candidates],
+        token = _hash(json.dumps([str(hub.resolve()), source, scope, block, include_older, candidates],
                                  ensure_ascii=False, sort_keys=True))
-        print(f"再受理候補: {len(candidates)} 件（版台帳との同一版競合のみ）")
+        print(f"再受理候補: {len(candidates)} 件（同一版の競合"
+              + ("・古い版" if include_older else "のみ") + "）")
+        if older_count:
+            if include_older:
+                print(f"うち古い版: {older_count} 件。確認した現在版だけを再受理し、最高到達版は保持します。")
+            else:
+                print(f"古い版 {older_count} 件は対象外です。再生成した集約が正本なら --reconcile-older を追加してください。")
         if not confirm:
             if candidates:
                 print(f"確認番号: {token}")
@@ -2016,7 +2064,12 @@ def reconcile_versions(hub: Path, source: str, scope: str | None = None, confirm
         derivatives.record_restricted(hub, candidates)
         _cache_path(hub).unlink(missing_ok=True)
         for key, row in candidates.items():
-            versions[key] = dict(versions[key], hash=row["new_hash"], visibility=row["visibility"])
+            record = dict(versions[key], hash=row["new_hash"], visibility=row["visibility"])
+            if row["rank"] < record["rank"]:
+                record["reaccepted_rank"] = row["rank"]
+            else:
+                record.pop("reaccepted_rank", None)
+            versions[key] = record
         audit.append({"at": dt.datetime.now(dt.timezone.utc).isoformat(), "source": source, "scope": scope,
                       "digest": token, "versions": candidates})
         _atomic_write(path, json.dumps(ledger, ensure_ascii=False).encode())
@@ -2552,20 +2605,21 @@ def main(argv: list[str] | None = None) -> int:
     listing = commands.add_parser("list", help="共有投稿を JSON で表示")
     listing.add_argument("--include-private", action="store_true", help="非共有投稿も本文を含めて表示")
     check = commands.add_parser("check", help="設定や集約マークダウンの警告を一覧する")
-    check.add_argument("--all-warnings", action="store_true", help="版台帳との同一版競合も省略せず表示する")
+    check.add_argument("--all-warnings", action="store_true", help="版台帳との同一版競合と古い版も省略せず表示する")
     check.add_argument("--reconcile-source", help="外で再生成した取得元の同一版競合の再受理候補を確認する（既定は確認のみ）")
     check.add_argument("--reconcile-scope", help="再受理を指定 scope に限定する")
+    check.add_argument("--reconcile-older", action="store_true", help="外で再生成した現在の古い版も確認候補に含める（最高到達版は維持）")
     check.add_argument("--confirm-reconcile", help="再受理候補の確認番号を指定して適用する")
     for command in (listing, check):
         command.add_argument("--dir", required=True, help="ハブのフォルダ")
     args = parser.parse_args(argv)
     try:
         if args.command == "check" and (args.reconcile_source is not None or args.reconcile_scope is not None
-                                        or args.confirm_reconcile is not None):
+                                        or args.confirm_reconcile is not None or args.reconcile_older):
             if not args.reconcile_source:
                 parser.error("--reconcile-source が必要です")
             return reconcile_versions(Path(args.dir), args.reconcile_source, args.reconcile_scope,
-                                      args.confirm_reconcile)
+                                      args.confirm_reconcile, include_older=args.reconcile_older)
         settings = _read_settings(Path(args.dir))
         legacy = isinstance(settings, dict) and "intake" in settings
         if legacy:
@@ -2578,15 +2632,19 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(items, ensure_ascii=False, indent=2))
             report_warnings(warnings)
             return 0
-        # 台帳との同一版競合が多数あっても、現在の集約の異常を埋もれさせない。
-        ledger_conflicts = [w for w in warnings if w["kind"] == "conflict" and not w.get("other_path")]
-        if len(ledger_conflicts) > 10 and not args.all_warnings:
-            print(f"同じ版の内容が競合しています（前回受理した版台帳との比較）: {len(ledger_conflicts)} 件"
-                  "（詳細は --all-warnings）")
-            ledger_ids = {id(w) for w in ledger_conflicts}
-            shown = ledger_conflicts[:3] + [w for w in warnings if id(w) not in ledger_ids]
-        else:
-            shown = warnings
+        # 台帳との同一版競合や古い版が多数あっても、現在の集約の異常を埋もれさせない。
+        shown = warnings
+        if not args.all_warnings:
+            omitted = set()
+            for label, group in (
+                ("同じ版の内容が競合しています（前回受理した版台帳との比較）",
+                 [w for w in warnings if w["kind"] == "conflict" and not w.get("other_path")]),
+                ("古い版を無視しました", [w for w in warnings if w["kind"] == "stale"]),
+            ):
+                if len(group) > 10:
+                    print(f"{label}: {len(group)} 件（詳細は --all-warnings）")
+                    omitted.update(id(w) for w in group[3:])
+            shown = [w for w in warnings if id(w) not in omitted]
         for warning in shown:
             print(warning["warning_id"], describe_warning(warning))
         unknown = read_config(Path(args.dir)).keys() - CONFIG_KEYS
