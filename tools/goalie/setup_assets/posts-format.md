@@ -8,7 +8,7 @@
 |---|---|
 | schema_version | 必須、1 |
 | source, scope | 必須、空でない文字列。取得元と ID の名前空間 |
-| updated_at | タイムゾーン付き ISO 8601、取得成功の稼働印（0 件時は必須。無いと稼働確認の警告になる場合あり） |
+| updated_at | 任意。タイムゾーン付き ISO 8601、版の日時の既定値。省略・経過時間だけでは警告しない。0 件時も省略可 |
 | visibility | public / private。省略可。置き場所・共有上限・強制非共有に従う |
 | thread_id, channel, title, kind, observed_at | 任意。投稿の既定属性・版の日時として読む |
 | count | 投稿数。あれば投稿境界と照合する。JSONコメント・配列形式では省略可（0 件時は count: 0 または posts: []）。旧属性行形式の複数投稿は必須 |
@@ -81,7 +81,7 @@ updated_at: 2026-12-26T10:30:00+09:00
 原文です。
 ```
 
-## 取得成功・投稿なしの例
+## 投稿なしの例
 
 ```markdown
 ---
@@ -89,7 +89,6 @@ schema_version: 1
 source: teams
 scope: 開発/empty
 visibility: public
-updated_at: 2026-12-26T10:30:00+09:00
 count: 0
 ---
 ```

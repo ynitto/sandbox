@@ -12,7 +12,7 @@ sources はソースごとの共有の上限。未登録のソースは非共有
 
 ファイルの frontmatter（必須）: schema_version・source・scope。
 visibility（public か private）は任意。省略時は置き場所に従い、共有には取得元の public 登録も必要。
-任意: title・thread_id（ファイル単位の所属）・channel・updated_at（稼働の印）・count（属性行の複数投稿では必須、明示された JSON の投稿境界では任意）・
+任意: title・thread_id（ファイル単位の所属）・channel・updated_at（版の日時の既定値）・count（属性行の複数投稿では必須、明示された JSON の投稿境界では任意）・
 kind（投稿の種類。投稿の属性でも書け、無ければファイルから継ぐ）。kind がチャット・DM・会議の種類なら、
 取得元・visibility・posts.sources にかかわらず常に非共有。未知の kind も安全側で非共有として扱う
 （どちらも共有の置き場にあれば読まずに警告する）。kind の無いファイルは従来どおり。
@@ -740,7 +740,7 @@ def _front_sections(meta: dict, body: str):
     lines = body.split("\n")
     starts = [(n, m) for n, line in _outside_fences(lines) if (m := FRONT_SECTION.fullmatch(line))]
     valid = valid and len(starts) == len(records) and all(m[1] == str(i) for i, (_, m) in enumerate(starts, 1))
-    # count は配列そのものの件数と区切りの両方で照合。0 件は heartbeat のみ。
+    # count は配列そのものの件数と区切りの両方で照合。0 件は範囲の存在だけを確認する。
     valid = valid and meta.get("count", str(len(records))) == str(len(records))
     if not valid:
         return [], False
@@ -883,7 +883,7 @@ def model_items(hub: Path) -> list[dict]:
 class _FileReader:
     """1 ファイルの読み取り結果。ほかのファイルを見ずに決まることだけを記録する（そのまま控えに保存できる）。
 
-    ops はファイル内の順序のまま: warn（警告）・beat（稼働の印）・unregistered（未登録の注意）・item（投稿）。"""
+    ops はファイル内の順序のまま: warn（警告）・scope（取得範囲の存在）・unregistered（未登録の注意）・item（投稿）。"""
 
     def __init__(self, sources: dict[str, str] | None = None):
         self.sources = sources or {}
@@ -936,7 +936,7 @@ class _Collector:
         self.sources = sources or {}
         self.items: dict[str, tuple[tuple, dict]] = {}
         self.warnings: list[dict] = []
-        self.beats = {}
+        self.scopes = {}
         self.conflicts = set()
         self.unregistered = set()
         self.restricted = set()
@@ -952,8 +952,8 @@ class _Collector:
         for op, *values in record["ops"]:
             if op == "warn":
                 self.warnings.append(values[0])
-            elif op == "beat":
-                self._beat(path, tuple(values[0]), values[1])
+            elif op == "scope":
+                self.scopes[tuple(values[0])] = None
             elif op == "unregistered":
                 key = tuple(values[0])
                 if not self.all_private_declared and key not in self.unregistered:
@@ -961,12 +961,6 @@ class _Collector:
                     self.warnings.append(values[1])
             else:
                 self._item(path, tuple(values[0]), values[1])
-
-    def _beat(self, path: Path, source: tuple, value: str) -> None:
-        beat = _moment(value)
-        previous = self.beats.get(source)
-        if not previous or (beat and (not previous[0] or beat > previous[0])):
-            self.beats[source] = (beat, path)
 
     def _item(self, path: Path, rank: tuple, item: dict) -> None:
         identity = item["identity"]
@@ -1223,13 +1217,8 @@ def _read_posts(path: Path, root: Path, place: str, out: _FileReader, raw_meta: 
         else:
             _hold_declared(path, out, meta, folder, body.splitlines())
         raise
-    beat = _moment(meta.get("updated_at", ""))
-    if beat:
-        try:
-            beat = beat.astimezone(dt.timezone.utc)
-        except (ValueError, OSError, OverflowError):
-            beat = None
-    out.ops.append(["beat", [str(root), meta["source"], meta["scope"]], beat.isoformat() if beat else ""])
+    # 取得範囲の存在を記録する。取得の稼働監視は集約側が担う。
+    out.ops.append(["scope", [str(root), meta["source"], meta["scope"]]])
     base = {"source": meta["source"], "scope": meta["scope"], "thread_id": meta.get("thread_id", ""),
             "channel": meta.get("channel", ""), "folder": folder, "title": meta.get("title", ""),
             "visibility": visibility, "version": meta.get("observed_at") or meta.get("updated_at"),
@@ -1242,9 +1231,6 @@ def _read_posts(path: Path, root: Path, place: str, out: _FileReader, raw_meta: 
             return
         if not _unambiguous_records(sections):
             reject("fields", "frontmatter の posts に未確定または重複した ID があります。このファイルは保留します", body.splitlines())
-            return
-        if not sections and not beat:
-            reject("empty", "0 件の集約には有効な updated_at が必要です", body.splitlines())
             return
         for heading, fields, text in sections:
             _add(out, path, place, base, _normalize(fields), text, heading, heading)
@@ -1286,7 +1272,7 @@ def _read_posts(path: Path, root: Path, place: str, out: _FileReader, raw_meta: 
                        "（本文の行頭の「## 」は「\\## 」にエスケープするか、コードフェンスに入れてください）", body.splitlines())
         return
     if not sections:
-        if meta.get("count") == "0" and beat and all(not line.strip() or line.startswith("# ") for line in body.splitlines()):
+        if meta.get("count") == "0" and all(not line.strip() or line.startswith("# ") for line in body.splitlines()):
             return
         reject("empty", "投稿がありません（「## 見出し」の直後の属性行、または post JSON コメントを使います）")
         return
@@ -1530,7 +1516,7 @@ class _Cache:
                 pass
 
 
-def read_places(places: dict[str, list[Path]] | None, *, beats=None, held=None,
+def read_places(places: dict[str, list[Path]] | None, *, seen_scopes=None, held=None,
                 sources: dict[str, str] | None = None,
                 all_private_declared: bool = False, cache: _Cache | None = None,
                 file_scopes: dict | None = None) -> tuple[list[dict], list[dict]]:
@@ -1570,7 +1556,7 @@ def read_places(places: dict[str, list[Path]] | None, *, beats=None, held=None,
             if errors:
                 out.warn("root", root, "置き場所のフォルダを走査できません")
             elif not found:
-                out.warn("inactive", root, "集約の稼働を確認できません（ファイルなし）")
+                out.warn("inactive", root, "集約Markdownがありません（ファイルなし）")
         # 誤配置と読めない非共有投稿に関わる共有コピーだけを各置き場の走査後に保留する。
         if out.restricted or out.partial:
             for key, (_, item) in out.items.items():
@@ -1584,13 +1570,9 @@ def read_places(places: dict[str, list[Path]] | None, *, beats=None, held=None,
                 out.conflicts.discard(key)
                 if held is not None:
                     held[key] = {"visibility": "private"}
-    cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1)
-    for (root, source, scope), (beat, path) in out.beats.items():
-        if beats is not None:
-            beats[_joined_key(root, source, scope)] = [root, source, scope]
-        if not beat or beat <= cutoff:
-            out.warn("heartbeat", path, f"{source} / {scope} の稼働を確認できません（updated_at がないか24時間以上前）",
-                     identity=scoped_key(source, scope, ""), heartbeat_only=True)
+    if seen_scopes is not None:
+        for root, source, scope in out.scopes:
+            seen_scopes[_joined_key(root, source, scope)] = [root, source, scope]
     if held is not None:
         for key in out.conflicts:
             rank, item = out.items[key]
@@ -1671,7 +1653,7 @@ WARNING_LABELS = {
     "schema": "未対応の形式", "visibility": "共有区分不正", "misplaced": "非共有の誤配置",
     "count": "投稿数不正", "empty": "投稿なし", "id": "ID 未確定", "deleted": "削除指定不正",
     "date": "日時不正", "unregistered": "共有上限未登録", "conflict": "同一版の競合",
-    "root": "置き場所不正", "inactive": "集約ファイルなし", "heartbeat": "更新未確認",
+    "root": "置き場所不正", "inactive": "集約ファイルなし",
     "missing": "集約欠落", "stale": "古い版", "sources_unset": "共有する取得元が未登録",
 }
 
@@ -1712,7 +1694,8 @@ def _record_warnings(records: dict, warnings: list[dict], places: dict) -> bool:
     for key, prior in records.items():
         if key not in current and not prior.get("resolved_at"):
             # 取得不能と解消を区別する。置き場所が分からない旧記録は全て読めるまで待つ。
-            if unavailable and prior["kind"] not in ("root", "missing") and (
+            # 廃止した稼働時刻の警告（heartbeat）は取得不能でも解消する。
+            if unavailable and prior["kind"] not in ("root", "missing", "heartbeat") and (
                     not prior.get("root_ids") or unavailable.intersection(prior["root_ids"])):
                 continue
             prior["resolved_at"] = now
@@ -1783,11 +1766,11 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
     if places is None:
         _remove(_cache_path(hub))   # 使うのをやめたら、原文の写しも残さない
         return [], [], set()
-    beats, held = {}, {}
+    seen_scopes, held = {}, {}
     block = read_config(hub)
     sources = read_sources(block)
     cache = _Cache(hub, sources)
-    items, warnings = read_places(places, beats=beats, held=held, sources=sources,
+    items, warnings = read_places(places, seen_scopes=seen_scopes, held=held, sources=sources,
                                   all_private_declared=sources_state(block) == "empty", cache=cache)
     cache.save()
     if sources_state(block) == "unset":
@@ -1821,12 +1804,12 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
             if not isinstance(parts, list) or len(parts) != 3 or not all(isinstance(s, str) for s in parts):
                 raise ValueError(f"{path} の取得元が不正です")
             root, source, scope = parts
-            if root in roots and key not in beats:
+            if root in roots and key not in seen_scopes:
                 warnings.append(dict(path=root, post="", kind="missing", identity=scoped_key(source, scope, ""),
                                      reason=f"{source} / {scope} の集約が見つかりません"))
-                beats[key] = [root, source, scope]
-        changed = ledger["sources"] != beats
-        ledger["sources"] = beats
+                seen_scopes[key] = [root, source, scope]
+        changed = ledger["sources"] != seen_scopes
+        ledger["sources"] = seen_scopes
         if ledger.get("hash_version") != HASH_VERSION:
             # 版の式が変わった。古い式のハッシュと比べると全投稿が「同じ版の競合」になるので、版の日時と区分だけ残す。
             for record in versions.values():
@@ -1902,7 +1885,7 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
     return rows, warnings, private_ids
 
 
-def _reconcile_blockers(source, scope, ledger, beats, held, warnings, file_scopes):
+def _reconcile_blockers(source, scope, ledger, seen_scopes, held, warnings, file_scopes):
     """同じ取得元・範囲、または同じ投稿に影響する保留だけを残す。
     取得元が確定できない読み取り異常は安全のため全体を止める。
     """
@@ -1944,7 +1927,7 @@ def _reconcile_blockers(source, scope, ledger, beats, held, warnings, file_scope
             raise ValueError("版台帳の取得元が不正です")
         root, found_source, found_scope = parts
         pair = (_source_name(found_source), found_scope)
-        if target_scope(pair) and key not in beats:
+        if target_scope(pair) and key not in seen_scopes:
             block_scopes.add(pair)
             problems.append({"kind": "missing", "path": root,
                              "reason": "対象の取得範囲の集約が見つかりません"})
@@ -2001,13 +1984,13 @@ def reconcile_versions(hub: Path, source: str, scope: str | None = None, confirm
         block = read_config(hub)
         if "intake" in settings or block.keys() - CONFIG_KEYS:
             raise ValueError("旧設定または未知の posts 設定があります。先に通常の posts check で確認してください")
-        beats, held, file_scopes = {}, {}, {}
+        seen_scopes, held, file_scopes = {}, {}, {}
         # キャッシュではなく、今ある集約を毎回直接走査する。
-        items, warnings = read_places(places, beats=beats, held=held, sources=read_sources(block),
+        items, warnings = read_places(places, seen_scopes=seen_scopes, held=held, sources=read_sources(block),
                                       all_private_declared=sources_state(block) == "empty",
                                       file_scopes=file_scopes)
         block_ids, block_scopes, unknown, problems = _reconcile_blockers(
-            source, scope, ledger, beats, held, warnings, file_scopes)
+            source, scope, ledger, seen_scopes, held, warnings, file_scopes)
         _print_reconcile_problems(problems, block_ids, block_scopes, unknown)
         if unknown:
             return 1

@@ -176,11 +176,11 @@ class PostsTests(unittest.TestCase):
         post_file(self.private, "p.md", source="TEAMS", id="a")
         self.assertEqual([(i["identity"], i["visibility"]) for i in self.load()[0]],
                          [("teams:general:a", "private")])
-        beats = {}
+        seen_scopes = {}
         root = self.base / "Mixed_Case"
         post_file(root, "x.md", source="Teams_Chat", id="a")
-        posts.read_places({"private": [root]}, beats=beats)
-        self.assertEqual(list(beats), [str(root).replace(":", "%3A") + ":teams-chat:general"])
+        posts.read_places({"private": [root]}, seen_scopes=seen_scopes)
+        self.assertEqual(list(seen_scopes), [str(root).replace(":", "%3A") + ":teams-chat:general"])
         row = dict(source=" Teams_Chat ", scope="X", thread_id="a", visibility="private")
         for key in (fe.event_key, kd.unit_of):
             self.assertEqual(key(row), key(dict(row, source="teams-chat")))
@@ -878,18 +878,53 @@ body
         [item], warnings = self.load()
         self.assertEqual((item["visibility"], item["place"], warnings), ("private", "private", []))
 
-    def test_heartbeat_is_per_scope_and_zero_is_success(self):
+    def test_old_or_missing_updated_at_does_not_warn_but_missing_scope_does(self):
         path = thread_file(self.public, "empty.md", [], count=0, scope="a")
         self.assertEqual(self.load(), ([], []))
         thread_file(self.public, "past.md", [], scope="b", count=0, updated_at="2000-01-01T00:00:00Z")
+        thread_file(self.public, "missing-time.md", [], scope="c", count=0, updated_at="")
+        thread_file(self.public, "invalid-time.md", [], scope="d", count=0, updated_at="unknown")
+        self.write(self.public, "array-empty.md",
+                   "---\nschema_version: 1\nsource: teams\nscope: e\nposts: []\n---\n")
+        post_file(self.public, "old.md", id="old", scope="f", updated_at="2000-01-01T00:00:00Z")
+        post_file(self.public, "no-updated.md", id="no-updated", scope="g", updated_at="")
+        post_file(self.public, "explicit-version.md", id="explicit-version", scope="h",
+                  updated_at="unknown", observed_at="2026-12-19T09:00:00Z")
+        items, warnings = self.load()
+        self.assertEqual({row["external_id"] for row in items}, {"old", "no-updated", "explicit-version"})
+        self.assertEqual(warnings, [])
+        self.assertEqual(self.check_output()[0], 0)
+        path.unlink()
+        self.assertTrue(any(w["kind"] == "missing" and "teams / a" in w["reason"] for w in self.load()[1]))
+        for file in self.public.glob("*.md"):
+            file.unlink()
+        self.assertTrue({w["kind"] for w in self.load()[1]} >= {"missing", "inactive"})
+
+    def test_retired_heartbeat_warning_is_not_shown_even_if_root_unavailable(self):
+        path = thread_file(self.public, "empty.md", [], count=0, scope="a")
+        self.load()
+        ledger_path = self.hub / ".goalie/discovery/intake-versions.json"
+        ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+        old_warning = {"path": str(path), "post": "", "kind": "heartbeat",
+                       "identity": "teams:a:", "heartbeat_only": True}
+        posts._record_warnings(ledger["warnings"], [old_warning], posts.read_roots(self.hub))
+        posts._atomic_write(ledger_path, json.dumps(ledger).encode())
+        self.assertFalse(any("更新未確認" in line for line in posts.warning_lines(self.hub)))
+        self.public.rename(self.base / "away")
+        _, warnings = self.load()
+        self.assertTrue(any(w["kind"] == "root" for w in warnings))
+        self.assertFalse(any(w["kind"] == "heartbeat" for w in warnings))
+        saved = json.loads(ledger_path.read_text(encoding="utf-8"))
+        prior = saved["warnings"][old_warning["warning_id"]]
+        self.assertTrue(prior["resolved_at"])
+        self.assertTrue(any("置き場所不正" in line for line in posts.warning_lines(self.hub)))
+
+    def test_invalid_updated_at_used_as_version_and_unmarked_empty_still_warn(self):
+        post_file(self.public, "bad-version.md", id="bad", updated_at="unknown")
+        self.write(self.public, "no-posts.md", "---\nschema_version: 1\nsource: teams\nscope: general\n---\n")
         items, warnings = self.load()
         self.assertEqual(items, [])
-        self.assertEqual(len(warnings), 1)
-        self.assertIn("teams / b", warnings[0]["reason"])
-        path.unlink()
-        self.assertTrue(any("teams / a" in w["reason"] for w in self.load()[1]))
-        (self.public / "past.md").unlink()
-        self.assertTrue(self.load()[1])
+        self.assertEqual({w["kind"] for w in warnings}, {"date", "empty"})
 
     def test_scope_and_delimiters(self):
         for n, (scope, ident) in enumerate([("a", "x"), ("b", "x"), ("a:c", "x"), ("a", "c:x")]):
