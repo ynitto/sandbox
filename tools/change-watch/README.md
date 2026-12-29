@@ -53,6 +53,17 @@ change-watch get --source gitlab-issues --consumer triage --watch status --previ
 
 出力は JSON。 `state: ready` のとき `counts` は `appeared`・`changed`・`removed`・`total`、`last_success_at` と `last_status` は取得の鮮度を示す。 `initial_pending` は初回基準が未記録（既定の baseline なら次の get は 0 件、`--initial emit` なら全件を返す）。取得未完了・未実施は `not_fetched`、取得条件が変わった場合は `config_changed` となり、件数は不明（null）で返す。取得元の最新データを保証するものではなく、Dagu の条件分岐後の実際の処理件数でもない。SQLite の読み取りだけを行い、DB が未作成なら作らない。
 
+`backlog_age_days` は未処理の件数を経過時間別に集計する。`changed` と `removed` は、consumer がそのレコードを前回記録した時点（baseline 記録または commit）から現在までの経過時間で分ける。これは変化が起きた時刻からの経過ではなく、変化が未処理のまま置かれている期間の上限を示す。
+
+- `under_1d` は1日未満
+- `1_to_7d` は1日以上7日未満
+- `over_7d` は7日以上
+- `unknown` は前回の記録がない `appeared` と初回待ち（`initial_pending`）の未処理分（baseline なら0件、emit なら全件）
+
+時計のずれなどで記録時刻が現在より未来の場合は、`under_1d` に数える。`updated_at` が数値でないなど、記録時刻が壊れている場合は `unknown` に含めず、preview 全体がエラーになる。
+
+1日は24時間で、4区分の合計は `counts.total` と一致する。`counts` が null のときは `backlog_age_days` も null になる。
+
 ## 入れ方
 
 1. インストーラで入れる。本体を 1 つの実行可能な zip（`.pyz`）にまとめ、コマンドとして置く。
