@@ -971,8 +971,14 @@ class _Collector:
                 item["visibility"] = "private"   # 隔離を優先する
             if rank == known[0] and item["content_hash"] != known[1]["content_hash"]:
                 self.conflicts.add(identity)
-                self.warn("conflict", path, "同じ版の内容が競合しています", identity, identity=identity,
-                          sensitive=item["visibility"] == "private")
+                # 値は出さず、どの属性が違うかだけをローカル診断に使う。
+                previous = known[1]
+                fields = [key for key in VERSIONED + ("to",) if item.get(key) != previous.get(key)]
+                if item["body"].replace("\r\n", "\n").strip() != previous["body"].replace("\r\n", "\n").strip():
+                    fields.append("body")
+                self.warn("conflict", path, "同じ版の内容が競合しています（今回の集約同士）", identity,
+                          identity=identity, sensitive=item["visibility"] == "private",
+                          conflict_rank=list(rank), other_path=previous["path"], different_fields=fields)
             if rank <= known[0]:
                 if item["visibility"] == "private":
                     known[1]["visibility"] = "private"
@@ -1562,7 +1568,17 @@ def read_places(places: dict[str, list[Path]] | None, *, beats=None, held=None,
         for key in out.conflicts:
             rank, item = out.items[key]
             held[key] = {"rank": [rank[0], rank[1]], "visibility": item["visibility"]}
-    return [out.items[key][1] for key in sorted(out.items.keys() - out.conflicts)], out.warnings
+    # 走査の途中で見つかった古い版同士の競合を、さらに新しい有効な版で上書き
+    # できた場合は現在の競合ではない。走査順に依存して警告を残さない。
+    warnings = []
+    for warning in out.warnings:
+        if warning["kind"] == "conflict":
+            key = warning["identity"]
+            if key not in out.conflicts or warning["conflict_rank"] != list(out.items[key][0]):
+                continue
+            warning["sensitive"] |= out.items[key][1]["visibility"] == "private"
+        warnings.append(warning)
+    return [out.items[key][1] for key in sorted(out.items.keys() - out.conflicts)], warnings
 
 
 def load_marks(hub: Path) -> dict:
@@ -1796,7 +1812,8 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
             item["visibility"] = visibility(prior, item)
             if rank == prior.get("rank") and prior.get("hash", item["content_hash"]) != item["content_hash"]:
                 warnings.append(dict(path=item["path"], post=key, kind="conflict", identity=key,
-                                     sensitive=item["visibility"] == "private", reason="同じ版の内容が競合しています"))
+                                     sensitive=item["visibility"] == "private",
+                                     reason="同じ版の内容が競合しています（前回受理した版台帳との比較）"))
                 record = dict(prior, visibility=item["visibility"])
             elif rank < prior.get("rank", []):
                 warnings.append(dict(path=item["path"], post=key, kind="stale", identity=key, reason="古い版を無視しました"))
@@ -1946,7 +1963,12 @@ def report_warnings(warnings: list[dict], prefix: str = "posts") -> None:
 
 def describe_warning(warning: dict) -> str:
     where = f"{warning['path']}" + (f" [{warning['post']}]" if warning.get("post") else "")
-    return f"{where}: {warning['reason']}"
+    detail = f"{where}: {warning['reason']}"
+    if warning.get("other_path"):
+        # この詳細は端末上の posts check だけ。Today・台帳へは従来どおり固定の種別と件数のみ。
+        fields = ", ".join(warning.get("different_fields", ())) or "版のハッシュ"
+        detail += f" / 比較先: {warning['other_path']} / 相違項目: {fields}"
+    return detail
 
 
 # ---------------------------------------------------------------- 書式の棚卸し（読むだけ・集計だけ）

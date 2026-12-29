@@ -923,6 +923,55 @@ body
         self.assertFalse(rows)
         self.assertEqual(len(warnings), 2)
 
+    def test_conflict_diagnosis_distinguishes_ledger_and_current_files(self):
+        stamp = "2026-12-19T09:00:00Z"
+        a = post_file(self.public, "a.md", id="diag", observed_at=stamp, title="old-secret-title",
+                      body="old-secret-body")
+        self.assertEqual(len(self.load()[0]), 1)
+        post_file(self.public, "a.md", id="diag", observed_at=stamp, title="old-secret-title",
+                  body="new-secret-body")
+        items, warnings = self.load()
+        self.assertEqual(items, [])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("版台帳との比較", warnings[0]["reason"])
+        self.assertFalse(warnings[0].get("other_path"))
+        b = post_file(self.public, "b.md", id="diag", observed_at=stamp, title="other-secret-title",
+                      body="new-secret-body")
+        code, screen = self.check_output()
+        self.assertEqual(code, 1)
+        self.assertIn("今回の集約同士", screen)
+        self.assertIn("相違項目: title", screen)
+        self.assertIn(str(a), screen)
+        self.assertIn(str(b), screen)
+        self.assertNotIn("secret-title", screen)
+        self.assertNotIn("secret-body", screen)
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        self.assertNotIn("secret-", ledger.read_text(encoding="utf-8"))
+
+    def test_conflict_warning_is_only_for_latest_rank_independent_of_scan_order(self):
+        old = "2026-12-19T09:00:00Z"
+        new = "2026-12-19T10:00:00Z"
+        for first_new in (False, True):
+            with self.subTest(first_new=first_new):
+                root = self.public
+                for f in root.glob("*.md"):
+                    f.unlink()
+                # 同じ版の古い食い違いがあっても、有効な新版が一意に決まるなら現在の競合はない。
+                post_file(root, "a.md", id="x", observed_at=new if first_new else old, body="A")
+                post_file(root, "b.md", id="x", observed_at=old, body="B")
+                post_file(root, "c.md", id="x", observed_at=old if first_new else new, body="C")
+                items, warnings = posts.read_places({"public": [root]}, sources={"teams": "public"})
+                self.assertEqual(len(items), 1)
+                self.assertEqual(items[0]["body"], "A" if first_new else "C")
+                self.assertFalse([w for w in warnings if w["kind"] == "conflict"])
+                # 新版にも競合があれば警告して保持する。
+                post_file(root, "d.md", id="x", observed_at=new, body="D")
+                items, warnings = posts.read_places({"public": [root]}, sources={"teams": "public"})
+                self.assertEqual(items, [])
+                conflicts = [w for w in warnings if w["kind"] == "conflict"]
+                self.assertEqual(len(conflicts), 1)
+                self.assertIn("body", conflicts[0]["different_fields"])
+
     def test_minimal_deletion(self):
         post_file(self.public, "a.md", id="x", deleted=True, author="", posted_at="", body="")
         [row], warnings = self.load()
