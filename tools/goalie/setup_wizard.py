@@ -38,7 +38,7 @@ GOALIE = HERE / "goalie.py"
 GOALIE_MODULES = (
     "goalie.py", "setup_wizard.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
-    "personal_ops.py", "posts.py", "posts_mark.py", "feed_events.py",
+    "personal_ops.py", "posts.py", "posts_migrate.py", "posts_mark.py", "feed_events.py",
     "stages.py", "auto_update.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py", "knowledge_digest.py",
     "knowledge_curate.py", "feed_switch.py", "derivatives.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py", "layout.py", "report_ticket.py",
@@ -719,6 +719,7 @@ MODES = (
     ("wiki-migrate", "Wiki の移行・保存先変更"),
     ("approve-checks", "検査・設定コマンドを承認・登録する"),
     ("legacy", "旧設定・旧経路の点検と削除"),
+    ("posts-migrate", "集約Markdownの旧形式をfrontmatterに変換"),
 )
 # 確認画面の項目の並び。番号はここから決まり、案内の文もこの番号を使う。
 GROUPS = (
@@ -3302,6 +3303,40 @@ def restore(options: Options) -> int:
     )
 
 
+def migrate_aggregate_posts() -> int:
+    """人が指定した集約フォルダだけを、既存の posts migrate と同じ処理で変換する。"""
+    import posts_migrate
+
+    # path_for() はリンクを解決してしまう。リンクは変換側で拒否するため、
+    # 入力されたパスのまま渡す。
+    answer = input("集約Markdownの親フォルダ（Enter: 中止） > ").strip().strip('"')
+    if not answer:
+        return 130
+    root = Path(answer).expanduser().absolute()
+    print(f"対象フォルダ: {root}")
+    print("配下のMarkdownを再帰的に確認します（保護対象のパス・リンクは除外）。")
+    preview = posts_migrate.migrate_tree(root)
+    if preview is None:
+        return 1
+    candidates, _, held = preview
+    if not candidates:
+        print("変換対象はありません。ファイルは変更していません。")
+        return int(held > 0)
+    if held:
+        print("保留ファイルは変更しません。変換できるファイルだけを対象にします。")
+    print("取得・集約の定期実行と、対象フォルダを更新する処理を停止してください。")
+    print("元のフォルダを同じアクセス権の場所にバックアップし、非共有フォルダのアクセス権を確認してください。")
+    if input("停止・控えの確認後、変換してよいですか？（y: 実行、その他: 中止） > ").strip().lower() != "y":
+        print("中止しました。ファイルは変更していません。")
+        return 130
+    result = posts_migrate.migrate_tree(root, apply=True)
+    if result is None or result[2]:
+        print("保留があります。元のファイル・控えを確認してください。")
+        return 1
+    print("変換が完了しました。集約側の書き出しも新形式に変更してから再開してください。")
+    return 0
+
+
 def migrate_wiki(options: Options) -> int:
     import wiki_migration
     home = setup_home()
@@ -4385,6 +4420,8 @@ def start(options: Options | None = None) -> int:
             return migrate_layout(options)
         if mode == "wiki-migrate":
             return migrate_wiki(options)
+        if mode == "posts-migrate":
+            return migrate_aggregate_posts()
         if mode == "legacy":
             return cleanup_legacy(options)
         if mode == "approve-checks":

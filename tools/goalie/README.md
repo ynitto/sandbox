@@ -725,6 +725,7 @@ goalie は、外の収集の仕組みが書いた**集約マークダウン**を
 #### 集約マークダウンの形式
 
 1 ファイルに複数の投稿（1 スレッドなど）を書くか、1 ファイルに 1 投稿を書きます。文字コードは UTF-8 です（BOM 付き・CRLF も読みます）。
+外部の集約スクリプトが `<!-- post {...} -->` で JSON の属性を出力する形も読み取ります。`at`・`share`・`container`・`subject` はそれぞれ投稿日時・共有区分・場所・題へ読み替え、`url` と宛先 `to` を保持します。詳しくは [集約マークダウンの書き出しガイドライン](../../docs/guides/goalie-posts-guideline.md#html-コメント形式外部の集約スクリプトの既存書式) を参照してください。
 
 ファイルの frontmatter:
 
@@ -736,9 +737,10 @@ goalie は、外の収集の仕組みが書いた**集約マークダウン**を
 | `visibility` | 任意 | `public` か `private`。省略時は警告せず、置き場所と `posts.sources` に従う |
 | `title`・`thread_id`・`channel`・`observed_at`・`updated_at` | 任意 | `thread_id` はファイル内の投稿の既定のスレッド。`channel` が無ければ置き場所からのフォルダ |
 | `kind` | 任意 | 投稿の種類。ファイル内の投稿の既定（下の投稿の欄の `kind`） |
-| `count` | 複数投稿の形式では必須 | `##` で区切った投稿節の数（1 節でも必須）。1 投稿を frontmatter に書く形式では任意（書くなら `1`）。投稿なしは `updated_at` と `count: 0` を書く |
+| `count` | 集約側で書く | 投稿数（標準形式は posts の要素数と連番を照合。旧複数節の形式では必須）。投稿なしは `updated_at` と `count: 0` |
+| `posts` | 標準形式では必須 | frontmatter の JSON 配列。本文の `## [post:N]` と対応 |
 
-1 ファイルに複数の投稿を書く例:
+新しい集約側は [集約マークダウンの正規スキーマ](../../docs/guides/goalie-posts-guideline.md) に従い、投稿属性を frontmatter の posts 配列へ、原文を連番付きの Markdown 見出しへ置きます。
 
 ```markdown
 ---
@@ -746,30 +748,25 @@ schema_version: 1
 source: teams
 scope: 開発/general
 visibility: public
-thread_id: "1700000000000"
-count: 2
 updated_at: 2026-12-24T09:15:00+09:00
-title: リリース準備
+count: 1
+posts: [{"id":"1700000000000","posted_at":"2026-12-24T09:00:00+09:00","author":"田中","visibility":"public"}]
 ---
 
-## 2026-12-24 09:00 田中
-id: 1700000000000
-posted_at: 2026-12-24T09:00:00+09:00
-author: 田中
+## [post:1] リリース準備
 
 山田さん、金曜までに確認をお願いします。
-
-## 2026-12-24 09:10 佐藤
-id: 1700000000123
-posted_at: 2026-12-24T09:10:00+09:00
-author: 佐藤
-
-補足です。
 ```
 
-- 投稿は `## 見出し` の直後に `key: value` の属性行を並べ、空行の後に本文を書きます。属性行の続かない `## 見出し` は本文の一部です。
-- 本文の見出しを `\## 見出し` と書くと、goalie は区切りにせず、先頭の `\` も外しません。コードフェンス内も本文です。閉じ忘れると後続の投稿も本文になるので、必ず閉じるか、1 ファイルに 1 投稿の形式を使います。
-- 1 ファイルに 1 投稿のときは、frontmatter に `id`・`posted_at`・`author` も書き、本文はその後に書きます。
+旧属性行形式・単一投稿形式・HTML コメント形式も読み取り可能です。旧 HTML コメント付きファイルをまとめて移行する場合は、`python tools/goalie/setup_wizard.py` の開始メニュー **「集約Markdownの旧形式をfrontmatterに変換」** を選びます。集約フォルダを指定すると配下のMarkdownを再帰的に確認します。集約処理を止め、同じアクセス権の場所に控えを取って、件数を確認してから `y` で変換します。保留は変更しません。CLI からも同じ処理を実行できます。
+
+```sh
+python goalie.py posts migrate --dir C:/work/aggregated         # 再帰的に確認だけ
+python goalie.py posts migrate --dir C:/work/aggregated --apply # 明示的に変換
+python goalie.py posts check --dir C:/work/hub
+```
+
+移行は投稿の読み取り結果・ID・ハッシュを変えず、同一パスで原子的に置換します。件数不一致や不正・曖昧なファイルは保留し、再実行しても変換済みファイルは変更しません。通常運用は読み取り専用です。
 
 投稿の欄:
 
@@ -781,7 +778,7 @@ author: 佐藤
 | 本文 | 必須 | `deleted: true` のときは無くてよい |
 | `deleted` | 任意 | `true` で削除。削除はこの書き方でだけ伝わります。ファイルや投稿が無くなっただけでは削除にしません |
 | `visibility` | 任意 | 投稿ごとの共有・非共有 |
-| `thread_id`・`url`・`channel`・`title` | 任意 | |
+| `thread_id`・`url`・`channel`・`title`・`to` | 任意 | スレッド・元URL・場所・件名・メール宛先 |
 | `assignee`・`due_at`・`needs_reply`・`status` | 任意 | 担当（`self` で本人）・期限・返信待ち・状態（`done` などで完了） |
 | `kind` | 任意 | 種類。無ければファイルの `kind`。投稿とファイルの両方にあれば厳しい方（チャット・DM・会議 → 未知の値 → 既知の種類の順）が効き、同じキーや大文字小文字違いのキー（`Kind`）で重ねても厳しい方が残ります（`visibility` も同じく `private` が残ります）。`channel`・`thread`・`post`・`announcement`・`mail`・`email`・`task`・`ticket`・`document` は区分を変えません。`chat`・`dm`・`meeting`（語として含むものも）は常に非共有、それ以外の値は安全側で非共有。書かなければ従来どおり。以前から投稿の属性に `kind` 行を書いていたファイルは読み取りが変わります（以前は `kind` で属性が終わり、後ろの `id` などは本文でした。今は後ろの属性まで読み、`kind` で区分も決まります） |
 | `thread_rule` | 任意 | 同じ鍵で何度も来る通知の種類（`gitlab`・`jira`・`system`）。再発の判定に使います |
