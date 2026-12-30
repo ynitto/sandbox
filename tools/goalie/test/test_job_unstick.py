@@ -123,5 +123,65 @@ class UnstickTests(Base):
         self.assertEqual(len(runner.blocker_lines(self.box, str(self.ws))), 1)
 
 
+class PendingReasonTests(Base):
+    """running が空でも pending を取らないとき、取り出せない理由を見せる（読むだけ）。"""
+
+    cli = UnstickTests.cli
+
+    def setUp(self):
+        super().setUp()
+        self.prepare()
+        self.post("p", "t", "山田さん、確認をお願いします。", posted=self.at(-30))
+        self.sync()
+        self.mark = pm.run(self.ws, ["山田"], now=NOW)["submitted"]["job_id"]
+
+    def split_ledgers(self):
+        import posts
+        old = self.ws / posts.OLD_MARKS_LEDGER
+        old.parent.mkdir(parents=True, exist_ok=True)
+        old.write_text("{}", encoding="utf-8")
+        new = self.ws / posts.MARKS_LEDGER
+        if not new.exists():
+            new.write_text("{}", encoding="utf-8")
+
+    def test_reasons_are_read_only_and_match_claim(self):
+        self.split_ledgers()
+        before = sorted(p.name for p in (self.box / "pending").iterdir())
+        [(name, why)] = runner.pending_reasons(self.box, str(self.ws))
+        self.assertEqual(name, self.mark)
+        self.assertIn("印台帳", why)
+        self.assertEqual(sorted(p.name for p in (self.box / "pending").iterdir()), before)
+        self.assertIsNone(runner.claim_next(self.box))
+
+    def test_show_and_next_explain_unclaimable_pending(self):
+        self.split_ledgers()
+        code, out, _ = self.cli("status")
+        self.assertEqual(code, 0)
+        self.assertIn("取り出せない pending:", out)
+        self.assertIn(f"{self.mark}: 新旧の印台帳", out)
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = runner.main(["next", "--dir", str(self.ws), "--stay", "0"])
+        self.assertEqual(code, 0)
+        self.assertEqual(out.getvalue(), "なし\n")
+        self.assertIn("どれも今は取り出せません", err.getvalue())
+        self.assertIn(self.mark, err.getvalue())
+
+    def test_busy_destination_is_named(self):
+        pending = self.box / "pending" / f"{self.mark}.md"
+        aside = self.box / "tmp" / pending.name
+        pending.rename(aside)
+        other = runner.submit(self.box, "先に動いている依頼")
+        self.assertEqual(runner.claim_next(self.box), other)
+        aside.rename(pending)
+        reasons = dict(runner.pending_reasons(self.box, str(self.ws)))
+        self.assertIn(other, reasons.get(self.mark) or "")
+
+    def test_claimable_job_hides_the_wait_lines(self):
+        self.split_ledgers()
+        runner.submit(self.box, "取り出せる依頼")
+        self.assertEqual(runner.waiting_lines(self.box, str(self.ws)), [])
+
+
 if __name__ == "__main__":
     unittest.main()

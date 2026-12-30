@@ -947,6 +947,86 @@ def age_text(seconds: float) -> str:
 BLOCKER_HINT_AGE = 600   # これより新しい取りかかりは、動いている途中とみなして待ちの案内に出さない
 
 
+POSTS_WAIT = {
+    "missing": "出典の投稿が集約マークダウンに見当たらない（戻るまで保留）",
+    "unguarded": "出典の記録が無い旧形式（確認待ちの保留に回る）",
+    "invalid": "出典の記録が壊れている（確認待ちの保留に回る）",
+    "private": "出典が非共有になった（取り下げる）",
+    "stale": "出典の版が変わった（取り下げる）",
+}
+
+
+def pending_reasons(box: Path, hub: str | None = None, now: "float | None" = None) -> "list[tuple[str, str | None]]":
+    """pending の各依頼を、いま取り出せるか（理由が None）と、取り出せない理由で返す（読むだけ）。
+
+    claim_available と同じ順・同じ条件で判定するが、取り出し・却下・保留への移動はしない。
+    却下される依頼（振り先の形式不正など）は「取り出すと失敗になる」として取り出せる側に数える。
+    """
+    hub = norm(hub or box.parent)
+    now = time.time() if now is None else now
+    folder = box / "pending"
+    if not folder.is_dir():
+        return []
+    holders = {row["destination"]: row["id"] for row in queue_blockers(box, hub, now)
+               if row["destination"] is not None and not (is_today_job(row["id"]) and row["age"] >= JOB_STALE)}
+    rows = []
+    for path in sorted(folder.glob("*.md")):
+        try:
+            rows.append((path.stem, _pending_reason(box, path, hub, now, holders)))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            rows.append((path.stem, f"判定できない（{type(error).__name__}）"))
+    return rows
+
+
+def _pending_reason(box: Path, path: Path, hub: str, now: float, holders: dict) -> "str | None":
+    if (box / "results" / path.name).exists():
+        return None
+    meta = job_meta(box, "pending", path.stem)
+    to = meta.get("to")
+    if (not valid_destination(to) or "scope" in meta and not isinstance(meta["scope"], dict)
+            or not valid_engine_stage(meta)):
+        return None                                     # 取り出すと失敗として済みに移る
+    if to != AUTO:
+        holder = holders.get(norm(to) if to else hub)
+        if holder:
+            return f"振り先が使用中（{holder}）"
+    try:
+        allowed = not to or to == AUTO or allowed_target(box, to)
+    except ValueError:
+        return "振り先の表（targets.json）が壊れている"
+    if not allowed:
+        return None                                     # 取り出すと失敗として済みに移る
+    if is_today_job(path.stem):
+        if not can_claim_today(box, path.stem, now):
+            return "「今日」の依頼の条件を満たしていない（自動実行の許可・候補の出典）"
+    else:
+        hold = engine_hold(meta, box, path)
+        if hold == "approval_pending":
+            return "工程の承認待ち"
+        if hold:
+            return "工程の入力待ち"
+    if path.stem.endswith(FEED_TRIAGE_LABEL) and not _feed_triage_active(box):
+        return "出来事の一覧か振り分けが止まっている"
+    if path.stem.endswith(POSTS_MARK_LABELS) and _marks_split(box):
+        return "新旧の印台帳が併存している（旧設定・旧経路の点検で整理）"
+    verdict = _posts_status(box, meta, path.stem)
+    if verdict != "ok":
+        return POSTS_WAIT.get(verdict, f"出典の照合で保留（{verdict}）")
+    return None
+
+
+def waiting_lines(box: Path, hub: str | None = None, now: "float | None" = None, *, limit: int = 5) -> "list[str]":
+    """取り出せない pending の理由（人が読む用。ID と理由だけ）。取り出せる依頼が 1 件でもあれば空。"""
+    rows = pending_reasons(box, hub, now)
+    waiting = [(name, why) for name, why in rows if why]
+    if not waiting or len(waiting) < len(rows):
+        return []
+    lines = [f"{name}: {why}" for name, why in waiting[:limit]]
+    if len(waiting) > limit:
+        lines.append(f"ほか {len(waiting) - limit} 件")
+    return lines
+
+
 def blocker_lines(box: Path, hub: str | None = None, now: "float | None" = None) -> "list[str]":
     """pending を待たせている依頼の案内（人が読む用。ID・状態・経過だけで、本文と振り先のパスは出さない）。"""
     lines = []
@@ -3558,6 +3638,15 @@ def print_next(args: argparse.Namespace, work_dir: Path, box: Path) -> None:
         for line in lines:
             print(f"待機の理由: {line}。", file=sys.stderr)
         print("待機の理由: 作業セッションが動いていなければ、人が goalie system jobs close で確かめて片付けます。", file=sys.stderr)
+    else:
+        try:
+            waiting = waiting_lines(box, str(work_dir.resolve()))
+        except OSError:
+            waiting = []
+        if waiting:
+            print("待機の理由: pending の依頼はどれも今は取り出せません。", file=sys.stderr)
+            for line in waiting:
+                print(f"待機の理由: {line}", file=sys.stderr)
     until = args.until if args.until else time.time() + args.stay
     chunk = args.chunk if args.chunk > 0 else max(until - time.time(), 0)
     base = self_command(args.python, work_dir, args.box)
@@ -4938,6 +5027,11 @@ def cmd_status(args: argparse.Namespace) -> int:
         for line in lines:
             print(f"  {line}")
         print(f"  動いていなければ goalie system jobs close --dir \"{work_dir}\" で確かめて片付けます")
+    rows = [(name, why) for name, why in pending_reasons(box, str(work_dir)) if why]
+    if rows:
+        print("取り出せない pending:")
+        for name, why in rows[-args.last:] if args.last > 0 else rows:
+            print(f"  {name}: {why}")
     return EXIT_OK
 
 
