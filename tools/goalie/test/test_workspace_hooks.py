@@ -154,6 +154,18 @@ class WorkspaceHooksTest(unittest.TestCase):
                                    ("mcp/read_" + shell, {"sessionId": "terminal-1", "delay": 10})):
                     self.assertEqual(call(name, args)["permissionDecision"], "deny", name)
         records = [json.loads(line) for line in (self.ws / ".goalie/hook.jsonl").read_text(encoding="utf-8").splitlines()]
+        for shell in ("powershell", "bash"):
+            for prefix, fields in (("list_", []), ("read_", [{"name": "sessionId", "type": "str"},
+                                                             {"name": "delay", "type": "int"}])):
+                allowed = [row for row in records if row["tool"] == prefix + shell and row["decision"] == "allow"]
+                self.assertTrue(allowed)
+                self.assertNotIn("terminal-1", json.dumps(allowed))
+                self.assertNotIn("poll", json.dumps(allowed))
+                for row in allowed:
+                    self.assertEqual(row["diagnostic"]["kind"], "shell_observe_allowed")
+                diagnostic = allowed[0]["diagnostic"]
+                self.assertEqual(diagnostic["fields"], fields)
+                self.assertEqual(diagnostic["field_count"], len(fields))
         diagnostics = [row["diagnostic"] for row in records if row.get("diagnostic", {}).get("kind") == "shell_observe_args"]
         self.assertTrue(diagnostics)
         self.assertNotIn("git push", json.dumps(diagnostics))

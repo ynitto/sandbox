@@ -4293,9 +4293,10 @@ PATH_KEYS = ("path", "file_path", "filePath", "filename", "file", "target", "des
 WRITE_KEYS = ("content", "file_text", "new_str", "old_str", "new_string", "old_string", "text", "patch", "edits")
 SHELL_KEYS = ("command", "cmd", "script")
 # Copilot's built-in terminal observation tools do not execute or send input.
-# Match exact names, not an MCP tool with the same final component.
+# Exact built-in names are the permission boundary, excluding MCP lookalikes.
 SHELL_OBSERVE_LIST = {"list_powershell", "list_bash"}
 SHELL_OBSERVE_READ = {"read_powershell", "read_bash"}
+# Detection only. Add synonyms only when supported by observed payloads.
 SHELL_OBSERVE_MUTATION_KEYS = {
     "raw", "command", "cmd", "script", "input", "stdin", "text", "content", "file", "filename",
     "path", "filepath", "outputfile", "outputpath", "destination", "dest", "target", "write", "stop", "kill", "terminate",
@@ -4390,6 +4391,17 @@ def tool_args(payload: dict) -> dict:
         except json.JSONDecodeError:
             return {"_raw": raw}
     return raw if isinstance(raw, dict) else {"_raw": str(raw)}
+
+
+def shell_observe_diagnostic(args: dict, allowed: bool) -> dict:
+    """Record only top-level names and types, never argument values."""
+    fields = [
+        {"name": key if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]{0,63}", key) else "<other>",
+         "type": type(value).__name__}
+        for key, value in list(args.items())[:32]
+    ]
+    return {"kind": "shell_observe_allowed" if allowed else "shell_observe_args",
+            "fields": fields, "field_count": len(args)}
 
 
 def shell_observe_args_valid(name: str, args: dict, payload: dict) -> bool:
@@ -5170,16 +5182,10 @@ def _decide(d: Path, cwd: Path, payload: dict, state: dict, policy: dict, *,
     if workspace and name in SHELL_OBSERVE_LIST | SHELL_OBSERVE_READ:
         if tools.get("shell") == "deny":
             return "policy.json の tools.shell が deny です"
-        if shell_observe_args_valid(name, args, payload):
-            return None
+        allowed = shell_observe_args_valid(name, args, payload)
         if diagnostic is not None:
-            # Only top-level argument names and types; never session IDs,
-            # command lines, output, or malformed raw argument values.
-            diagnostic.update({"kind": "shell_observe_args", "fields": [
-                {"name": key if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]{0,63}", key) else "<other>",
-                 "type": type(value).__name__}
-                for key, value in list(args.items())[:32]], "field_count": len(args)})
-        return "シェルの出力確認の引数が不正です"
+            diagnostic.update(shell_observe_diagnostic(args, allowed))
+        return None if allowed else "シェルの出力確認の引数が不正です"
     explicit_allow = not workspace and not evaluating and name in (tools.get("allow") or [])
     kind = kind_of(name, args)
     if kind in ("write", "shell") and re.search(r"\.copilot-jobs[\\/]+evidence\b",
@@ -5365,7 +5371,7 @@ def permission_hook(a, payload: dict) -> str:
         log_dir = (work or ws / WORK) if ws is not None else work_path(d)
         with (log_dir / "hook.jsonl").open("a", encoding="utf-8") as f:
             record = {"at": iso(ts), "tool": name, "decision": "deny" if why else "allow", "why": why or ""}
-            if why and diagnostic:
+            if diagnostic and (why or diagnostic.get("kind") == "shell_observe_allowed"):
                 diagnostic["cwd_source"] = "payload" if payload.get("cwd") else "process"
                 record["diagnostic"] = diagnostic
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
