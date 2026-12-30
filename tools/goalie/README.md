@@ -2286,6 +2286,25 @@ python goalie.py job route-sync --dir C:/work/hub
 | `attention` | 人の確認が必要な依頼（記録が壊れて止まったもの）。確かめて直したら消す |
 | `targets.json` | 振り先の表（名前ごとの `dir`・`description`）。`target add` が書く。Teams のブリッジも同じファイルを読み、宛先ごとの項目を足して使う |
 
+### 自動生成の未送信バッチだけを取り下げる
+
+集約 Markdown を再生成して古い印付け（`posts-mark`）・トリアージ（`feed-triage`）の依頼を取り下げたい場合は、
+Dagu の agent-cycle/agent-batch と Copilot の自動実行を一時停止し、次を実行します。
+
+```powershell
+goalie job sweep --dir C:/work/hub
+goalie job sweep --dir C:/work/hub --confirm <確認番号>
+goalie job status --dir C:/work/hub
+```
+
+既定では印付けとトリアージの台帳が指す未送信依頼だけを候補にします。`--kind posts-mark` または
+`--kind feed-triage` で片方に限定できます（確認・適用で同じ指定が必要）。ファイル名だけで判断せず、台帳・依頼の版と
+確認番号を照合し、実行中・実行結果不明・結果あり・通常依頼には触れません。元の依頼文は
+`.copilot-jobs/tmp/<ID>.operator-withdrawn.md` に退避します。結果回収側は未送信と判定するので失敗回数を増やさず、
+次のバッチで現在の投稿から候補を選び直します。処理済みの印・判定済み要約・日次の上限・Teams からの依頼は維持します。
+pending 全部を手で削除したり、台帳をリセットしたりする必要はありません。
+
+
 済んだものは自動では消えません。たまったら `done` と `results` を消してかまいません。作業フォルダを
 git で管理しているなら、`.copilot-jobs/` を無視の対象に入れておきます。
 

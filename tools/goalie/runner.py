@@ -935,6 +935,7 @@ def can_claim_today(box: Path, job_id: str, now: float) -> bool:
 INTAKE_LABELS = ("-feed-draft", "-feed-triage", "-posts-mark", "-intake-mark")
 FEED_TRIAGE_LABEL = "-feed-triage"
 POSTS_MARK_LABELS = ("-posts-mark", "-intake-mark")
+OPERATOR_WITHDRAWN_SUFFIX = ".operator-withdrawn.md"
 
 
 def _marks_split(box: Path) -> bool:
@@ -1033,7 +1034,10 @@ def posts_held(box: Path, job_id: str) -> bool:
 
 
 def posts_unsent(box: Path, job_id: str) -> bool:
-    return any((box / "held" / reason / f"{job_id}.md").is_file() for reason in ("unguarded", "invalid"))
+    # 人が取り下げた自動バッチも、失敗回数を増やさず収集側で再生成する。
+    return (any((box / "held" / reason / f"{job_id}.md").is_file() for reason in ("unguarded", "invalid"))
+            or job_id.endswith((*POSTS_MARK_LABELS, FEED_TRIAGE_LABEL))
+            and (box / "tmp" / f"{job_id}{OPERATOR_WITHDRAWN_SUFFIX}").is_file())
 
 
 def posts_holds(box: Path):
@@ -4800,6 +4804,12 @@ def cmd_status(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_sweep(args: argparse.Namespace) -> int:
+    from job_sweep import command
+
+    return command(args)
+
+
 def cmd_detect_stuck(args: argparse.Namespace) -> int:
     from personal_ops import detect_stuck
 
@@ -4949,6 +4959,12 @@ def build_parser(prog: "str | None" = None) -> argparse.ArgumentParser:
     status.add_argument("--format", choices=("text", "json", "markdown"), default="text",
                         help="出力形式（既定: text。json / markdown では本文・ラベル・宛先を省く）")
     status.set_defaults(func=cmd_status)
+
+    sweep = sub.add_parser("sweep", help="自動生成の未送信の印付け・振り分けを取り下げる（既定は確認のみ）")
+    sweep.add_argument("--dir", required=True, help="ハブのフォルダ")
+    sweep.add_argument("--kind", choices=("auto", "posts-mark", "feed-triage"), default="auto")
+    sweep.add_argument("--confirm", help="確認番号を指定して適用する")
+    sweep.set_defaults(func=cmd_sweep)
 
     stuck = sub.add_parser("detect-stuck", help="長時間残っている依頼の通知 JSON を同期 outbox に出す")
     common(stuck)

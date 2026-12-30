@@ -1,0 +1,134 @@
+"""人が明示的に行う、自動生成された未送信バッチの取り下げ。
+
+投稿・処理済み・判定済みの台帳は変えない。退避が確定した後、収集側が
+未送信として pending を解放し、現在の投稿で次のバッチを作る。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sys
+from contextlib import ExitStack
+from pathlib import Path
+
+import feed_triage
+import layout
+import posts
+import posts_mark
+import runner
+
+SUFFIX = runner.OPERATOR_WITHDRAWN_SUFFIX
+KINDS = {
+    "posts-mark": (posts_mark.load_ledger, posts_mark.LOCK, ("-posts-mark", "-intake-mark")),
+    "feed-triage": (feed_triage.load_ledger, feed_triage.LOCK, ("-feed-triage",)),
+}
+
+
+def _path(path: Path) -> None:
+    posts._check_scope_path(path)
+
+
+def _candidate(hub: Path, box: Path, kind: str):
+    load, _, suffixes = KINDS[kind]
+    pending = load(hub).get("pending")
+    if not pending:
+        return None, "台帳に現在の依頼なし"
+    job_id = pending["job_id"]
+    if not runner.JOB_ID.fullmatch(job_id) or not job_id.endswith(suffixes):
+        return None, "自動生成の依頼と確認できない"
+    path = box / "pending" / f"{job_id}.md"
+    target = box / "tmp" / f"{job_id}{SUFFIX}"
+    # 実行済み・結果不明のものを「未送信」扱いしない。
+    for folder in ("running", "dispatched", "done", "results"):
+        other = box / folder / path.name
+        _path(other)
+        if other.exists():
+            return None, "実行開始済みまたは結果あり"
+    unknown = box / "held" / "unknown" / path.name
+    _path(unknown)
+    if unknown.exists():
+        return None, "実行結果不明"
+    _path(path)
+    _path(target)
+    if not path.is_file() or target.exists():
+        return None, "pending に未送信の依頼なし"
+    raw = path.read_bytes()
+    meta, _ = runner.split_meta(raw.decode("utf-8-sig"), strict=True)
+    hashes = ({item["identity"]: item["body_hash"] for item in pending["items"]}
+              if kind == "posts-mark" else
+              {key: digest for event in pending["events"] for key, digest in event["hashes"].items()})
+    guard = meta.get("intake_guard")
+    if (meta.get("stage") != "candidate_generation" or not isinstance(guard, dict)
+            or guard.get("hashes") != hashes or guard.get("shared") is not False
+            or any(key in meta for key in ("scope", "to", "handoff_target", "handoff_issued", "engine_run", "machine"))):
+        return None, "未送信の自動生成依頼と確認できない"
+    return {"id": job_id, "kind": kind, "sha": hashlib.sha256(raw).hexdigest(),
+            "batch": hashlib.sha256(json.dumps(pending, sort_keys=True, ensure_ascii=False).encode()).hexdigest()}, ""
+
+
+def run(hub: Path, kind: str = "auto", confirm: str | None = None) -> int:
+    hub = hub.absolute()
+    _path(hub)
+    if not hub.is_dir():
+        raise ValueError("ハブがありません")
+    if layout.migrating(hub) or (hub / ".goalie/wiki-migration.json").exists():
+        raise ValueError("移行中は取り下げません")
+    box = runner.box_of(hub)
+    _path(box)
+    if not box.is_dir():
+        print("受け箱がありません")
+        return 0
+    kinds = list(KINDS) if kind == "auto" else [kind]
+    for folder in ("pending", "tmp", "running", "dispatched", "done", "results", "held", "held/unknown"):
+        _path(box / folder)
+    _path(box / ".claim.lock")
+    # 同時にバッチを発行・回収したり、Copilot が拾ったりするのを防ぐ。
+    # 期限切れのロックも勝手に消さず、実行中なら終了してから再試行してもらう。
+    with ExitStack() as locks:
+        for name in kinds:
+            _, lock, _ = KINDS[name]
+            _path(hub / lock)
+            ledger = hub / posts_mark.LEDGER if name == "posts-mark" else layout.at(hub, feed_triage.LEDGER)
+            _path(ledger)
+            locks.enter_context(posts_mark.LedgerLock(hub, lock=lock, recover_stale=False))
+        locks.enter_context(runner.result_export_lock(box / ".claim.lock"))
+        rows = []
+        for name in kinds:
+            row, why = _candidate(hub, box, name)
+            if row:
+                rows.append(row)
+                print(f"{name}: 取り下げ候補 1 件（{row['id']}）")
+            else:
+                print(f"{name}: 対象なし（{why}）")
+        token = hashlib.sha256(json.dumps([str(hub.resolve()), kind, rows], sort_keys=True).encode()).hexdigest()
+        count = sum(1 for path in (box / "pending").glob("*.md") if path.is_file())
+        print(f"取り下げ候補: {len(rows)} 件 / その他の pending: {count - len(rows)} 件")
+        if confirm is None:
+            if rows:
+                print(f"確認番号: {token}")
+                print("Dagu と Copilot の定期実行を停止してから --confirm に確認番号を指定してください。")
+            return 0
+        if not rows or token != confirm:
+            raise ValueError("確認番号が一致しないか対象が変わりました。再確認してください")
+        (box / "tmp").mkdir(exist_ok=True)
+        done = 0
+        for row in rows:
+            current, _ = _candidate(hub, box, row["kind"])
+            if current != row:
+                raise ValueError(f"対象が変わりました（取り下げ済み {done} 件）。再確認してください")
+            path = box / "pending" / f"{row['id']}.md"
+            target = box / "tmp" / f"{row['id']}{SUFFIX}"
+            os.rename(path, target)  # 受け箱の排他中に、未実行の印と原文を一度の rename で残す。
+            done += 1
+        print(f"取り下げ: {done} 件。処理済み履歴・通常依頼は変更していません。")
+        print("次のバッチで現在の投稿に基づき再判定します（通常の上限は維持）。")
+        return 0
+
+
+def command(args) -> int:
+    try:
+        return run(Path(args.dir), args.kind, args.confirm)
+    except (OSError, ValueError, posts_mark.Locked, layout.Migrating) as error:
+        print(f"job sweep: {error}", file=sys.stderr)
+        return runner.EXIT_FAILED
