@@ -394,6 +394,18 @@ def export_jobs(submitted: dict, hub: Path, skipped: list[str]) -> dict[str, str
     return jobs
 
 
+class QueueLockBusy(OSError):
+    """Only an OS locking call reported contention (not a file-open error)."""
+
+
+class ClaimLockBusy(QueueLockBusy):
+    """The claim lock could not be entered; no claim critical section ran."""
+
+
+CLAIM_LOCK_WAIT = 60
+LOCK_CONTENTION = {errno.EACCES, errno.EAGAIN, errno.EDEADLK, errno.EWOULDBLOCK}
+
+
 @contextmanager
 def result_export_lock(path: Path, *, blocking: bool = False):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -405,12 +417,43 @@ def result_export_lock(path: Path, *, blocking: bool = False):
                 lock.write(b"\0")
                 lock.flush()
             lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
+            try:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
+            except OSError as error:
+                if error.errno in LOCK_CONTENTION:
+                    raise QueueLockBusy(error.errno, str(error), str(path)) from error
+                raise
         else:
             import fcntl
 
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as error:
+                if error.errno in LOCK_CONTENTION:
+                    raise QueueLockBusy(error.errno, str(error), str(path)) from error
+                raise
         # OS がファイルを閉じると解放される。ロックファイル自体は残す。
+        yield
+
+
+@contextmanager
+def claim_lock(box: Path, wait: float = CLAIM_LOCK_WAIT):
+    """Wait outside the critical section; Windows LK_LOCK times out after ~10s.
+
+    Retry only failure to acquire the OS lock. Errors inside the section are
+    never retried, since the job or its handoff may already have changed.
+    """
+    deadline = time.monotonic() + max(0, wait)
+    with ExitStack() as stack:
+        while True:
+            try:
+                stack.enter_context(result_export_lock(box / ".claim.lock"))
+                break
+            except QueueLockBusy as error:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ClaimLockBusy("依頼の取得・引き渡しのロックが使用中です (.claim.lock)") from error
+                time.sleep(min(0.2, remaining))
         yield
 
 
@@ -913,10 +956,11 @@ def _expire_one(box: Path, path: Path, now: float, stale: float) -> None:
 
 
 def claim_next(box: Path, stale_sec: float = JOB_STALE, wall=time.time, dispatch_stale: float = DISPATCH_STALE,
-               *, skip: "set[str] | None" = None, hub: str | None = None) -> "str | None":
+               *, skip: "set[str] | None" = None, hub: str | None = None,
+               lock_wait: float = CLAIM_LOCK_WAIT) -> "str | None":
     """宛先が空いている最も古い依頼を取る。中断した依頼の再取得を優先する。"""
     ensure_box(box)
-    with result_export_lock(box / ".claim.lock", blocking=True):
+    with claim_lock(box, lock_wait):
         return claim_available(box, stale_sec, wall(), dispatch_stale, skip or set(), hub)
 
 
@@ -1237,7 +1281,13 @@ def wait_claim(
     """
     stop = min(until, wall() + chunk)
     while True:
-        job_id = claim_next(box, stale_sec, wall, dispatch_stale, skip=skip, hub=hub)
+        try:
+            job_id = claim_next(box, stale_sec, wall, dispatch_stale, skip=skip, hub=hub, lock_wait=0)
+        except ClaimLockBusy:
+            if wall() >= stop:
+                raise  # Lock contention is not proof that the queue is empty.
+            sleep(min(max(poll, 0.1), max(0, stop - wall())))
+            continue
         if job_id:
             return job_id, True
         if wall() >= stop:
@@ -1436,7 +1486,7 @@ def job_text(box: Path, job_id: str, base: str, until: float, chunk: float, pyth
         _write_result(box, job_id, "failed", "ハブ作業先の必須ツールには作法フックの設定が必要です。")
         return "なし\n"
     # 取得・完了と競合しても、消えた依頼を起動し直さない。
-    with result_export_lock(box / ".claim.lock", blocking=True), result_export_lock(box / ".finish.lock", blocking=True):
+    with claim_lock(box), result_export_lock(box / ".finish.lock", blocking=True):
         try:
             current, stored_body = split_meta(running.read_text(encoding="utf-8-sig"), strict=True)
         except FileNotFoundError:
@@ -3275,7 +3325,13 @@ def next_text(box: Path, base: str, until: float, chunk: float, python: str, pol
     remaining = chunk
     attempted = set()
     while True:
-        job_id, more = wait_claim(box, until, remaining, poll, stale_sec, **extra)
+        try:
+            job_id, more = wait_claim(box, until, remaining, poll, stale_sec, **extra)
+        except ClaimLockBusy:
+            if time.time() >= until:
+                raise
+            again = base.replace("<CMD>", "next", 1) + f" --until {until} --chunk {chunk} --python {python} --stale {stale_sec}"
+            return f"依頼の取得ロックが使用中です。まだ終わりではありません。返答せずに次を実行して待ちます。\n  {again}\n"
         if job_id is None:
             break
         if prepare_engine(box, job_id):
@@ -3626,7 +3682,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         return EXIT_USAGE
     box = box_of(work_dir, args.box)
     ensure_box(box)
-    with result_export_lock(box / ".claim.lock", blocking=True), result_export_lock(box / ".finish.lock", blocking=True):
+    with claim_lock(box), result_export_lock(box / ".finish.lock", blocking=True):
         path = next((box / state / f"{args.id}.md" for state in ("running", "dispatched")
                      if (box / state / f"{args.id}.md").is_file()), None)
         if path is None or (box / "results" / f"{args.id}.md").exists():
@@ -4979,7 +5035,11 @@ def main(argv: "list[str] | None" = None, *, prog: "str | None" = None) -> int:
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
     args = build_parser(prog).parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except ClaimLockBusy as error:
+        print(f"{error}。別のセッションの状態を確認してから再試行してください。依頼は消していません。", file=sys.stderr)
+        return EXIT_FAILED
 
 
 if __name__ == "__main__":

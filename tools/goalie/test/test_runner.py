@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -15,7 +16,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -269,6 +270,78 @@ class BoxTest(unittest.TestCase):
         fake.now = 95
         got, more = job.wait_claim(self.box, until=100, chunk=10, poll=1, wall=fake.clock, sleep=fake.sleep)
         self.assertEqual((got, more, fake.now), (None, False, 100))
+
+    def test_claim_lock_contention_is_not_an_empty_queue(self):
+        ident = job.submit(self.box, "待ち")
+        path = self.box / ".claim.lock"
+        with job.result_export_lock(path):
+            # Actual OS lock; no claim and no false 'なし' under contention.
+            result = subprocess.run([sys.executable, str(SCRIPT), "next", "--dir", str(self.work), "--stay", "0"],
+                                    capture_output=True, text=True, encoding="utf-8", timeout=15)
+            self.assertEqual(result.returncode, job.EXIT_FAILED)
+            self.assertNotIn("なし", result.stdout)
+            self.assertIn("依頼の取得", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertTrue((self.box / "pending" / f"{ident}.md").exists())
+        self.assertEqual(job.claim_next(self.box), ident)
+        self.assertIsNone(job.claim_next(self.box))
+
+    def test_wait_claim_retries_contention_and_picks_once(self):
+        ident = job.submit(self.box, "待ち")
+        original = job.claim_next
+        fake = FakeClock()
+        def claim(*args, **kwargs):
+            if fake.now < 12:
+                raise job.ClaimLockBusy(".claim.lock")
+            return original(*args, **kwargs)
+        with patch.object(job, "claim_next", side_effect=claim):
+            self.assertEqual(job.wait_claim(self.box, until=100, chunk=100, poll=2,
+                                           wall=fake.clock, sleep=fake.sleep), (ident, True))
+        self.assertEqual(fake.now, 12)
+        self.assertIsNone(job.claim_next(self.box, wall=fake.clock))
+
+    def test_windows_claim_retries_os_deadlock_error_before_entering(self):
+        job.ensure_box(self.box)
+        fake = FakeClock()
+        win = Mock(LK_LOCK=1, LK_NBLCK=2)
+        win.locking.side_effect = [OSError(errno.EDEADLK, "Resource deadlock avoided")] * 60 + [None]
+        fake_os = Mock(name="os", wraps=os)
+        fake_os.name = "nt"
+        fake_os.SEEK_END = os.SEEK_END
+        with patch.object(job, "os", fake_os), patch.dict(sys.modules, {"msvcrt": win}),                 patch.object(job.time, "monotonic", fake.clock), patch.object(job.time, "sleep", fake.sleep):
+            with job.claim_lock(self.box):
+                self.assertEqual(win.locking.call_count, 61)
+                self.assertGreaterEqual(fake.now, 11.9)
+            self.assertTrue(all(call.args[1] == win.LK_NBLCK for call in win.locking.call_args_list))
+
+    def test_claim_lock_does_not_retry_body_or_file_open_failure(self):
+        original_lock = job.result_export_lock
+        with patch.object(job, "result_export_lock", wraps=original_lock) as acquire:
+            with self.assertRaisesRegex(job.QueueLockBusy, "body"):
+                with job.claim_lock(self.box):
+                    raise job.QueueLockBusy("body")
+            self.assertEqual(acquire.call_count, 1)
+        with patch.object(job, "result_export_lock", side_effect=PermissionError(errno.EACCES, "file open")) as acquire:
+            with self.assertRaises(PermissionError):
+                with job.claim_lock(self.box):
+                    self.fail("must not enter")
+            self.assertEqual(acquire.call_count, 1)
+
+    def test_wait_claim_persistent_contention_stops_without_false_empty(self):
+        fake = FakeClock()
+        with patch.object(job, "claim_next", side_effect=job.ClaimLockBusy(".claim.lock")):
+            with self.assertRaises(job.ClaimLockBusy):
+                job.wait_claim(self.box, until=10, chunk=10, poll=2, wall=fake.clock, sleep=fake.sleep)
+        self.assertEqual(fake.now, 10)
+
+    def test_next_text_contention_at_chunk_boundary_gives_continuation(self):
+        with patch.object(job, "wait_claim", side_effect=job.ClaimLockBusy("busy")), patch.object(job.time, "time", return_value=20):
+            text = job.next_text(self.box, "<CMD>", 100, 10, "python", 2, 7200)
+            self.assertIn("取得ロックが使用中", text)
+            self.assertIn("next --until 100 --chunk 10", text)
+            self.assertNotIn("なし", text)
+            with self.assertRaises(job.ClaimLockBusy):
+                job.next_text(self.box, "<CMD>", 20, 10, "python", 2, 7200)
 
     def test_wait_claim_returns_as_soon_as_a_job_arrives(self):
         job.ensure_box(self.box)
