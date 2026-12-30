@@ -329,7 +329,7 @@ async function loadUpdate() {
     byId("update-note").textContent = error.message;
   }
 }
-api.onUpdateChanged((update) => {
+if (!inTextWindow) api.onUpdateChanged((update) => {
   if (activeView === "settings") showUpdate(update);
 });
 byId("update-source").onchange = perform(async () => {
