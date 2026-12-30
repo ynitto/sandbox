@@ -117,6 +117,39 @@ class WorkspaceHooksTest(unittest.TestCase):
         self.assertTrue((box / "pending" / f"{ident}.md").exists())
         self.assertFalse((box / "running" / f"{ident}.md").exists())
 
+    def test_idle_scheduler_can_read_async_shell_output_without_claiming_job(self):
+        box = self.ws / goalie.JOB_BOX
+        ident = runner.submit(box, "作業")
+        def call(tool, args):
+            payload = {"cwd": str(self.ws), "toolName": tool,
+                       "sessionId": "copilot-session", "toolArgs": args}
+            output = io.StringIO()
+            with patch("sys.stdin", io.StringIO(json.dumps(payload))), contextlib.redirect_stdout(output):
+                self.assertEqual(goalie.main(["policy", "hook"]), 0)
+            return json.loads(output.getvalue()) if output.getvalue() else None
+
+        command = runner.self_command("python", self.ws, None).replace("<CMD>", "next") + " --stay 3000"
+        self.assertIsNone(call("powershell", {"command": command, "sessionId": "terminal-1"}))
+        for shell in ("powershell", "bash"):
+            with self.subTest(shell=shell):
+                self.assertIsNone(call("list_" + shell, {}))
+                self.assertIsNone(call("read_" + shell, {"sessionId": "terminal-1", "delay": 10}))
+                for name, args in (("write_" + shell, {"sessionId": "terminal-1", "input": "git push"}),
+                                   ("stop_" + shell, {"sessionId": "terminal-1"}),
+                                   ("read_" + shell, {"sessionId": "terminal-1", "command": "git push"}),
+                                   ("list_" + shell, {"input": "git push"}),
+                                   ("mcp/read_" + shell, {"sessionId": "terminal-1", "delay": 10})):
+                    self.assertEqual(call(name, args)["permissionDecision"], "deny", name)
+        policy = goalie.load_policy(self.ws)
+        policy["tools"] = {"deny": ["read_powershell"]}
+        goalie.write_json(self.ws / "policy.json", policy)
+        self.assertEqual(call("read_powershell", {"sessionId": "terminal-1"})["permissionDecision"], "deny")
+        policy["tools"] = {"shell": "deny"}
+        goalie.write_json(self.ws / "policy.json", policy)
+        self.assertEqual(call("list_powershell", {})["permissionDecision"], "deny")
+        self.assertTrue((box / "pending" / f"{ident}.md").exists())
+        self.assertFalse((box / "running" / f"{ident}.md").exists())
+
     def test_extended_windows_spelling_requires_same_file(self):
         for extended, plain in (
             (r"\\?\C:\work\hub", r"C:\work\hub"),
