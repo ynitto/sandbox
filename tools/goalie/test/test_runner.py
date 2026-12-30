@@ -314,6 +314,18 @@ class BoxTest(unittest.TestCase):
                 self.assertGreaterEqual(fake.now, 11.9)
             self.assertTrue(all(call.args[1] == win.LK_NBLCK for call in win.locking.call_args_list))
 
+    def test_nonclaim_windows_lock_keeps_permission_error_contract(self):
+        job.ensure_box(self.box)
+        win = Mock(LK_LOCK=1, LK_NBLCK=2)
+        win.locking.side_effect = PermissionError(errno.EACCES, "Permission denied")
+        fake_os = Mock(name="os", wraps=os)
+        fake_os.name = "nt"
+        fake_os.SEEK_END = os.SEEK_END
+        with patch.object(job, "os", fake_os), patch.dict(sys.modules, {"msvcrt": win}):
+            with self.assertRaises(PermissionError):
+                with job.result_export_lock(self.box / "update.lock"):
+                    self.fail("must not enter")
+
     def test_claim_lock_does_not_retry_body_or_file_open_failure(self):
         original_lock = job.result_export_lock
         with patch.object(job, "result_export_lock", wraps=original_lock) as acquire:

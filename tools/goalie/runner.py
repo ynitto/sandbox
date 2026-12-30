@@ -407,7 +407,7 @@ LOCK_CONTENTION = {errno.EACCES, errno.EAGAIN, errno.EDEADLK, errno.EWOULDBLOCK}
 
 
 @contextmanager
-def result_export_lock(path: Path, *, blocking: bool = False):
+def result_export_lock(path: Path, *, blocking: bool = False, classify_contention: bool = False):
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+b") as lock:
         if os.name == "nt":
@@ -420,7 +420,7 @@ def result_export_lock(path: Path, *, blocking: bool = False):
             try:
                 msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
             except OSError as error:
-                if error.errno in LOCK_CONTENTION:
+                if classify_contention and error.errno in LOCK_CONTENTION:
                     raise QueueLockBusy(error.errno, str(error), str(path)) from error
                 raise
         else:
@@ -429,7 +429,7 @@ def result_export_lock(path: Path, *, blocking: bool = False):
             try:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError as error:
-                if error.errno in LOCK_CONTENTION:
+                if classify_contention and error.errno in LOCK_CONTENTION:
                     raise QueueLockBusy(error.errno, str(error), str(path)) from error
                 raise
         # OS がファイルを閉じると解放される。ロックファイル自体は残す。
@@ -447,7 +447,7 @@ def claim_lock(box: Path, wait: float = CLAIM_LOCK_WAIT):
     with ExitStack() as stack:
         while True:
             try:
-                stack.enter_context(result_export_lock(box / ".claim.lock"))
+                stack.enter_context(result_export_lock(box / ".claim.lock", classify_contention=True))
                 break
             except QueueLockBusy as error:
                 remaining = deadline - time.monotonic()
