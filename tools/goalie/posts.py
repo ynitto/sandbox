@@ -13,11 +13,12 @@ sources はソースごとの共有の上限。未登録のソースは非共有
 ファイルの frontmatter（必須）: schema_version・source・scope。
 visibility（public か private）は任意。省略時は置き場所に従い、共有には取得元の public 登録も必要。
 任意: title・thread_id（ファイル単位の所属）・channel・updated_at（版の日時の既定値）・count（属性行の複数投稿では必須、明示された JSON の投稿境界では任意）・
-kind（投稿の種類。投稿の属性でも書け、無ければファイルから継ぐ）。kind がチャット・DM・会議の種類なら、
+kind（投稿の種類。投稿の属性でも書け、無ければファイルから継ぐ）。kind が DM・会議の種類なら、
 取得元・visibility・posts.sources にかかわらず常に非共有。未知の kind も安全側で非共有として扱う
-（どちらも共有の置き場にあれば読まずに警告する）。kind の無いファイルは従来どおり。
+（どちらも共有の置き場にあれば読まずに警告する）。kind: chat・group-chat は種類だけで非共有にせず、置き場所・visibility・取得元の上限に従う。
+kind の無いファイルは従来どおり。
 kind・visibility は重複キー・大文字小文字の違うキーで重ねても、ファイルと投稿の両方にあっても、最も厳しい値
-（private・チャット/DM/会議・未知の種類）を効かせる。投稿の緩い値でファイルの値を上書きしない。
+（private・DM/会議・未知の種類）を効かせる。投稿の緩い値でファイルの値を上書きしない。
 
 check コマンドは警告の一覧の後に書式の棚卸し（inventory。件数・種別・キー名だけ）を出す。
 
@@ -85,10 +86,11 @@ FILE_KEYS = ("schema_version", "source", "scope")
 FILE_OPTIONAL_KEYS = ("title", "thread_id", "channel", "updated_at", "count", "kind", "posts")
 # goalie.json の posts で読むキー。これ以外（旧設定の archive_shared・teams・wiki など）は読まない。
 CONFIG_KEYS = frozenset({"public", "private", "sources", "me", "allow_private_copilot"})
-# 投稿の種類（kind）。KINDS は共有の上限に従う既知の種類。PRIVATE_KINDS（チャット・DM・会議）は既知の集合に
+# 投稿の種類（kind）。KINDS は共有の上限に従う既知の種類。PRIVATE_KINDS（DM・会議）は既知の集合に
 # 入れず、正規化した値が一致すれば常に非共有。未知の値は安全側で非共有として扱う。
-KINDS = frozenset({"channel", "mail", "email", "thread", "post", "announcement", "task", "ticket", "document"})
-PRIVATE_KINDS = frozenset({"chat", "dm", "meeting"})
+KINDS = frozenset({"channel", "mail", "email", "thread", "post", "announcement", "task", "ticket", "document",
+                   "chat", "group-chat", "groupchat", "チャット", "グループチャット"})
+PRIVATE_KINDS = frozenset({"dm", "meeting"})
 UNRESOLVED_IDS = {"未確定", "id未確定", "unresolved", "undetermined", "unknown", "tbd", "?"}
 # 資格情報らしい名前のファイル・フォルダは走査しない（discovery と同じ考え方）。
 PRIVATE_NAME = re.compile(
@@ -172,14 +174,19 @@ def kind_name(kind: str) -> str:
 
 
 def kind_state(kind: str) -> str:
-    """投稿の種類（kind）の扱い。"" は記載なし、known は既知、private はチャット・DM・会議（常に非共有）、
-    unknown は未知の値（安全側で非共有として扱う）。チャット・DM・会議の判定は取得元の名前と同じ規則
+    """投稿の種類（kind）の扱い。"" は記載なし、known は既知、private は DM・会議（常に非共有）、
+    unknown は未知の値（安全側で非共有として扱う）。DM・会議の判定は取得元の名前と同じ規則
     （CamelCase・区切り文字・日本語の「会議」「チャット」「ミーティング」）。"""
     if not str(kind or "").strip():
         return ""
-    if kind_name(kind) in PRIVATE_KINDS or forced_private_source(kind):
+    name = kind_name(kind)
+    # 種類の明示と公開範囲は別。既知の chat は取得元・配置・visibility の判定に委ねる。
+    # 未知の複合名（例 secret-chat-room）は安全側のまま。
+    if name in KINDS:
+        return "known"
+    if name in PRIVATE_KINDS or forced_private_source(kind):
         return "private"
-    return "known" if kind_name(kind) in KINDS else "unknown"
+    return "unknown"
 
 
 KIND_REASONS = {"private": "種類がチャット・DM・会議", "unknown": "未知の種類（kind）のため安全側で非共有"}
@@ -202,7 +209,7 @@ def _strictness(key: str, value) -> int:
 
 def strictest(key: str, *values) -> str:
     """visibility・kind の宣言のうち最も厳しい値（同じ強さなら先の値。無ければ ""）。
-    visibility は private ＞ 不正な値 ＞ public、kind はチャット・DM・会議 ＞ 未知 ＞ 既知。"""
+    visibility は private ＞ 不正な値 ＞ public、kind は非共有固定 ＞ 未知 ＞ 既知。"""
     best = ""
     for value in values:
         if _strictness(key, value) > _strictness(key, best):
@@ -1200,14 +1207,14 @@ def misplaced_reason(meta: dict, folder: str, sources: dict[str, str]) -> str:
     """共有の置き場で、本文を解析せずにファイルごと拒否する理由（なければ ""）。読み取りと棚卸しが同じ判定を使う。
 
     判定は frontmatter だけで行う（visibility: private・常に非共有の取得元/channel/scope/フォルダ・
-    種類がチャット・DM・会議か未知・共有の上限が非共有のソース）。"""
+    種類が非共有固定か未知・共有の上限が非共有のソース）。"""
     if meta.get("visibility", "").lower() == "private":
         return "共有の置き場に非共有（visibility: private）のファイルがあります。本文は取り込みません"
     if forced_private(meta.get("source", ""), meta.get("channel", ""), meta.get("scope", ""), folder):
         return MISROUTED.format("Teams のチャット・会議")
     kind = kind_state(meta.get("kind", ""))
     if kind in KIND_REASONS:
-        # 種類の明示は取得元の登録・visibility より強い（チャット・DM・会議と未知の種類は共有の置き場から読まない）。
+        # 種類の明示は取得元の登録・visibility より強い（非共有固定と未知の種類は共有の置き場から読まない）。
         return MISROUTED.format(KIND_REASONS[kind])
     source = _source_name(meta.get("source", ""))
     if source in sources and sources[source] == "private":
@@ -1225,7 +1232,7 @@ def declared_private(meta: dict, post: dict, folder: str) -> str:
     if forced_private(meta.get("source", ""), channel, meta.get("scope", ""), folder):
         return MISROUTED.format("Teams のチャット・会議")
     # 投稿の種類はファイルの kind を継ぎ、両方あれば厳しい方を効かせる（投稿の緩い値でファイルの値を上書きしない）。
-    # チャット・DM・会議と未知の種類は、取得元の登録にかかわらず非共有。
+    # 非共有固定と未知の種類は、取得元の登録にかかわらず非共有。
     kind = kind_state(strictest("kind", post.get("kind", ""), meta.get("kind", "")))
     if kind in KIND_REASONS:
         return MISROUTED.format(KIND_REASONS[kind])
@@ -2671,7 +2678,7 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
                 continue
             # 属性の並びはここで終わる（読み取りと同じ）。数える未知のキーは、投稿節の属性の並びを終わらせた
             # 「key: value の形の行」1 つだけ。空行・本文に入った後の行は数えない（本文の語をキー名として出さない）。
-            # 投稿節で非共有を宣言した投稿（visibility: private・チャットなどの kind）のキー名も出さない。
+            # 投稿節で非共有を宣言した投稿（visibility: private・DM などの kind）のキー名も出さない。
             if run["section"] and (generic := GENERIC_ATTRIBUTE.match(line)):
                 post_shared = shared and not declared_private(meta, _normalize(run["fields"]), folder)
                 run["unknown"][_name_label(generic[1], post_shared)] += 1

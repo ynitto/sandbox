@@ -115,7 +115,7 @@ count: 0
 
 - 外の集約側が共有・非共有を別フォルダに振り分ける。非共有原文は Git・共有同期・検索索引の外に置く。迷ったら非共有。visibility は明示を推奨するが省略可。
 - Goalie の `posts.sources` の public 登録が共有の上限。未登録は非共有。ファイル・投稿の区分が異なる場合は厳しい方、非共有置き場は常に非共有。
-- `teams-chat`・`teams-dm`・`teams-meeting`・`meeting` のソース、Teams のチャット・DM・会議の位置（source/scope/channel/フォルダ）、種類が `chat`・`dm`・`meeting` のものや未知の kind は常に非共有。kind が書かれていればこれらの判定に使う。既知の他の kind は `channel`・`thread`・`post`・`announcement`・`mail`・`email`・`task`・`ticket`・`document`。
+- `teams-chat`・`teams-dm`・`teams-meeting`・`meeting` のソース、Teams のチャット・DM・会議の位置（source/scope/channel/フォルダ）、種類が `dm`・`meeting` のものや未知の kind は常に非共有。種類が `chat`・`group-chat`・`groupchat`・`チャット`・`グループチャット` の場合は種類だけで非共有にせず、置き場所・visibility・取得元の上限に従う。過去の非共有記録は自動的に共有へ戻さない。既知の他の kind は `channel`・`thread`・`post`・`announcement`・`mail`・`email`・`task`・`ticket`・`document`。
 - 書き出す前に振り分けを検査する。共有側に非共有が混入した回は失敗にする。非共有をモデルへ渡すには別の明示設定が必要。
 - 原文の保存形式と要約生成は集約側の責務。Goalie は読んだ原文と既存属性を使用する。
 
