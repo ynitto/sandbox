@@ -154,7 +154,7 @@ CROSSINGS = [("e-job-kiro", "e-copilot-job"), ("e-run-derivatives", "e-run-work"
              ("e-curate-wiki", "e-md-vault"), ("e-curate-wiki", "e-digest-wiki"),
              ("e-md-triage", "e-batch-harvest"), ("e-digest-wiki", "e-md-vault"), ("e-md-triage", "e-batch-marking"), ("e-md-triage", "e-batch-triage")]
 
-MAINTENANCE = "ウィザード既定（Windows）：C:/work/hub　｜　候補収集 6・13・20 時、04:30 棚卸し開始　｜　まとめ（knowledge digest）は振り分けに追随　｜　更新時はウィザードで旧経路を点検 → 削除対象を選択 → 停止 → 控えを作成・削除 → 再診断"
+MAINTENANCE = "導入・更新：install.py（リポジトリ）　｜　設定・旧経路の点検：goalie system setup　｜　診断：system doctor / drift　｜　候補収集 6・13・20 時、04:30 棚卸し開始　｜　まとめ（knowledge digest）は振り分けに追随"
 H += 54
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)

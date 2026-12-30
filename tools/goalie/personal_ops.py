@@ -1880,7 +1880,7 @@ def load_wizard():
     try:
         import system_setup
     except ImportError as error:
-        raise ValueError("system_setup.py が見つかりません。リポジトリの clone で python tools/goalie/goalie.py system setup を実行してください") from error
+        raise ValueError("system_setup.py が見つかりません。リポジトリの clone で python tools/goalie/install.py を実行してください") from error
     return system_setup
 
 
@@ -1912,7 +1912,7 @@ def expected_files(hub, settings, dag=None, stay=None):
     if "dagu" in settings or dag is not None:
         dagu = setting_path(settings, "dagu", root / "dagu")
         items.append(("Dagu YAML（依頼の巡回）", dag or dagu / "agent-cycle.yaml", wizard.render_dag(
-            hub, sync, artifacts, config, change_watch, goalie, python, watch_dir / wizard.BRIDGE.name)))
+            hub, sync, artifacts, config, change_watch, goalie, python, watch_dir / wizard.BRIDGE_NAME)))
         items.append(("Dagu YAML（バッチ）", (dag or dagu / "agent-cycle.yaml").with_name("agent-batch.yaml"),
                       wizard.render_batch_dag(hub, goalie, python)))
         names = settings.get("posts_me")
@@ -2006,7 +2006,7 @@ def feed_drift(hub, settings):
         enabled = feed_switch.events_enabled(feed)
         if enabled != (mode != "off"):
             findings.append((obsidian, f"feed.events が {json.dumps(enabled)} です（ウィザードの記録は「{mode}」）。"
-                             "意図した変更なら、goalie system setup の確認画面の 10 で選び直すと記録も合います。"))
+                             "意図した変更なら、goalie system setup の「Obsidianに出す機能」で選び直すと記録も合います。"))
     policy = hub / "policy.json"
     if mode != "off" and policy.is_file():
         data = runner.read_export_json(policy)
@@ -2017,7 +2017,7 @@ def feed_drift(hub, settings):
         if stopped != (mode == "on"):
             findings.append((policy, f"投稿からの候補収集（harvest、既定は 6・13・20 時）が{'止まっています' if stopped else '動いています'}"
                              f"（ウィザードの記録は「{mode}」）。"
-                             "意図した変更なら、goalie system setup の確認画面の 10 で選び直すと記録も合います。"))
+                             "意図した変更なら、goalie system setup の「Obsidianに出す機能」で選び直すと記録も合います。"))
     return findings
 
 

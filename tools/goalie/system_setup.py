@@ -1,6 +1,6 @@
 """パーソナルエージェントのローカル初期設定（`goalie system setup`）。
 
-リポジトリの clone から起動するとファイルの配置・更新も行い、配置したコピーから起動すると設定だけを行う。
+ツールとスキルの導入・更新は、リポジトリの clone の install.py が行う。ここでは配置済みのものを設定する。
 オプションは取らない。何をするか（設定・確認・復元）と設定値は、すべてウィザードの中で聞く。端末で起動する。
 """
 
@@ -12,7 +12,6 @@ from dataclasses import dataclass, replace as replaced
 from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
-import io
 import json
 import os
 from pathlib import Path
@@ -27,7 +26,6 @@ import time
 
 import feed_switch
 import posts
-import toolkit
 
 
 HERE = Path(__file__).resolve().parent
@@ -35,8 +33,6 @@ REPO = HERE.parents[1]
 # ウィザードが読み込む DAG の雛形は goalie フォルダ内に置く（docs には依存しない）。
 DAG_TEMPLATES = HERE / "dags"
 DAG_TEMPLATE_FILES = ("agent-cycle.example.yaml", "agent-batch.example.yaml")
-CHANGE_WATCH = REPO / "tools/change-watch"
-SKILL_INSTALLER = REPO / "tools/skill-installer/install_external.py"
 GOALIE = HERE / "goalie.py"
 GOALIE_MODULES = (
     "goalie.py", "system_setup.py", "setup_wizard.py", "runner.py", "job_sweep.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
@@ -47,31 +43,20 @@ GOALIE_MODULES = (
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py", "layout.py", "report_ticket.py",
     "machine_steps.py", "check_gate.py", "execution_exceptions.py", "criteria.py", "judgment_review.py",
 )
-BRIDGE = CHANGE_WATCH / "agents/teams-sharepoint-bridge-agent/teams_bridge.py"
+BRIDGE_NAME = "teams_bridge.py"
 QUEUE_DIRS = ("pending", "running", "dispatched", "done", "results", "tmp")
 SYNC_DIRS = ("inbox", "proposal-inbox", "outbox")
-PERSONAL_SKILLS = ("persona-use", "ltm-use", "wiki-use", "statemachine-use", "gitlab-idd", "obsidian-use")
-# 受け箱が案内するスキルだけを候補にする。フックやプラグインは含めない。
-EXTERNAL_SKILL_FIELDS = {name: (name, usage) for _, name, usage, kind in toolkit.TOOLS if kind == "skill"}
-EXTERNAL_SKILLS = tuple(EXTERNAL_SKILL_FIELDS)
-SKILL_CLI = {"playwright-cli": "npm で CLI も導入", "graphify": "PyPI から CLI も導入"}
-LOCAL_SKILL_FIELDS = {
-    "agentic-search": ("agentic-search", "記憶や Wiki の検索で次に調べる手がかりを出します。"),
-    "grill-with-docs": ("grill-with-docs", "設計を詰めたり、対話で判断基準を聞き出したりします。"),
-    "commit-pr-writer": ("commit-pr-writer", "夜間メニューで変更履歴の下書きを作ります。"),
-    "doc-drift-detector": ("doc-drift-detector", "文書とコードの食い違いを調べます。"),
-    "codd-gate": ("codd-gate", "文書・コード・テストの整合を検査します。CLI は別途必要です。"),
-    "tacit-knowledge": ("tacit-knowledge", "判断が割れた履歴から違いを聞き出し、別の例で確かめて判断基準カードを作ります。"),
-}
-LOCAL_SKILLS = tuple(LOCAL_SKILL_FIELDS)
+# install.py がいつも入れるスキル。ltm-use と skill-selector は git-skill-manager の registry.py を読む。
+STANDARD_SKILLS = ("persona-use", "ltm-use", "wiki-use", "statemachine-use", "gitlab-idd", "obsidian-use",
+                   "git-skill-manager", "skill-selector")
 WIKI_DIRS = ("memory", "atom", "topic", "memo", "shared", "meta")
-CLONE_SETUP = "リポジトリの clone で python tools/goalie/goalie.py system setup を実行してください"
+INSTALL_HINT = "リポジトリの clone で python tools/goalie/install.py を実行してください"
 REPORT_HEADING = "# パーソナルエージェント初期設定レポート\n"
 
 
 def deployed_copy() -> bool:
-    """配置したコピーから動いているか。ほかのツールのコピー元が 1 つも無ければ、clone ではない。"""
-    return not (CHANGE_WATCH / "install.py").is_file() and not SKILL_INSTALLER.is_file()
+    """配置したコピーから動いているか。install.py は配置しないので、clone にだけある。"""
+    return not (HERE / "install.py").is_file()
 
 
 def path_for(value: str | Path) -> Path:
@@ -263,82 +248,11 @@ def generated_matches(path: Path, content: str) -> bool:
         return False
 
 
-def copy_missing(source: Path, destination: Path) -> bool:
-    with source.open("rb") as original:
-        try:
-            output = destination.open("xb")
-        except FileExistsError:
-            if not destination.is_file():
-                raise
-            return False
-        try:
-            with output:
-                shutil.copyfileobj(original, output)
-        except (OSError, KeyboardInterrupt):
-            destination.unlink(missing_ok=True)
-            raise
-    return True
-
-
 def same_bytes(source: Path, destination: Path) -> bool:
     try:
         return destination.read_bytes() == source.read_bytes()
     except OSError:
         return False
-
-
-def skill_history(source: Path) -> set[str]:
-    """同じパスの直近 200 版をまとめて読む。履歴が取れないときは控えを優先する。"""
-    def git(*args: str, data: bytes | None = None) -> bytes:
-        return subprocess.run(["git", *args], cwd=source.parent, input=data, capture_output=True,
-                              check=True, timeout=10).stdout
-
-    try:
-        if "\n" in source.name:  # cat-file --batch の入力は 1 行 1 件。
-            return set()
-        commits = git("--literal-pathspecs", "log", "-n", "200", "--format=%H", "--", source.name).splitlines()
-        if not commits:
-            return set()
-        requests = b"".join(commit + b":./" + os.fsencode(source.name) + b"\n"
-                            for commit in commits)
-        blobs = io.BytesIO(git("cat-file", "--batch", data=requests))
-        digests = set()
-        for _ in commits:
-            header = blobs.readline()
-            if header.endswith(b" missing\n"):  # 削除された版
-                continue
-            _, kind, size = header.split()
-            content = blobs.read(int(size))
-            if kind != b"blob" or blobs.read(1) != b"\n":
-                return set()
-            try:
-                digests.add(content_digest(content.decode("utf-8")))
-            except UnicodeDecodeError:
-                continue
-        return digests
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return set()
-
-
-def replace_copy(source: Path, destination: Path) -> None:
-    """稼働中の goalie が書きかけを読まないよう、別名へ書き終えてから置き換える。"""
-    temporary = destination.with_name(f"{destination.name}.{os.getpid()}.tmp")
-    try:
-        with source.open("rb") as original, temporary.open("xb") as output:
-            shutil.copyfileobj(original, output)
-        os.replace(temporary, destination)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def require_sources(label: str, paths, remedy: str) -> None:
-    """コピー元・実行元となる他ツールのファイルが揃っているかを事前に確かめる。"""
-    missing = [path for path in paths if not path.exists()]
-    if missing:
-        raise ValueError(
-            f"{label}が見つかりません（{', '.join(path.as_posix() for path in missing)}）。"
-            f"{CLONE_SETUP}。{remedy}"
-        )
 
 
 def path_stat(path: Path) -> os.stat_result | None:
@@ -360,18 +274,26 @@ def check_skill_directory(path: Path) -> bool:
     return True
 
 
+def ensure_skill_directory(path: Path, read_only: bool) -> bool:
+    ready = check_skill_directory(path)
+    if not ready and not read_only:
+        path.mkdir(parents=True, exist_ok=True)
+        check_skill_directory(path)
+    return ready
+
+
 def recommended_root(windows: bool) -> Path:
     return Path("C:/work") if windows else Path.home() / "work"
 
 
 def usable_update_source(path: Path) -> bool:
-    """自動更新に使える clone か。Git のルートで、goalie のウィザードがあること。"""
+    """自動更新に使える clone か。Git のルートで、goalie の install.py があること。"""
     try:
         resolved = path.expanduser().resolve()
     except OSError:
         return False
     return (resolved.is_dir() and (resolved / ".git").is_dir()
-            and (resolved / "tools/goalie/system_setup.py").is_file()
+            and (resolved / "tools/goalie/install.py").is_file()
             and (resolved / "tools/goalie/auto_update.py").is_file())
 
 
@@ -380,7 +302,7 @@ def update_source_error(path: Path) -> str:
         return f"更新元のフォルダが見つかりません ({path.as_posix()})。"
     if not (path / ".git").is_dir():
         return "更新元は Git の clone のルートを指定してください。"
-    if not ((path / "tools/goalie/system_setup.py").is_file()
+    if not ((path / "tools/goalie/install.py").is_file()
             and (path / "tools/goalie/auto_update.py").is_file()):
         return "更新元に goalie がありません。リポジトリ一式の clone を指定してください。"
     return ""
@@ -739,10 +661,7 @@ GROUPS = (
     ("Teams・メールの読み込み", ("posts_public", "posts_private", "posts_me", "posts_sources", "posts_copilot")),
     ("Obsidianに出す機能", ("feed", "digest", "today")),
     ("業務係", ("routines",)),
-    ("外部スキル", EXTERNAL_SKILLS),
-    ("リポジトリ内スキル", LOCAL_SKILLS),
 )
-ITEMS = tuple(key for _, keys in GROUPS for key in keys)
 FIELDS = {
     "root_dir": ("基準フォルダ", "ツールを置き、ほかの保存先の基準にします。"),
     "hub": ("管理フォルダ", "依頼と設定を管理します。既定は基準フォルダの hub です。"),
@@ -764,8 +683,6 @@ FIELDS = {
     "digest": ("ナレッジのまとめ", "既定は一覧に追随します。止めると Wiki にまとめを追加しません。"),
     "today": ("今日のページ", "既定は表示のみです。止めると表示の更新と候補の配信が止まります。"),
     "routines": ("業務係を使う", "定型業務の管理場所を作ります。既定では作りません。"),
-    **EXTERNAL_SKILL_FIELDS,
-    **LOCAL_SKILL_FIELDS,
 }
 DIGEST_MODES = {"1": "一覧に追随", "2": "独立ON", "0": "OFF"}
 # 集約マークダウンの置き場所の項目 → goalie.json の posts の区分。
@@ -805,7 +722,6 @@ class Options:
     posts_me: list[str] | None = None
     feed: str | None = None
     today: str | None = None
-    external_skills: tuple[str, ...] = EXTERNAL_SKILLS
     pin_source: bool = True   # 無人の自動更新だけが False にする（更新元の記録は人の操作でしか変えない）
 
 
@@ -836,18 +752,28 @@ def last_hub(home: Path) -> Path | None:
     return hub if hub.is_dir() else None
 
 
-def remember_hub(home: Path, hub: Path) -> None:
+def remember(home: Path, **values) -> None:
+    """この PC での前回の値（ハブ、install.py の導入元と選択）をホームに覚える。"""
     path = home / LAST_HUB_FILE
     if path.is_symlink():
-        raise ValueError(f"前回のハブを覚えるファイルにシンボリックリンクは使えません ({path})")
+        raise ValueError(f"前回の値を覚えるファイルにシンボリックリンクは使えません ({path})")
     try:
         data = read_object(path, {})
     except (OSError, ValueError, RecursionError):
         data = {}
-    if data.get("hub") == str(hub):
+    if all(key in data and data[key] == value for key, value in values.items()):
         return
     home.mkdir(parents=True, exist_ok=True)
-    replace_file(path, json_text({**data, "hub": str(hub)}))
+    replace_file(path, json_text({**data, **values}))
+
+
+def install_record(home: Path) -> dict:
+    """install.py が覚えた導入元の clone（source）と、選んだリポジトリ内スキル（local_skills）。"""
+    try:
+        record = read_object(home / LAST_HUB_FILE).get("install")
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return record if isinstance(record, dict) else {}
 
 
 def wiki_dir_error(value: str) -> str | None:
@@ -884,9 +810,6 @@ class Wizard:
         # 端末で対話できるときだけ確認画面を出す。ほかは渡された値・前回の値・既定値で進める。
         self.confirming = not getattr(args, "yes", False) and interactive()
         self.lines: list[str] = []
-        self.skill_versions: dict[Path, set[str]] = {}
-        self.skill_backups = 0
-        self.skill_backup_failures = 0
         self.remaining: list[str] = []
         self.picked: dict[str, str | None] = {}
         self.picked_names: dict[str, list[str]] = {}
@@ -900,11 +823,7 @@ class Wizard:
         self.picked_stay: int | None = None
         self.picked_wiki: str | None = None
         self.test_request = bool(getattr(args, "test_request", False))
-        self.external_skills = list(getattr(args, "external_skills", EXTERNAL_SKILLS))
-        self.local_skills = list(LOCAL_SKILLS)
-        self.deployed = deployed_copy()
-        if self.deployed:
-            self.external_skills = []
+        self.local_skills: list[str] = []
         self.knowledge_wiki: Path | None = None
         self.vault: Path | None = None
         self.sources: dict[str, str] = {}
@@ -916,6 +835,7 @@ class Wizard:
         self.python = Path(sys.executable).absolute()
         self.home = setup_home()
         self.skill_homes = skill_homes(self.home)
+        self.installed = install_record(self.home)
         self.settings = {}
 
     def setting(self, key: str, explicit, default, detected=None, saved=None) -> Path | None:
@@ -949,7 +869,13 @@ class Wizard:
         hub = self.setting("hub", self.args.hub, None, saved=last_hub(self.home))
         if hub is not None:
             self.set_hub(hub)
-        self.root = self.setting("root_dir", self.args.root_dir, default, saved=self.settings.get("root_dir"))
+        # 配置したコピーは、自分が置かれている場所を基準にする（install.py で置き場所を変えた後も合う）。
+        saved, here = self.settings.get("root_dir"), None
+        if deployed_copy():
+            here = HERE.parents[1]
+            if not isinstance(saved, str) or not saved or path_for(saved).resolve() != here.resolve():
+                saved = None
+        self.root = self.setting("root_dir", self.args.root_dir, default, detected=here, saved=saved)
         if hub is None:
             self.set_hub(self.setting("hub", None, self.root / "hub"))
         self.note(f"ルートフォルダ {self.root.as_posix()}。")
@@ -984,17 +910,18 @@ class Wizard:
         self.wiki_dir = self.resolve_wiki_dir()
         self.requested_roots = self.resolve_roots()
         self.update_source = self.resolve_update_source()
-        if self.deployed:
-            # スキルの選択は clone から起動したときのものを保つ。
-            saved = self.settings.get("local_skills")
-            self.local_skills = [name for name in LOCAL_SKILLS if isinstance(saved, list) and name in saved]
+        # install.py で選んだスキル。記録が無ければ前回の設定を保つ。
+        for names in (self.installed.get("local_skills"), self.settings.get("local_skills")):
+            if isinstance(names, list) and all(isinstance(name, str) for name in names):
+                self.local_skills = list(names)
+                break
         self.select_tools()
 
     def resolve_update_source(self) -> Path | None:
-        """画面での変更、前回の値、起動したリポジトリの順。使える clone だけを採る。"""
+        """画面での変更、前回の値、install.py を動かした clone の順。使える clone だけを採る。"""
         for source, value in (("変更", self.picked.get("update_source")),
                               ("前回", self.settings.get("update_source")),
-                              ("既定", REPO)):
+                              ("導入元", self.installed.get("source")), ("既定", REPO)):
             if isinstance(value, (str, Path)) and str(value):
                 path = path_for(value)
                 if usable_update_source(path):
@@ -1213,8 +1140,6 @@ class Wizard:
                 "obsidian": vault.as_posix() if vault else "未選択（選んでください）",
                 "wiki_dir": self.wiki_dir,
                 "routines": self.routine_folder.as_posix() if self.routine_folder else "使わない",
-                **{name: ("選択中" if name in self.external_skills else "未選択") for name in EXTERNAL_SKILLS},
-                **{name: ("選択中" if name in self.local_skills else "未選択") for name in LOCAL_SKILLS},
                 "posts_me": ", ".join(self.posts_me) or "未設定（印付けをしない）",
                 **{key: "; ".join(path.as_posix() for path in self.posts_places[key]) or "未指定"
                    for key in POSTS_PLACES},
@@ -1224,19 +1149,8 @@ class Wizard:
             if group is not None:
                 name, keys = GROUPS[group]
                 print(f"\n{name}")
-                skill_group = keys in (EXTERNAL_SKILLS, LOCAL_SKILLS)
-                if skill_group:
-                    print("番号で選択・解除します（複数はカンマ区切り）。今回だけ有効です。")
-                    if keys == LOCAL_SKILLS:
-                        print(f"標準スキル　{'、'.join(self.default_local_skills())}")
-                    else:
-                        print("0 で外部スキルをすべて解除します。")
-                        if not self.read_only:
-                            print("配布元から取得し、導入済みのスキルも更新します。")
                 for number, key in enumerate(keys, 1):
                     label, help_text = FIELDS[key]
-                    if key in SKILL_CLI and not self.read_only:
-                        label += f"（{SKILL_CLI[key]}）"
                     source = self.sources.get(key) if key != "sync" else None
                     print(f"  {number}. {label}: {rows[key]}" + (f"（{source}）" if source else ""))
                     print(f"     {help_text}")
@@ -1245,15 +1159,10 @@ class Wizard:
                     group = None
                 elif answer == "q":
                     return False
-                elif keys == EXTERNAL_SKILLS and answer == "0":
-                    self.external_skills.clear()
+                elif answer.isdecimal() and 1 <= int(answer) <= len(keys):
+                    self.change(keys[int(answer) - 1])
                 else:
-                    numbers = [part.strip() for part in answer.split(",")] if skill_group else [answer]
-                    if all(n.isdecimal() and 1 <= int(n) <= len(keys) for n in numbers):
-                        for index in dict.fromkeys(map(int, numbers)):
-                            self.change(keys[index - 1])
-                    else:
-                        print("表示された番号を入力してください。")
+                    print("表示された番号を入力してください。")
                 continue
             print("\n設定内容")
             summaries = [
@@ -1266,22 +1175,9 @@ class Wizard:
                 f"呼び名{'あり' if self.posts_me else 'なし'}、{rows['posts_sources']}、非共有をCopilotに{rows['posts_copilot']}",
                 f"一覧 {rows['feed']}、まとめ {rows['digest']}、今日 {rows['today']}",
                 rows["routines"],
-                "変更しない" if self.deployed else "、".join(self.external_skills) or "選択なし",
-                "変更しない" if self.deployed else f"自動 {len(self.default_local_skills())}個、追加 "
-                + ("、".join(FIELDS[key][0] for key in self.local_skills) or "なし"),
             ]
             for number, ((name, _), summary) in enumerate(zip(GROUPS, summaries, strict=True), 1):
                 print(f"  {number}. {name}: {summary}")
-            destinations = "、".join(str(path / "skills") for path in self.skill_homes.values())
-            if self.deployed:
-                print(f"  スキルの設定先　{destinations}（設定だけを行います）")
-            elif self.read_only:
-                print(f"  スキルの確認先　{destinations}（外部の最新版は照会しません）")
-            else:
-                print(f"  スキルの導入・更新先　{destinations}（配布ファイルは置き換え、設定値は保持）")
-                cli = [name for name in self.external_skills if name in SKILL_CLI]
-                if cli:
-                    print(f"  {'、'.join(cli)} は CLI も導入・更新します（npm / PyPI）。")
             if vault is None:
                 print(f"Obsidian の vault を {item('obsidian')} で選んでください。")
             if needs_source:
@@ -1309,9 +1205,6 @@ class Wizard:
                 return False
             if answer.isdecimal() and 1 <= int(answer) <= len(GROUPS):
                 group = int(answer) - 1
-                if self.deployed and GROUPS[group][1] in (EXTERNAL_SKILLS, LOCAL_SKILLS):
-                    print(f"スキルを追加・更新するときは、{CLONE_SETUP}。")
-                    group = None
             else:
                 print(f"Enter、1 から {len(GROUPS)} の番号、q のいずれかを入力してください。")
 
@@ -1366,12 +1259,6 @@ class Wizard:
                       [path for path, _ in detect_obsidian_vaults(obsidian_settings_path(self.home))])
         elif key == "routines":
             self.pick("routines", "業務係ワークスペース", [self.root / "routines"], "使わない")
-        elif key in EXTERNAL_SKILLS or key in LOCAL_SKILLS:
-            selected = self.external_skills if key in EXTERNAL_SKILLS else self.local_skills
-            if key in selected:
-                selected.remove(key)
-            else:
-                selected.append(key)
         elif key == "posts_public":
             self.pick_places(key, "集約マークダウンの共有の置き場所")
         elif key == "posts_private":
@@ -1421,7 +1308,9 @@ class Wizard:
     def pick_update_source(self) -> None:
         candidates = []
         saved = self.settings.get("update_source")
-        for path in (REPO, path_for(saved) if isinstance(saved, str) and saved else None):
+        source = self.installed.get("source")
+        for path in (path_for(source) if isinstance(source, str) and source else None, REPO,
+                     path_for(saved) if isinstance(saved, str) and saved else None):
             if path is not None and usable_update_source(path) and path not in candidates:
                 candidates.append(path)
         self.pick("update_source", "更新元のフォルダ", candidates)
@@ -2024,122 +1913,6 @@ class Wizard:
         self.note(f"change-watch {self.change_watch.as_posix()}。")
         self.note(f"goalie {self.goalie_path.as_posix()}。")
 
-    def goalie_setup(self) -> str:
-        directory = self.goalie_path.parent
-        modules = [directory / name for name in GOALIE_MODULES if name != "goalie.py"]
-        modules.insert(0, self.goalie_path)
-        missing = [path for path in modules if not path.is_file()]
-        assets = HERE / "setup_assets"
-        if assets.is_symlink() or not assets.is_dir():
-            raise ValueError(f"コピー元の setup_assets フォルダを確認してください ({assets})")
-        # ウィザードが配置したコピーを、コピー元と違えば更新する。ルートがリポジトリで、
-        # コピー元と同じフォルダを指すときは触らない。
-        refresh = directory.resolve() != HERE
-
-        def refreshed(source: Path, target: Path, label: str) -> bool:
-            """配置済みのファイルがコピー元と違えば更新する（read_only では予定だけ記録する）。"""
-            if not refresh or target.is_symlink() or same_bytes(source, target):
-                return False
-            if self.read_only:
-                missing.append(target)
-                self.note(f"{label}を新しい内容に更新します ({target})。")
-            else:
-                replace_copy(source, target)
-                self.note(f"{label}を新しい内容に更新しました ({target})。")
-            return True
-
-        for module in modules:
-            if module.is_file():
-                if not refreshed(HERE / module.name, module, "モジュール"):
-                    self.note(f"既存のモジュールを再利用します ({module})。")
-            elif self.read_only:
-                self.note(f"モジュールをコピーします ({module})。")
-            else:
-                directory.mkdir(parents=True, exist_ok=True)
-                copied = copy_missing(HERE / module.name, module)
-                self.note(f"{'モジュールをコピーしました' if copied else '既存のモジュールを再利用します'} ({module})。")
-
-        def copy_assets(source: Path, target: Path) -> None:
-            if target.is_symlink():
-                raise ValueError(f"コピー先がシンボリックリンクです ({target})")
-            if source.is_dir():
-                for child in sorted(source.iterdir()):
-                    if not child.is_symlink() and child.name != "__pycache__":
-                        copy_assets(child, target / child.name)
-            elif not source.is_file() or source.suffix == ".pyc":
-                return
-            elif target.is_file():
-                refreshed(source, target, "初期設定用ファイル")
-            else:
-                if self.read_only:
-                    missing.append(target)
-                    self.note(f"初期設定用ファイルをコピーします ({target})。")
-                else:
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    copy_missing(source, target)
-
-        copy_assets(assets, directory / assets.name)
-        require_sources("DAG の雛形", [DAG_TEMPLATES / name for name in DAG_TEMPLATE_FILES],
-                        "tools/goalie を一式取得してください。")
-        if (directory / DAG_TEMPLATES.name).is_symlink():
-            raise ValueError(f"コピー先がシンボリックリンクです ({directory / DAG_TEMPLATES.name})")
-        for name in DAG_TEMPLATE_FILES:
-            copy_assets(DAG_TEMPLATES / name, directory / DAG_TEMPLATES.name / name)
-        if self.read_only:
-            return "未設定" if missing else "済"
-        sys.path.insert(0, str(directory))
-        previous = sys.dont_write_bytecode
-        sys.dont_write_bytecode = True
-        try:
-            import runner
-        except ImportError as error:
-            raise ValueError(f"goalie の runner を読み込めません ({directory}: {error})") from error
-        finally:
-            sys.dont_write_bytecode = previous
-            sys.path.pop(0)
-        self.runner = runner
-        return "済"
-
-    def change_watch_setup(self) -> str:
-        path = self.change_watch
-
-        def install_or_reuse():
-            if path.is_file():
-                self.note(f"既存の change-watch を再利用します ({path})。")
-                return "済"
-            if path.is_symlink() or path.exists():
-                raise ValueError(f"change-watch のファイルを確認してください ({path})")
-            if self.windows:
-                wrapper = path.with_suffix(".cmd")
-                if wrapper.exists() or wrapper.is_symlink():
-                    raise ValueError(f"既存のランチャーを保持しました。change-watch.pyz の場所を指定してください ({wrapper})")
-            require_sources(
-                "change-watch のインストーラー", (CHANGE_WATCH / "install.py",),
-                "tools/change-watch も含めて取得してから再実行してください。",
-            )
-            if self.read_only:
-                self.note(f"change-watch をインストールします ({path})。")
-                return "未設定"
-            command = [str(self.python), "-B", str(CHANGE_WATCH / "install.py"),
-                       "install", "--dir", str(path.parent), "--no-dags"]
-            # PATH の python3 は別の版のことがある。#! に書けない空白入りや長いパスは PATH に任せる。
-            if self.windows or (" " not in str(self.python) and len(str(self.python)) < 120):
-                command += ["--python", str(self.python)]
-            result = subprocess.run(
-                command,
-                capture_output=True, encoding="utf-8", errors="replace",
-                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
-            )
-            if result.returncode or not path.is_file():
-                raise ValueError(f"change-watch のインストールに失敗しました ({result.stderr.strip() or result.stdout.strip()})")
-            self.note(f"change-watch をインストールしました ({path})。")
-            return "済"
-
-        if self.read_only:
-            return install_or_reuse()
-        with self.runner.result_export_lock(path.parent / ".setup.lock", blocking=True):
-            return install_or_reuse()
-
     def sync_setup(self) -> str:
         self.note_external("SharePoint の同期フォルダ", self.sync_path)
         folders = [self.sync_path / name for name in SYNC_DIRS]
@@ -2163,6 +1936,39 @@ class Wizard:
         key = "sync" if self.sync is not None else "sync_placeholder"
         status = self.configured(key, str(self.sync_path), all(p.is_dir() for p in folders), create)
         return status if self.sync is not None else "手動"
+
+    def goalie_setup(self) -> str:
+        """配置済みの goalie を確かめ、その runner を使う。ファイルは変えない。"""
+        directory = self.goalie_path.parent
+        names = [*GOALIE_MODULES, *(f"dags/{name}" for name in DAG_TEMPLATE_FILES)]
+        missing = [name for name in names if not (directory / name).is_file()]
+        if missing:
+            raise ValueError(f"{directory} に goalie が入っていないか、ファイルが足りません（{', '.join(missing[:3])}"
+                             f"{' ほか' if len(missing) > 3 else ''}）。{INSTALL_HINT}")
+        # 新しい雛形で作った設定を、古いコピーに読ませない。リンクは利用者の持ち物なので、そのまま使う。
+        if any(not (directory / name).is_symlink() and not same_bytes(HERE / name, directory / name) for name in names):
+            raise ValueError(f"{directory} の goalie は、起動した goalie と版が違います。{INSTALL_HINT}")
+        if self.read_only:
+            return "済"
+        sys.path.insert(0, str(directory))
+        previous = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            import runner
+        except ImportError as error:
+            raise ValueError(f"goalie の runner を読み込めません ({directory}: {error})") from error
+        finally:
+            sys.dont_write_bytecode = previous
+            sys.path.pop(0)
+        self.runner = runner
+        return "済"
+
+    def change_watch_setup(self) -> str:
+        bridge = self.root / "change-watch" / BRIDGE_NAME
+        missing = [str(path) for path in (self.change_watch, bridge) if not path.is_file()]
+        if missing:
+            raise ValueError(f"change-watch が入っていません（{'、'.join(missing)}）。{INSTALL_HINT}")
+        return "済"
 
     def artifact_setup(self) -> str:
         self.note_external("成果物フォルダ", self.artifacts)
@@ -2203,20 +2009,13 @@ class Wizard:
     def watch_config_setup(self) -> str:
         directory = self.root / "change-watch"
         self.config = directory / "change-watch.yaml"
-        self.bridge = directory / BRIDGE.name
+        self.bridge = directory / BRIDGE_NAME
         state = directory / "state"
         self.note(f"change-watch 設定 {self.config}、状態 {state}、プラグイン {self.bridge}。")
-        if not self.bridge.is_file():
-            require_sources(
-                "change-watch のプラグイン（Teams 依頼の受付）", (BRIDGE,),
-                f"tools/change-watch も含めて取得するか、同じファイルを {self.bridge.as_posix()} に置いてから再実行してください。",
-            )
         if not self.read_only:
             state.mkdir(parents=True, exist_ok=True)
-            copied = not self.bridge.is_file() and copy_missing(BRIDGE, self.bridge)
-            self.note(f"{'プラグインをコピーしました' if copied else '既存のプラグインを再利用します'} ({self.bridge})。")
         status = self.generated_file(self.config, render_change_watch(self.sync_path, state))
-        if self.read_only and status == "済" and not (state.is_dir() and self.bridge.is_file()):
+        if self.read_only and status == "済" and not state.is_dir():
             return "未設定"
         return status
 
@@ -2464,7 +2263,7 @@ class Wizard:
             auto_update.record_source(self.hub, self.settings)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             self.note("更新元を記録できないため、Git からの自動更新は使えません（ほかの設定は続けます）。"
-                      f"使う場合は、追跡先のある clone からウィザードを再実行してください: {error}", alert=True)
+                      f"使う場合は、追跡先のある clone を {item('update_source')} で選び直してください: {error}", alert=True)
         else:
             self.note(f"自動更新の更新元を {self.hub / auto_update.SOURCE} に記録しました。")
 
@@ -2557,8 +2356,9 @@ class Wizard:
             f"プロンプトを作り直す場合は {self.python.as_posix()} -B {self.goalie_path.as_posix()} job prompt --dir {self.hub.as_posix()} --stay {stay} を実行し、出力で自動実行のプロンプトを置き換えます。",
         ))
 
+        # job prompt は受け箱のフォルダを作る。確認では、作ったことのあるハブだけで比べる。
         content = (self.goalie("job", "prompt", "--dir", str(self.hub), "--stay", str(stay))
-                   if self.goalie_path.is_file() else None)
+                   if not self.read_only or prompt.is_file() else None)
         self.prompt_text = content or ""
 
         def create():
@@ -2603,75 +2403,7 @@ class Wizard:
         return "手動"
 
     def skill_directory(self, path: Path) -> bool:
-        ready = check_skill_directory(path)
-        if not ready and not self.read_only:
-            path.mkdir(parents=True, exist_ok=True)
-            check_skill_directory(path)
-        return ready
-
-    def backup_skill_file(self, source: Path, target: Path, skills_dir: Path) -> None:
-        content = target.read_bytes()
-        try:
-            digest = content_digest(content.decode("utf-8"))
-        except UnicodeDecodeError:
-            digest = None
-        if digest is not None:
-            if source not in self.skill_versions:
-                self.skill_versions[source] = skill_history(source)
-            if digest in self.skill_versions[source]:
-                return
-
-        folder = skills_dir.parent / "skill-backups"
-        self.skill_directory(folder)
-        for part in target.parent.relative_to(skills_dir).parts:
-            folder /= part
-            self.skill_directory(folder)
-        fingerprint = hashlib.sha256(content).hexdigest()[:12]
-        backup = folder / f"{target.name}.{fingerprint}.bak"
-        try:
-            output = backup.open("xb")
-        except FileExistsError:
-            # 短いハッシュの衝突や書きかけの控えを同一視しない。
-            if not stat.S_ISREG(backup.lstat().st_mode) or backup.read_bytes() != content:
-                raise ValueError(f"既存の控えを確認してください ({backup})")
-        else:
-            try:
-                with output:
-                    output.write(content)
-            except (OSError, KeyboardInterrupt):
-                # 書きかけの控えを残すと次回も更新が止まるため消す。
-                backup.unlink(missing_ok=True)
-                raise
-        self.skill_backups += 1
-
-    def copy_skill(self, source: Path, destination: Path, skills_dir: Path | None = None) -> bool:
-        if skills_dir is None:
-            skills_dir = destination.parent
-        ready = self.skill_directory(destination)
-        for item in sorted(source.iterdir()):
-            if item.name == "__pycache__" or item.is_symlink():
-                continue
-            target = destination / item.name
-            if item.is_dir():
-                present = self.copy_skill(item, target, skills_dir)
-            else:
-                info = path_stat(target)
-                if info is not None and not stat.S_ISREG(info.st_mode):
-                    raise ValueError(f"スキルの配置先が通常のファイルではありません ({target})")
-                present = info is not None and same_bytes(item, target)
-                if not present and not self.read_only:
-                    if info is None:
-                        copy_missing(item, target)
-                    else:
-                        try:
-                            self.backup_skill_file(item, target, skills_dir)
-                        except (OSError, ValueError) as exc:
-                            self.skill_backup_failures += 1
-                            self.note(f"{target} の控えを保存できず、上書きを見送りました（{exc}）。", alert=True)
-                        else:
-                            replace_copy(item, target)
-            ready = present and ready
-        return ready
+        return ensure_skill_directory(path, self.read_only)
 
     def select_obsidian_vault(self) -> Path | None:
         """使う vault。画面での変更、渡された値、前回の値、自動検出の順。無ければ None（確認画面で選ぶ）。"""
@@ -2792,28 +2524,13 @@ class Wizard:
                 self.runner.write_export_json(path, data)
         return "済"
 
-    def default_local_skills(self) -> tuple[str, ...]:
-        # ltm-use と、業務係の下書きで使う skill-selector は git-skill-manager の registry.py を読む。
-        skills = (*PERSONAL_SKILLS, "git-skill-manager")
-        return (*skills, "skill-selector") if self.routine_folder else skills
-
-    def install_skills(self) -> str:
-        source = None if self.deployed else REPO / ".github/skills"
+    def skill_settings(self) -> str:
         knowledge = self.root / "knowledge"
         vault = self.select_obsidian_vault()
         if vault is None:
             raise ValueError("Obsidian の vault を選んでください")
         preview = self.read_only
-        skills = (*self.default_local_skills(), *self.local_skills)
-        if source is not None:
-            required = [source / name / "SKILL.md" for name in skills]
-            required.append(source / "git-skill-manager/scripts/registry.py")
-            if self.routine_folder:
-                required.append(source / "skill-selector/scripts/discover_skills.py")
-            require_sources(
-                "個人用スキルのコピー元", required,
-                f"リポジトリの .github/skills（{', '.join(skills)}）も含めて取得してから再実行してください。",
-            )
+        skills = (*STANDARD_SKILLS, *self.local_skills)
         wiki_dir = self.wiki_dir
         wiki = obsidian_wiki_path(vault, wiki_dir)
         if not preview:
@@ -2841,74 +2558,24 @@ class Wizard:
         self.note(f"persona の新規設定の書き込み先フォルダ {persona}（非共有）。")
         self.note("フォルダセッションは persona-use で本人の嗜好、ltm-use で再利用できる手順・判断、wiki-use で概念や外部知識を検索・記録します。")
         for agent in self.skill_homes.values():
-            if source is not None:
-                self.note(f"{', '.join(skills)} → {(agent / 'skills').as_posix()}。")
             self.note(f"{agent / 'skill-registry.json'} にナレッジ設定の不足分を補います。")
         ready = self.skill_directory(knowledge)
         registry_statuses = []
         absent = []
-        self.skill_backup_failures = 0
-        self.skill_versions.clear()
         for agent in self.skill_homes.values():
             self.skill_directory(agent)
             skills_dir = agent / "skills"
-            self.skill_directory(skills_dir)
-            self.skill_backups = 0
-            if source is None:
-                absent += [str(skills_dir / name) for name in skills if not (skills_dir / name / "SKILL.md").is_file()]
-            for name in skills if source is not None else ():
-                failures = self.skill_backup_failures
-                if not self.copy_skill(source / name, skills_dir / name):
-                    ready = False
-                    if self.skill_backup_failures == failures:
-                        self.note(f"{skills_dir / name} を{'導入・更新します' if preview else '導入・更新しました'}。")
-            if self.skill_backups:
-                self.note(f"未知の差分 {self.skill_backups} 件を {agent / 'skill-backups'} に控えました。")
+            check_skill_directory(skills_dir)
+            for name in skills:
+                if not check_skill_directory(skills_dir / name) or not (skills_dir / name / "SKILL.md").is_file():
+                    absent.append(str(skills_dir / name))
             registry_statuses.append(self.configure_skill_registry(agent / "skill-registry.json", defaults, preview))
         if absent:
-            self.note(f"スキルが入っていません（{', '.join(absent)}）。{CLONE_SETUP}。", alert=True)
-        if absent or self.skill_backup_failures or "要確認" in registry_statuses:
+            self.note(f"スキルが入っていません（{', '.join(absent)}）。{INSTALL_HINT}。", alert=True)
+        if absent or "要確認" in registry_statuses:
             return "要確認"
         if self.read_only and (not ready or any(status != "済" for status in registry_statuses)):
             return "未設定"
-        return "済"
-
-    def install_external_skills(self) -> str:
-        names = self.external_skills
-        if not names:
-            return "対象なし"
-        manifests = []
-        for agent in self.skill_homes.values():
-            skills = agent / "skills"
-            check_skill_directory(agent)
-            check_skill_directory(skills)
-            self.note(f"{', '.join(names)} → {skills.as_posix()}。")
-            for name in names:
-                folder = skills / name
-                manifest = folder / "SKILL.md"
-                if check_skill_directory(folder) and any(folder.iterdir()):
-                    info = path_stat(manifest)
-                    if info is None or not stat.S_ISREG(info.st_mode):
-                        raise ValueError(f"{folder} に通常の SKILL.md がありません。既存の内容を確認してください。")
-                manifests.append(manifest)
-        if self.read_only:
-            self.note("導入状況のみ確認しました。配布元の最新版は照会していません。")
-            return "済" if all(path.is_file() for path in manifests) else "未設定"
-        require_sources("外部スキルのインストーラー", [SKILL_INSTALLER],
-                        "tools/skill-installer も含めて取得してください。")
-        env = {**os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home)}
-        target = "copilot"
-        if "kiro" in self.skill_homes:
-            target = "all"
-            env["KIRO_HOME"] = str(self.skill_homes["kiro"])
-        result = subprocess.run(
-            [str(self.python), "-B", str(SKILL_INSTALLER), "--agent", target, "--keep-extra-files", "--only", *names],
-            env=env,
-        )
-        missing = [str(path.parent) for path in manifests if not path.is_file()]
-        if result.returncode or missing:
-            raise ValueError(f"外部スキルの導入・更新を確認してください（終了コード {result.returncode}、"
-                             f"未導入 {', '.join(missing) or 'なし'}）。")
         return "済"
 
     def routine_policy(self, folder: Path) -> dict:
@@ -3262,8 +2929,6 @@ class Wizard:
                   "ファイルは変更していません。", file=sys.stderr)
             return 1
         self.roots = [str(self.root)]
-        if self.deployed:
-            self.note(f"配置したコピーから起動したため、設定だけを行います。ツールやスキルを更新するときは、{CLONE_SETUP}。")
         self.step("1. 前提チェック", self.prerequisites)
         if self.failed and not self.read_only:
             return 1
@@ -3276,10 +2941,10 @@ class Wizard:
         if not self.read_only:
             # DAG と作法フックに埋め込む Python。drift が同じ内容を再現するために記録する。
             self.settings["python"] = str(self.python)
-            # 配置したコピーからも、初期設定に使った clone と選択内容を特定できるようにする。
-            # 配置したコピーから起動したときは、選べる clone が無ければ前回の記録を残す。
-            if self.update_source or not self.deployed:
-                self.settings["update_source"] = str(self.update_source or REPO)
+            # 自動更新が、取り込む clone と選んだスキルを特定できるようにする。使える clone が無ければ前回の記録を残す。
+            source = self.update_source or self.settings.get("update_source") or self.installed.get("source")
+            if source:
+                self.settings["update_source"] = str(source)
             self.settings["update_vault"] = str(self.vault)
             self.settings["local_skills"] = self.local_skills
             for key, path in (("goalie_path", self.goalie_path), ("change_watch_path", self.change_watch)):
@@ -3289,7 +2954,7 @@ class Wizard:
         self.step("4. ハブのフォルダ", self.hub_setup)
         if not self.read_only and self.completed.get("hub") == str(self.hub):
             try:
-                remember_hub(self.home, self.hub)
+                remember(self.home, hub=str(self.hub))
             except (OSError, ValueError) as error:
                 self.note(f"前回のハブを覚えられませんでした（次回は確認画面の {item('hub')} で選びます）: {error}", alert=True)
         self.save_choices()
@@ -3310,9 +2975,7 @@ class Wizard:
             self.pin_update_source()
         self.step("10. Copilot 自動実行", self.copilot)
         self.step("11. Power Automate", self.power_automate)
-        self.step("12. スキルの設定" if self.deployed else "12. スキルのインストール・更新", self.install_skills)
-        if self.external_skills:
-            self.step("12a. 外部スキル", self.install_external_skills)
+        self.step("12. スキルの設定", self.skill_settings)
         self.step("13. 業務係・Discovery", self.routines)
         self.step("14. 実行先切替・Kiro 判断工程", self.engine_setup)
         self.step("15. Teams・メールの読み込み", self.aggregate_markdown)
@@ -4502,6 +4165,18 @@ def start(options: Options | None = None) -> int:
     if options.restore is not None:
         return restore(options)
     return Wizard(options).run()
+
+
+def regenerate(directory: str) -> int:
+    """前回の設定のまま、生成物を今の版に合わせる。install.py と自動更新だけが、配置したコピーで呼ぶ。
+
+    更新元の記録は人の操作でしか変えないため、ここでは書かない。
+    """
+    import auto_update
+
+    settings = auto_update.settings_for(Path(directory))
+    return Wizard(Options(yes=True, hub=directory, obsidian_vault=settings["update_vault"],
+                          dagu_dir=settings["dagu"], pin_source=False)).run()
 
 
 def main(argv: list[str] | None = None) -> int:

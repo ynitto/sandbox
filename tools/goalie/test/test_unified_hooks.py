@@ -151,6 +151,10 @@ class UnifiedHooks(unittest.TestCase):
             "python -m goalie system setup", "cd tools/goalie; python -B -m system_setup",
             'python -c "import system_setup; system_setup.main([])"',
             """bash -c 'cd tools/goalie && python goalie.py system setup'""",
+            "python tools/goalie/install.py", "cd tools/goalie && python install.py", "python ./goalie/install.py",
+            'python "C:\\work\\tools\\goalie\\install.py"', "cd tools/goalie; python -m install",
+            """bash -c 'cd tools/goalie && python install.py'""",
+            'cd tools/goalie && python -c "import install; install.main([])"',
         ):
             with self.subTest(denied=command):
                 self.assertIn("人が実行", g0("bash", command=command) or "")
@@ -158,12 +162,19 @@ class UnifiedHooks(unittest.TestCase):
             "cat tools/goalie/setup_wizard.py", "python tools/goalie/goalie.py system doctor --dir hub",
             'python tools/goalie/goalie.py work add --dir hub "system setup を見直す"',
             'git commit -m "goalie system setup"', "python -m unittest test_setup_wizard",
-            "python tools/change-watch/install.py agents",
+            "python tools/change-watch/install.py agents", "cd tools/change-watch && python install.py build",
+            "cat tools/goalie/install.py", "python install.py", "cd tools/goalie && pip install pyyaml",
+            "cd tools/goalie && python -m pip install pyyaml",
         ):
             with self.subTest(allowed=command):
                 self.assertIsNone(g0("bash", command=command))
         self.assertIsNone(g0("edit", path="docs/goalie.json"))
         self.assertIsNone(g0("bash", command="cat goalie.json"))
+
+    def test_goalie_install_is_denied_by_working_folder(self):
+        folder = self.ws / "tools/goalie"
+        self.assertIn("人が実行", discipline.g0(self.state, folder, "bash", {"command": "python install.py"}) or "")
+        self.assertIsNone(discipline.g0(self.state, folder.with_name("other"), "bash", {"command": "python install.py"}))
 
     def test_finish_report_is_checked_like_finish_and_other_reports_are_not(self):
         import report_ticket

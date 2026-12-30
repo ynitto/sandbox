@@ -2320,7 +2320,7 @@
             <mxPoint x="2065" y="16785" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="maintenance" value="ウィザード既定（Windows）：C:/work/hub　｜　更新時はウィザードで旧経路を点検 → 削除対象を選択 → Dagu・Copilot を停止 → 控えを作成・削除 → 再診断" style="text;html=1;align=center;verticalAlign=middle;fontSize=17;fontColor=#172b4d;" vertex="1" parent="1">
+        <mxCell id="maintenance" value="導入・更新：install.py　｜　設定：goalie system setup（ウィザード）　｜　旧版からの更新時は、先にウィザードで旧経路を点検 → 削除対象を選択 → Dagu・Copilot を停止 → 控えを作成・削除 → 再診断" style="text;html=1;align=center;verticalAlign=middle;fontSize=17;fontColor=#172b4d;" vertex="1" parent="1">
           <mxGeometry x="0" y="16868" width="3920" height="54" as="geometry"/>
         </mxCell>
       </root>

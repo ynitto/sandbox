@@ -4,11 +4,44 @@
 
 ローカル PC の goalie は、Teams から SharePoint の同期フォルダへ届く依頼と、Obsidian の Vault に書かれた依頼・相談を受け付け、Discovery で次の仕事も自律的に提案する。Copilot が起動するフォルダセッションで作業し、資料・レポートは成果物フォルダに置く。Dagu と Power Automate で依頼の結果を Teams へ返し、開発が必要な仕事では GitLab を使う。
 
+## 導入と更新
+
+リポジトリのルートで、端末から `python tools/goalie/install.py` を実行します。オプションはありません。端末でない（標準入力が端末でない）場合は、何もせずに終わります。
+
+```text
+導入・更新する内容
+  1. 基準フォルダ: C:/work（前回）
+  2. 外部スキル: drawio、playwright-cli、defuddle、graphify、obsidian-markdown、obsidian-bases、json-canvas、obsidian-cli、obsidian-headless、knap、yomiyasu、caveman
+  3. リポジトリ内スキル: 自動 8個、追加 agentic-search、grill-with-docs、commit-pr-writer、doc-drift-detector、codd-gate、tacit-knowledge
+  スキルの導入・更新先　C:\Users\you\.copilot\skills（配布ファイルは置き換え、設定値は保持）
+  playwright-cli、graphify は CLI も導入・更新します（npm / PyPI）。
+Enter: この内容で導入 / 番号: 変更 / c: 変わる内容を見る（変更なし） / q: 中止 >
+```
+
+goalie と change-watch は、基準フォルダの配下（`tools/goalie/`、`tools/change-watch/`）に置きます。基準フォルダの既定は、前回の場所、なければ Linux では `~/work`、Windows では `C:/work` です。`c` は書き込みや配布元への照会を行いません。
+
+- **初回と、リポジトリや基準フォルダを変えたとき**は、続けて[初期設定ウィザード](#初期設定ウィザード)を開きます。
+- **更新のとき**は、前回の設定のまま、定期実行の設定やプロンプトを新しい版に合わせて作り直します。結果は `setup-report.md` に残ります。手編集したファイルは残し、新しい内容を `.new` などの別ファイルに出します。
+
+**既定で26個のスキルを導入し、再実行時に更新します。** Copilot は `~/.copilot/skills/` に入れます。`KIRO_HOME` が設定されている場合はその配下の `skills/`、それ以外で `~/.kiro/` または PATH 上の `kiro-cli`・`kiro` を検出した場合は `~/.kiro/skills/` にも同じものを入れます。
+
+| 取得元 | 対象 |
+|---|---|
+| リポジトリ内の標準8個 | `persona-use`、`ltm-use`、`wiki-use`、`statemachine-use`、`gitlab-idd`、`obsidian-use`、`git-skill-manager`、`skill-selector` |
+| リポジトリ内の補助6個 | `agentic-search`、`grill-with-docs`、`commit-pr-writer`、`doc-drift-detector`、`codd-gate`、`tacit-knowledge` |
+| 外部の5個 | `drawio`、`yomiyasu`、`caveman`、`playwright-cli`、`graphify` |
+| Obsidian 公式7個 | `obsidian-markdown`、`obsidian-bases`、`json-canvas`、`obsidian-cli`、`obsidian-headless`、`defuddle`、`knap` |
+
+「外部スキル」と「リポジトリ内スキル」では番号をカンマで区切って複数選べます。選択は次回も使います。外しても導入済みのスキルは削除しません。
+
+- `obsidian-use` などリポジトリ内のスキルは手元の `.github/skills/` に合わせます。最新のリポジトリを取得してから実行してください。
+- [外部スキルのインストーラー](../../../tools/skill-installer/README.md)は配布元の版と照合します。`playwright-cli` は npm、`graphify` は PyPI から CLI も導入・更新します。`codd-gate` の CLI や draw.io Desktop は別途導入してください。
+- Obsidian 公式7個は「外部スキル」でのみ扱い、公式の [obsidianmd/obsidian-skills](https://github.com/obsidianmd/obsidian-skills) から取得します。オフラインでは「外部スキル」で `0` を入力すると、公式7個を含む外部スキルの導入・更新をスキップします。
+- 配布ファイル（`SKILL.md` やスクリプトなど）は手編集したものも更新対象です。旧版と確認できない内容は `skill-backups/` に控えてから置き換えます。手元だけにある設定ファイルは削除しません。
+
 ## 初期設定ウィザード
 
-リポジトリのルートで、端末から `python tools/goalie/goalie.py system setup` を実行します。オプションはありません。何をするかも設定値も、すべてウィザードの中で選びます。端末でない（標準入力が端末でない）場合は、何もせずに終わります。
-
-初回と、ツール・スキルを更新するときはリポジトリから起動します。設定だけを変えるときは、配置した `<基準フォルダ>/tools/goalie/goalie.py` からも同じコマンドで起動できます。この場合、導入済みのスキルは書き換えず、確認画面の 8 と 9 は変更できません。
+設定は、配置した goalie で `python <基準フォルダ>/tools/goalie/goalie.py system setup` を端末から実行して変えます。オプションはありません。何をするかも設定値も、すべてウィザードの中で選びます。端末でない場合は、何もせずに終わります。ツールやスキルのファイルは変えません。足りないときや版が合わないときは、`install.py` の実行を案内して止まります。
 
 状態を調べるだけなら、ファイルを変えない [`system doctor`](#ローカル診断と合成-e2e) と [`system drift`](#設定のずれを確かめる) を使います。
 
@@ -23,13 +56,13 @@
   5. Wiki の移行・保存先変更
   6. 検査・設定コマンドを承認・登録する
   7. 旧設定・旧経路の点検と削除
-  8. 集約MarkdownのBOM除去・改行LF統一
+  8. 集約Markdownの正規化（BOM・LF・コードフェンス）
 番号（Enter: 1、q: 中止） >
 ```
 
-**8** は集約MarkdownのUTF-8 BOM除去・改行LF統一です。指定フォルダ配下を再帰確認し、変換候補・対象外・保留の件数を表示します。取得・集約を停止し、同じアクセス権の場所に控えを取ってから `y` で適用します。投稿メタデータの形式変換は廃止しました。通常設定や定期実行では変換しません。詳細は [集約Markdownの読み取り・運用ガイド](../goalie-posts-guideline.md) を参照してください。
+**8** は集約Markdownの正規化（UTF-8 BOM の除去、改行の LF 統一、コードフェンスの修正）です。指定フォルダ配下を再帰確認し、変換候補・対象外・保留の件数を表示します。取得・集約を停止し、同じアクセス権の場所に控えを取ってから `y` で適用します。投稿メタデータの形式変換は廃止しました。通常設定や定期実行では変換しません。詳細は [集約Markdownの読み取り・運用ガイド](../goalie-posts-guideline.md) を参照してください。
 
-旧版から更新する場合は、通常設定の前に **7** で点検します。最初は読み取りだけです。`doctor` と `drift` の「旧経路点検」行は区分別の件数だけを表示します。詳細画面と控えには実パスや個人設定が含まれるので共有しないでください。
+旧版から更新する場合は、`install.py` の前に、リポジトリの `python tools/goalie/goalie.py system setup` を開いて **7** で点検します。最初は読み取りだけです。`doctor` と `drift` の「旧経路点検」行は区分別の件数だけを表示します。詳細画面と控えには実パスや個人設定が含まれるので共有しないでください。
 
 1. 現行の DAG は `agent-cycle.yaml` と `agent-batch.yaml` です。`dagu config` の登録先と記録した配置先、Python・スクリプトの参照先を照合します。稼働し得る旧経路と、未反映の案など残っているだけのものを区別します。旧版の既定のまま今も実行時刻を決めている設定（整理 03:30、候補収集 08:00）は「現行設定として使用中」として表示だけします。前の版のウィザードが書いたままの候補収集（08:00・猶予 6 時間）は、通常設定を再実行すると新しい既定（6・13・20 時）に戻ります。登録先不明、読取不可、リンク、解析できない実行形式は判定不能です。DAG の解析には PyYAML が必要です。
 2. アプリに貼った Copilot 自動実行の登録はファイルだけでは確認できません。アプリで実際のコマンドを最新の `job prompt` と照合し、旧プラグインはアプリからアンインストールします。現行 DAG・プロンプト本体の別パス参照は手で直してください。自動診断では登録を取得できない限り判定不能が残ります。稼働し得る経路か判定不能が残る間は更新未完了です。
@@ -58,52 +91,33 @@
   2. Teamsとの受け渡し: C:/Users/you/Example Org/Muse（検出）、試しの依頼 置かない
   3. 自動実行: C:/work/dagu、Copilot 待たない（15 分間隔で起動する場合）
   4. Obsidian: C:/Users/you/MyVault、Wiki llm-wiki
-  5. Teams・メールの読み込み: 共有用 1件、非共有用 1件、呼び名なし、共有する取得元：未登録（すべて非共有として扱います）。共有したい取得元はウィザードの「Teams・メールの読み込み」で登録してください。このまま保存を確定すると「すべて非共有」として記録され、警告は出なくなります。非共有をCopilotに渡さない
+  5. Teams・メールの読み込み: 共有用 1件、非共有用 1件、呼び名なし、共有する取得元：未登録（すべて非共有として扱います）。共有したい取得元は goalie system setup の「Teams・メールの読み込み」で登録してください。このまま保存を確定すると「すべて非共有」として記録され、警告は出なくなります。非共有をCopilotに渡さない
   6. Obsidianに出す機能: 一覧 使う、まとめ 一覧に追随（ON）、今日 表示のみ（取得元 teams・mail、本人専用ハブ）
   7. 業務係: 使わない
-  8. 外部スキル: drawio、playwright-cli、defuddle、graphify、obsidian-markdown、obsidian-bases、json-canvas、obsidian-cli、obsidian-headless、knap、yomiyasu、caveman
-  9. リポジトリ内スキル: 自動 7個、追加 agentic-search、grill-with-docs、commit-pr-writer、doc-drift-detector、codd-gate
 Enter: この内容で設定 / 番号: 変更 / q: 中止 >
 ```
 
 同期先は OneDrive に登録済みの SharePoint ライブラリから、Dagu の DAG フォルダは `dagu config` から検出します。同期先の候補が複数あって 1 つに決められない場合は、「Teamsとの受け渡し／同期フォルダ」で選びます。
-設定ルートの既定は Linux では `~/work`、Windows では `C:/work` です。新規設定では設定ルートの配下の `hub` と `artifacts` を使います。設定したハブの場所はホームの `.goalie-setup.json` に覚え、次回は「保存場所／管理フォルダ」の既定（前回）にします。
-「保存場所」で「成果物フォルダ」と「依頼先を探す範囲」（`;` 区切りで複数）を選びます。ハブの `targets.json` に `auto_routing.roots` があるときは、その値を使います（変えるときは `targets.json` を編集します）。「更新元のフォルダ」は、自動更新で取り込む Git の clone です。その clone のルートで起動したときは、その場所が既定です。自動更新を使わない場合は、未選択のまま進めます。
-change-watch と goalie は、いつも設定ルートの配下（`tools/change-watch/`、`tools/goalie/`）に置きます。
+新規設定では基準フォルダの配下の `hub` と `artifacts` を使います。設定したハブの場所はホームの `.goalie-setup.json` に覚え、次回は「保存場所／管理フォルダ」の既定（前回）にします。
+「保存場所」で「成果物フォルダ」と「依頼先を探す範囲」（`;` 区切りで複数）を選びます。ハブの `targets.json` に `auto_routing.roots` があるときは、その値を使います（変えるときは `targets.json` を編集します）。「更新元のフォルダ」は、自動更新で取り込む Git の clone です。`install.py` を動かした clone が既定です。自動更新を使わない場合は、未選択のまま進めます。
+基準フォルダを変えるときは、`install.py` で変えます。
 「自動実行／Copilotの待ち時間」は Copilot 自動実行のプロンプトの待機時間（分）です。15 分間隔で起動するなら `0`（既定）、分単位の指定が通らず 1 時間間隔にするなら `50` を入力します。
 「Obsidian／Wikiの置き場所」は vault 内の Wiki フォルダ（既定 `llm-wiki`）です。「Teamsとの受け渡し／試しの依頼を1件置く」は同期先の inbox に疎通確認のダミー依頼を置くかで、選ぶたびに切り替わります（その回だけ有効）。
 ### 確認画面の使い方
 
 グループ番号を入力し、その中の項目番号を選んで変更します。Enter で一覧に戻り、一覧で Enter を押すと確定します。vault が未選択なら先に選んでください。
 
-| グループ | 項目（括弧内は統合前の番号） |
+| グループ | 項目 |
 |---|---|
-| 保存場所 | 基準フォルダ（1）、管理フォルダ（2）、成果物フォルダ（11）、依頼先を探す範囲（12）、更新元のフォルダ（新規） |
-| Teamsとの受け渡し | 同期フォルダ（3）、試しの依頼を1件置く（15） |
-| 自動実行 | 定期実行の置き場所（4）、Copilotの待ち時間（13） |
-| Obsidian | 使うvault（5）、Wikiの置き場所（14） |
-| Teams・メールの読み込み | 共有の書き出しフォルダ（7）、非共有の書き出しフォルダ（8）、自分の呼び名（9）、取得元ごとの共有区分（新規）、非共有をCopilotに渡す（新規） |
-| Obsidianに出す機能 | 出来事の一覧（10）、ナレッジのまとめ（新規）、今日のページ（16） |
-| 業務係 | 業務係を使う（6） |
-| 外部スキル | 外部から取得するスキルの選択・解除（0 で全解除） |
-| リポジトリ内スキル | 標準スキルの確認、補助スキルの選択・解除 |
+| 保存場所 | 基準フォルダ、管理フォルダ、成果物フォルダ、依頼先を探す範囲、更新元のフォルダ |
+| Teamsとの受け渡し | 同期フォルダ、試しの依頼を1件置く |
+| 自動実行 | 定期実行の置き場所、Copilotの待ち時間 |
+| Obsidian | 使うvault、Wikiの置き場所 |
+| Teams・メールの読み込み | 共有の書き出しフォルダ、非共有の書き出しフォルダ、自分の呼び名、取得元ごとの共有区分、非共有をCopilotに渡す |
+| Obsidianに出す機能 | 出来事の一覧、ナレッジのまとめ、今日のページ |
+| 業務係 | 業務係を使う |
 
-**既定で24個のスキルを導入し、再実行時に更新します。** Copilot は `~/.copilot/skills/` に入れます。`KIRO_HOME` が設定されている場合はその配下の `skills/`、それ以外で `~/.kiro/` または PATH 上の `kiro-cli`・`kiro` を検出した場合は `~/.kiro/skills/` にも同じものを入れます。
-
-| 取得元 | 対象 |
-|---|---|
-| リポジトリ内の標準7個 | `persona-use`、`ltm-use`、`wiki-use`、`statemachine-use`、`gitlab-idd`、`obsidian-use`、`git-skill-manager` |
-| リポジトリ内の補助5個 | `agentic-search`、`grill-with-docs`、`commit-pr-writer`、`doc-drift-detector`、`codd-gate` |
-| 外部の5個 | `drawio`、`yomiyasu`、`caveman`、`playwright-cli`、`graphify` |
-| Obsidian 公式7個 | `obsidian-markdown`、`obsidian-bases`、`json-canvas`、`obsidian-cli`、`obsidian-headless`、`defuddle`、`knap` |
-
-「業務係を使う」で保存先を指定すると、手順の作成に使う `skill-selector` も入り、計25個になります。8 と 9 では番号をカンマで区切って複数選べます。選択は今回だけ有効です。外しても導入済みのスキルは削除しません。
-
-- `obsidian-use` などリポジトリ内のスキルは手元の `.github/skills/` に合わせます。最新のリポジトリを取得してから実行してください。
-- [外部スキルのインストーラー](../../../tools/skill-installer/README.md)は配布元の版と照合します。`playwright-cli` は npm、`graphify` は PyPI から CLI も導入・更新します。`codd-gate` の CLI や draw.io Desktop は別途導入してください。
-- Obsidian 公式7個は「8. 外部スキル」でのみ扱い、公式の [obsidianmd/obsidian-skills](https://github.com/obsidianmd/obsidian-skills) から取得します。オフラインでは 8 で `0` を入力すると、公式7個を含む外部スキルの導入・更新をスキップします。
-- `skill-registry.json` の既存値は保持し、必要な設定の不足分を補います。配布ファイル（`SKILL.md` やスクリプトなど）は手編集したものも更新対象です。手元だけにある設定ファイルはコピー時に削除しません。
-- 確認（2）は書き込みや外部への照会を行いません。外部スキルは各フォルダの `SKILL.md` の有無で確認します。
+`skill-registry.json` の既存値は保持し、必要な設定の不足分を補います。
 
 共有区分は `teams=public, mail=private` のように全件入力します。`0` は空の登録（`{}`）を保存します。`posts.sources` が未設定、または取得元が未登録なら非共有です。未設定のときは確認画面に警告が出ます。対話で Enter を押して保存を確定すると「すべて非共有」として記録され、警告は出なくなります。明示の空の登録は警告しません（共有の置き場の投稿も非共有で処理し、未登録の注意も出しません）。確認だけ・中止・非対話の実行では設定を書き換えません。形式不正や強制非共有の取得元への `public` 指定は設定エラーです。取得元の名前にチャット・DM・会議を含むものは、表記の違い（`MeetingNotes`、`Teams-DM`、`my_DM` など）にかかわらず非共有に固定します。非共有を Copilot に渡す許可は既定で無効です。まとめは `1` で一覧に追随、`2` で独立して実行、`0` で停止します。
 
@@ -113,9 +127,9 @@ change-watch と goalie は、いつも設定ルートの配下（`tools/change-
 Teams との受け渡し用の同期先を指定すると、ハブの `.copilot-jobs/targets.json` にハブ自身を `hub`（`mode: result`）として登録し、`default` が未設定なら `hub` を設定します。新規設定でも既存環境の再設定でも対象です。同名や同じ作業先の既存設定と明示した既定値は保持します（同じハブの `hub` で mode が未指定の場合は不足分だけ補います）。同期先が仮置きの場合は Teams 用の宛先を追加しません。
 Dagu YAML と Copilot 自動実行用のプロンプトを生成します。業務係の雛形は、「業務係／業務係を使う」でワークスペースを選ぶと作成します。ダミー依頼は、「Teamsとの受け渡し／試しの依頼を1件置く」で「置く」を選ぶと同期 inbox に置きます。
 Dagu YAML は `tools/goalie/dags/` の `agent-cycle.example.yaml`（毎分の受付と [`goalie run`](../../../tools/goalie/README.md#毎分まとめて動かすgoalie-run)）と `agent-batch.example.yaml`（毎分の `goalie batch`）から生成する 2 本です。印付け・候補収集（harvest、既定は 6・13・20 時）は、ウィザードがハブの `.goalie/config/goalie.json` に書き、`goalie batch` が番を決めて 1 件ずつ動かします。以前のウィザードが作った `goalie-harvest.yaml`・`intake-adapters.yaml`・`intake-mark.yaml`・`intake-archive.yaml`・`intake-teams.yaml`・`intake-crawler.yaml` が残っている場合、通常設定では消さず、開始メニューの「旧設定・旧経路の点検と削除」へ案内します。
-change-watch と個人用スキルはリポジトリ内の各ツールからコピーします。権限と作法のフックは goalie の配布物に含まれます。見つからない場合は、必要なファイルの場所と対処を表示して該当の手順を「要確認」にします。
+権限と作法のフックは goalie の配布物に含まれます。
 
-検出した DAG フォルダに YAML を置くのは、確認画面で確定し、同期先が決まり、change-watch 設定に未確認の差分がない場合だけです。それ以外は `<設定ルート>/dagu` に保存します。
+検出した DAG フォルダに YAML を置くのは、確認画面で確定し、同期先が決まり、change-watch 設定に未確認の差分がない場合だけです。それ以外は `<基準フォルダ>/dagu` に保存します。
 確認画面で指定した同期先がまだ存在しない場合、フォルダは作りません。OneDrive で同期してから再実行します。
 
 画面にはステップごとの結果と、対処が必要なことだけを表示します。最後に `doctor` と `e2e` を実行し、人が行う作業を「残りの作業」に並べます。手順の全文は `setup-report.md` にあります。Windows と macOS の端末では、Copilot 自動実行のプロンプトをクリップボードにコピーします。
@@ -152,7 +166,7 @@ Power Automate のフロー作成と許可リスト、Discovery の権限と収�
 
 ### 手動設定・手動操作の一覧
 
-[構成図](personal-agent.png)の「手動」バッジと対応します。印のないものはウィザードが生成・配置するか、自動で動きます。パスはウィザードの既定値です。
+[構成図](personal-agent.png)の「手動」バッジと対応します。印のないものは `install.py` かウィザードが用意するか、自動で動きます。パスはウィザードの既定値です。
 
 | どこ | 何を | ウィザード / 手動 |
 |---|---|---|
@@ -543,7 +557,7 @@ Copilot アプリの自動実行の登録・有効化・実行履歴、Dagu の�
 
 `e2e` は change-watch の検出・提出・確定、goalie の取得・振り分け・模擬完了、結果 JSON と成果物の回収、再出力の抑止をローカルで確認する。さらに、合成の出来事から振り分け、提案の方向性と下書き、見送り後の再発判定、本人の固定、学習記録、集約マークダウンの読み取りと再実行、ナレッジのまとめの生成と非共有の隔離（非共有の本文が共有のまとめに出ないこと）を確認する。Windows で壊れやすい条件として、空白と日本語を含むフォルダ（`テスト 環境`）、メモ帳で保存した形（UTF-8 BOM 付き・CRLF）の依頼・設定・ノート、大文字小文字だけ違う名前、開いたままのファイルの上で動かす。失敗時は段階名と理由を表示する。Windows のコンソールでもそのまま読める。出力をファイルへ保存すると UTF-8 になる。ウィザードのハブを指定するとインストール済みツールを使用する。リポジトリで `--dir` を省略すると同梱のツールを使用する。ハブの代わりに専用の一時フォルダを使い、成功・失敗ともに終了時に削除する。終了コードは合格が 0、失敗が 1。
 
-既存のウィザード環境を更新する場合は `goalie.py`、`runner.py`、`personal_ops.py` を同じ版にそろえ、ウィザードを再実行する。`agent-cycle.yaml.new` が生成された場合は、その変更を稼働中の DAG に反映する。
+既存の環境を更新する場合は、リポジトリで `python tools/goalie/install.py` を実行する。`agent-cycle.yaml.new` が生成された場合は、その変更を稼働中の DAG に反映する。
 
 ### 詰まり検知の運用通知
 
@@ -571,7 +585,7 @@ python -B tools/goalie/goalie.py system drift --dir "<ハブ>"
 | --- | --- |
 | 一致 | ウィザードの生成物と同じ。 |
 | 手編集 | ウィザードが書いた後に手で変えた。ウィザードは再実行しても上書きしない。 |
-| 更新あり | 手では変えていないが、ウィザードの雛形が新しくなった。再実行すると更新される。 |
+| 更新あり | 手では変えていないが、ウィザードの雛形が新しくなった。`install.py` を実行すると更新される。 |
 | 差分 | 違いはあるが、手編集か雛形の更新かの記録がない（この機能より前に作ったファイルなど）。 |
 | なし | ファイルがない。 |
 | 未反映 | ウィザードが既存ファイルを残して `.new` などの別名に出した生成物が残っている。 |

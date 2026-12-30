@@ -441,7 +441,7 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="maintenance" value="ウィザード既定（Windows）：C:/work/hub　｜　候補収集 6・13・20 時、04:30 棚卸し開始　｜　まとめ（knowledge digest）は振り分けに追随　｜　更新時はウィザードで旧経路を点検 → 削除対象を選択 → 停止 → 控えを作成・削除 → 再診断" style="text;html=1;align=center;verticalAlign=middle;fontSize=17;fontColor=#172b4d;" vertex="1" parent="1">
+        <mxCell id="maintenance" value="導入・更新：install.py（リポジトリ）　｜　設定・旧経路の点検：goalie system setup　｜　診断：system doctor / drift　｜　候補収集 6・13・20 時、04:30 棚卸し開始　｜　まとめ（knowledge digest）は振り分けに追随" style="text;html=1;align=center;verticalAlign=middle;fontSize=17;fontColor=#172b4d;" vertex="1" parent="1">
           <mxGeometry x="0" y="1730" width="2420" height="54" as="geometry"/>
         </mxCell>
       </root>

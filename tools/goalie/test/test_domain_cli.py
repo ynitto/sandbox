@@ -138,14 +138,13 @@ class DomainCliTests(unittest.TestCase):
                 self.assertEqual([action.dest for action in parser._actions if not action.help], [])
 
     def test_system_setup_takes_no_arguments_and_needs_a_terminal(self):
-        for entry in (["goalie.py", "system", "setup"], ["setup_wizard.py"]):
-            for extra, message in ((["--dir", "hub"], "オプションを取りません"), (["--yes"], "オプションを取りません"),
-                                   ([], "端末で起動してください")):
-                with self.subTest(entry=entry, extra=extra):
-                    result = subprocess.run([sys.executable, str(GOALIE / entry[0]), *entry[1:], *extra],
-                                            input="", capture_output=True, encoding="utf-8")   # Windows の NUL は端末扱い
-                    self.assertEqual(result.returncode, 2)
-                    self.assertIn(f"goalie system setup は{message}", result.stderr)
+        for extra, message in ((["--dir", "hub"], "オプションを取りません"), (["--yes"], "オプションを取りません"),
+                               ([], "端末で起動してください")):
+            with self.subTest(extra=extra):
+                result = subprocess.run([sys.executable, str(GOALIE / "goalie.py"), "system", "setup", *extra],
+                                        input="", capture_output=True, encoding="utf-8")   # Windows の NUL は端末扱い
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(f"goalie system setup は{message}", result.stderr)
         # --dir を操作の前に書いても、無視せず断る。
         self.assertEqual(run("system", "--dir", "hub", "setup").returncode, 2)
         self.assertIn("usage: goalie system setup", self.okay("system", "setup", "--help"))
@@ -153,7 +152,7 @@ class DomainCliTests(unittest.TestCase):
     def test_modules_are_not_run_directly(self):
         # 手で動かす入口は goalie。直接動かすのは受け箱の runner と、初期設定・夜間メニュー・フックの入口だけ。
         direct = {path.name for path in GOALIE.glob("*.py") if '__name__ == "__main__"' in path.read_text(encoding="utf-8")}
-        self.assertEqual(direct, {"goalie.py", "runner.py", "setup_wizard.py", "nightly_menu.py", "discipline.py",
+        self.assertEqual(direct, {"goalie.py", "runner.py", "setup_wizard.py", "install.py", "nightly_menu.py", "discipline.py",
                                   "job_token.py"})
 
     def test_read_only_system_commands_do_not_write_bytecode(self):
