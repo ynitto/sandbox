@@ -11,7 +11,7 @@ const { PassThrough } = require("node:stream");
 const { spawn, spawnSync } = require("node:child_process");
 const {
   compareVersions, normalizeSource, installerEntry, newestInstaller, readSource, copyInstaller,
-  installScript, installArgs, installEnvironment, installability, Updater,
+  installScript, installArgs, installCommand, installEnvironment, installability, Updater,
 } = require("../src/update");
 const { parseArgs, publish } = require("../scripts/publish-update");
 
@@ -101,6 +101,16 @@ test("paths reach PowerShell through the environment, preserving Unicode and spa
   for (const value of Object.values(paths)) assert.ok(!script.includes(value));
 });
 
+test("cmd starts PowerShell with a console and within its command line limit", () => {
+  const { command, args, options } = installCommand({ pid: 4294967295, systemRoot: "C:\\Windows" });
+  assert.equal(command, "C:\\Windows\\System32\\cmd.exe");
+  // A detached PowerShell has no console and exits before it reads the script.
+  assert.ok(!options.detached);
+  assert.equal(options.windowsVerbatimArguments, true);
+  assert.match(args.at(-1), /^"start "" \/b "C:\\Windows\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe" [\w\s+/=-]+"$/);
+  assert.ok([command, ...args].join(" ").length < 8191);
+});
+
 test("only the installed Windows build can install", () => {
   assert.equal(installability({ platform: "win32", isPackaged: true, portable: false }).canInstall, true);
   assert.match(installability({ platform: "win32", isPackaged: true, portable: true }).reason, /ポータブル/);
@@ -168,11 +178,10 @@ test("install copies the installer, starts the detached script and quits", async
   await instance.check();
   assert.equal(await instance.install(), "0.22.0");
   assert.equal(fs.readFileSync(path.join(tmp, "clipit-update", "ClipIt Setup 0.22.0.exe"), "utf8"), "installer");
-  assert.match(calls.spawn[0].command, /powershell\.exe$/i);
-  assert.match(Buffer.from(calls.spawn[0].args.at(-1), "base64").toString("utf16le"), /--updated/);
-  assert.equal(calls.spawn[0].options.detached, true);
+  const expected = installCommand({ pid: 99 });
+  assert.equal(calls.spawn[0].command, expected.command);
+  assert.deepEqual(calls.spawn[0].args, expected.args);
   assert.equal(calls.spawn[0].options.windowsHide, true);
-  assert.deepEqual(calls.spawn[0].options.stdio, ["ignore", "pipe", "ignore"]);
   assert.ok(Object.values(calls.spawn[0].options.env).includes(path.join(tmp, "clipit-update", "ClipIt Setup 0.22.0.exe")));
   await new Promise((resolve) => setTimeout(resolve, 350));
   assert.equal(calls.quit, 1);
@@ -185,7 +194,7 @@ test("the app stays open if the updater fails before confirming readiness", asyn
   const tmp = tempDir();
   t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(tmp, { recursive: true, force: true }); });
   fs.writeFileSync(path.join(dir, "ClipIt Setup 0.22.0.exe"), "installer");
-  for (const event of ["error", "exit"]) {
+  for (const event of ["error", "close"]) {
     const { instance, calls } = updater(dir, { tmpdir: tmp, spawnFn: () => {
       const child = new EventEmitter();
       child.stdout = new PassThrough();
@@ -223,6 +232,33 @@ test("Windows: real hidden PowerShell waits for a process and logs installer fai
   assert.match(text, /running the installer/);
   assert.match(text, /installer exit code [1-9]/);
   assert.ok(fs.existsSync(installer));
+});
+
+// The updater must start from the real spawn options and outlive the app that started it. Running the
+// script directly (above) misses both: a detached PowerShell has no console and exits before the script.
+test("Windows: install() starts an updater that outlives the app and runs the installer", { skip: process.platform !== "win32", timeout: 60000 }, async (t) => {
+  const dir = tempDir();
+  const tmp = path.join(tempDir(), "山田 & 100%");
+  fs.mkdirSync(tmp);
+  t.after(() => { for (const target of [dir, path.dirname(tmp)]) fs.rmSync(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); });
+  fs.copyFileSync(process.execPath, path.join(dir, "ClipIt Setup 0.22.0.exe"));
+  const script = path.join(dir, "app.js");
+  fs.writeFileSync(script, `
+    const { Updater } = require(${JSON.stringify(require.resolve("../src/update"))});
+    const [source, tmpdir] = process.argv.slice(2);
+    const updater = new Updater({ version: "0.21.5", loadSource: () => source, isPackaged: true, tmpdir,
+      execPath: tmpdir + "\\\\missing.exe", quit: () => process.exit(0) });
+    updater.check({ manual: true }).then(() => updater.install()).catch((error) => { console.error(error); process.exit(3); });
+  `);
+  const app = spawn(process.execPath, [script, dir, tmp], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+  let stderr = "";
+  app.stderr.on("data", (chunk) => { stderr += chunk; });
+  const code = await new Promise((resolve) => app.once("exit", resolve));
+  const log = path.join(tmp, "clipit-update.log");
+  const read = () => { try { return fs.readFileSync(log, "utf8"); } catch { return ""; } };
+  assert.equal(code, 0, `${stderr}\n${read()}`);
+  for (let i = 0; i < 150 && !/installer exit code/.test(read()); i++) await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.match(read(), /running the installer[\s\S]*installer exit code [1-9]/);
 });
 
 test("the portable build finds the update but does not install it", async () => {
