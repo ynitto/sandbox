@@ -2812,7 +2812,7 @@ for name in sys.argv[5:]:
         self.assertEqual(code, 0)
         self.assertIn("1. 設定する", screen)
         self.assertFalse(run.call_args.args[0].read_only)
-        self.assertIn("2. ファイルを変えずに確認する", screen)
+        self.assertIn("2. 設定で変わる内容を見る（変更なし）", screen)
         _, screen, run = self.start_with(["9", "2"])
         self.assertIn(f"1 から {len(system_setup.MODES)} の番号", screen)
         self.assertTrue(run.call_args.args[0].args.check)
