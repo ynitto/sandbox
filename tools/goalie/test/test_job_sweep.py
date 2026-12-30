@@ -1,4 +1,4 @@
-"""job sweep の CLI と次回の回収を実物のバッチで確かめる。"""
+"""system jobs withdraw（以前の job sweep）の CLI と次回の回収を実物のバッチで確かめる。"""
 from contextlib import redirect_stdout, redirect_stderr
 from io import StringIO
 import unittest
@@ -24,7 +24,7 @@ class SweepTests(Base):
     def cli(self, *args):
         out, err = StringIO(), StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            code = goalie.main(["job", "sweep", "--dir", str(self.ws), *args])
+            code = goalie.main(["system", "jobs", "withdraw", "--dir", str(self.ws), *args])
         return code, out.getvalue(), err.getvalue()
 
     def pending(self, job):

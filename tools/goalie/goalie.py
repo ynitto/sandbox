@@ -7311,7 +7311,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--vault", help="設定する Vault のフォルダ（setup で必須）")
     p.set_defaults(func=cmd_vault)
 
-    p = sub.add_parser("run", help="毎分の段を固定の順で呼ぶ（vault import → derivatives → proposal → work cycle → job → vault export → vault today-sync）")
+    p = sub.add_parser("run", help="毎分の段を固定の順で呼ぶ（vault import → derivatives → proposal → work cycle → 受け箱の保守（system targets sync・system jobs export・notify-stuck）→ vault export → vault today-sync）")
     p.add_argument("--dir", required=True, help="ハブのフォルダ")
     p.add_argument("--outbox", help="同期 outbox（結果・提案・滞留の通知の書き出し先）")
     p.add_argument("--proposal-inbox", help="Teams の採否 JSON が届く同期フォルダ")

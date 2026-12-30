@@ -1,4 +1,4 @@
-"""job unstick: 動いていない取りかかり中の依頼を、人が確かめて閉じる。next と status は待ちの理由を出す。"""
+"""system jobs close（以前の job unstick）: 動いていない取りかかり中の依頼を、人が確かめて閉じる。next と system jobs show は待ちの理由を出す。"""
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import os
