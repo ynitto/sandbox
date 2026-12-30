@@ -494,6 +494,10 @@ class SetupWizardTests(unittest.TestCase):
                                 capture_output=True, encoding="utf-8", cwd=root)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("取り下げ候補: 0 件", result.stdout)
+        result = subprocess.run([sys.executable, str(installed / "goalie.py"), "job", "unstick", "--dir", str(root / "hub")],
+                                capture_output=True, encoding="utf-8", cwd=root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("結果の無い依頼はありません", result.stdout)
         assets = root / "tools/goalie/setup_assets/obsidian-agent"
         for name in (
             "ideas.base", "feed.base", "requests.base", "threads.base", "today.md",

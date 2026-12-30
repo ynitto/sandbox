@@ -876,6 +876,17 @@ def wait_result(
         )
 
 
+def _holder_destination(box: Path, state: str, path: Path, hub: str) -> "str | None":
+    """取りかかり中・振った後の依頼がふさいでいる振り先（正規化済み）。ふさがないなら None。"""
+    meta = job_meta(box, state, path.stem)
+    to = meta.get("to")
+    destination = norm(to) if to and valid_destination(to) and to != AUTO else None
+    if not to and path.exists():
+        stored = meta.get("handoff_target")
+        destination = norm(stored) if stored and valid_destination(stored) else hub
+    return destination
+
+
 def busy_targets(box: Path, hub: str | None, *, ignore: "set[str] | None" = None) -> "set[str]":
     """取りかかり中か、振ったまま終わっていない依頼の振り先。"""
     hub = norm(hub or box.parent)
@@ -884,15 +895,68 @@ def busy_targets(box: Path, hub: str | None, *, ignore: "set[str] | None" = None
         for path in (box / state).glob("*.md"):
             if ignore and path.stem in ignore:
                 continue
-            meta = job_meta(box, state, path.stem)
-            to = meta.get("to")
-            destination = norm(to) if to and valid_destination(to) and to != AUTO else None
-            if not to and path.exists():
-                stored = meta.get("handoff_target")
-                destination = norm(stored) if stored and valid_destination(stored) else hub
+            destination = _holder_destination(box, state, path, hub)
             if destination is not None:
                 out.add(destination)
     return out
+
+
+def queue_blockers(box: Path, hub: str | None = None, now: "float | None" = None) -> "list[dict]":
+    """結果の無い running / dispatched の依頼と、その後ろで順番を待つ pending の件数（読むだけ）。
+
+    取り出し・移動はしない。表示用に ID・状態・経過秒・結果不明の保留かどうかだけを返し、振り先のパスは返さない。
+    """
+    hub = norm(hub or box.parent)
+    now = time.time() if now is None else now
+    holders = []
+    for state in ("running", "dispatched"):
+        folder = box / state
+        for path in sorted(folder.glob("*.md")) if folder.is_dir() else []:
+            if (box / "results" / path.name).exists():
+                continue
+            try:
+                age = max(now - path.stat().st_mtime, 0)
+                destination = _holder_destination(box, state, path, hub)
+            except OSError:
+                continue
+            holders.append({"id": path.stem, "state": state, "destination": destination, "age": age,
+                            "held_unknown": (box / "held" / "unknown" / path.name).exists(), "waiting": 0})
+    busy = {row["destination"] for row in holders if row["destination"] is not None}
+    waiting: dict = {}
+    folder = box / "pending"
+    for path in folder.glob("*.md") if folder.is_dir() and busy else []:
+        to = job_meta(box, "pending", path.stem).get("to")
+        if to == AUTO or (to and not valid_destination(to)):
+            continue
+        destination = norm(to) if to else hub
+        if destination in busy:
+            waiting[destination] = waiting.get(destination, 0) + 1
+    for row in holders:
+        row["waiting"] = waiting.get(row["destination"], 0) if row["destination"] is not None else 0
+    return holders
+
+
+def age_text(seconds: float) -> str:
+    minutes = int(seconds // 60)
+    if minutes < 60:
+        return f"{minutes} 分"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} 時間 {minutes} 分" if minutes else f"{hours} 時間"
+
+
+BLOCKER_HINT_AGE = 600   # これより新しい取りかかりは、動いている途中とみなして待ちの案内に出さない
+
+
+def blocker_lines(box: Path, hub: str | None = None, now: "float | None" = None) -> "list[str]":
+    """pending を待たせている依頼の案内（人が読む用。ID・状態・経過だけで、本文と振り先のパスは出さない）。"""
+    lines = []
+    for row in queue_blockers(box, hub, now):
+        if not row["waiting"] or (row["age"] < BLOCKER_HINT_AGE and not row["held_unknown"]):
+            continue
+        note = "、結果不明で保留中" if row["held_unknown"] else ""
+        lines.append(f"pending の {row['waiting']} 件が、{row['state']} の依頼 {row['id']}"
+                     f"（経過 {age_text(row['age'])}{note}）の後ろで順番を待っています")
+    return lines
 
 
 def reject(box: Path, path: Path, why: str) -> None:
@@ -3485,6 +3549,15 @@ def cmd_prompt(args: argparse.Namespace) -> int:
 
 
 def print_next(args: argparse.Namespace, work_dir: Path, box: Path) -> None:
+    try:
+        lines = blocker_lines(box, str(work_dir.resolve()))
+    except OSError:
+        lines = []
+    if lines:
+        # 待つ間は何も出さないので、順番をふさいでいる依頼を先に知らせる。標準出力（アプリへの指示）には混ぜない。
+        for line in lines:
+            print(f"待機の理由: {line}。", file=sys.stderr)
+        print("待機の理由: 作業セッションが動いていなければ、人が goalie job unstick で確かめて片付けます。", file=sys.stderr)
     until = args.until if args.until else time.time() + args.stay
     chunk = args.chunk if args.chunk > 0 else max(until - time.time(), 0)
     base = self_command(args.python, work_dir, args.box)
@@ -4859,11 +4932,23 @@ def cmd_status(args: argparse.Namespace) -> int:
             to = meta.get("to") or meta.get("handoff_target") or (str(work_dir) if state in ("pending", "running", "dispatched") else "")
             details = engine_queue_status(box, state, box / state / f"{name}.md", meta)
             print(f"  {name}" + (f"  → {to}" if to else "") + (engine_status_text(details) if details else ""))
+    lines = blocker_lines(box, str(work_dir))
+    if lines:
+        print("待ちの理由:")
+        for line in lines:
+            print(f"  {line}")
+        print(f"  動いていなければ goalie job unstick --dir \"{work_dir}\" で確かめて片付けます")
     return EXIT_OK
 
 
 def cmd_sweep(args: argparse.Namespace) -> int:
     from job_sweep import command
+
+    return command(args)
+
+
+def cmd_unstick(args: argparse.Namespace) -> int:
+    from job_unstick import command
 
     return command(args)
 
@@ -5023,6 +5108,12 @@ def build_parser(prog: "str | None" = None) -> argparse.ArgumentParser:
     sweep.add_argument("--kind", choices=("auto", "posts-mark", "feed-triage"), default="auto")
     sweep.add_argument("--confirm", help="確認番号を指定して適用する")
     sweep.set_defaults(func=cmd_sweep)
+
+    unstick = sub.add_parser("unstick", help="動いていない取りかかり中・振った後の依頼を、確かめてから失敗として閉じる（人が使う。既定は一覧のみ）")
+    unstick.add_argument("--dir", required=True, help="ハブのフォルダ")
+    unstick.add_argument("--id", help="閉じる依頼の ID（一覧に出た ID）")
+    unstick.add_argument("--confirm", help="--id で出た確認番号を指定して閉じる")
+    unstick.set_defaults(func=cmd_unstick)
 
     stuck = sub.add_parser("detect-stuck", help="長時間残っている依頼の通知 JSON を同期 outbox に出す")
     common(stuck)

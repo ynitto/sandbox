@@ -35,7 +35,7 @@ DAG_TEMPLATES = HERE / "dags"
 DAG_TEMPLATE_FILES = ("agent-cycle.example.yaml", "agent-batch.example.yaml")
 GOALIE = HERE / "goalie.py"
 GOALIE_MODULES = (
-    "goalie.py", "system_setup.py", "runner.py", "job_sweep.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
+    "goalie.py", "system_setup.py", "runner.py", "job_sweep.py", "job_unstick.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
     "personal_ops.py", "posts.py", "posts_normalize.py", "posts_mark.py", "feed_events.py",
     "stages.py", "auto_update.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py", "knowledge_digest.py",
