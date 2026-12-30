@@ -117,6 +117,34 @@ class WorkspaceHooksTest(unittest.TestCase):
         self.assertTrue((box / "pending" / f"{ident}.md").exists())
         self.assertFalse((box / "running" / f"{ident}.md").exists())
 
+    def test_idle_next_mismatch_records_only_compared_paths_in_local_log(self):
+        box = self.ws / goalie.JOB_BOX
+        ident = runner.submit(box, "作業")
+        cwd = self.ws / "subdir"
+        cwd.mkdir()
+        script = Path(runner.__file__).resolve()
+        requested = "other"
+        command = f'python "{script}" next --dir {requested} --stay 3000'
+        deny = self.hook("shell", command, cwd=cwd)
+        self.assertEqual(deny["permissionDecision"], "deny")
+        self.assertIn("--dir がハブのパスと一致しません", deny["permissionDecisionReason"])
+        self.assertNotIn(str(self.ws), deny["permissionDecisionReason"])
+        self.assertNotIn("diagnostic", deny)
+        log = self.ws / ".goalie/hook.jsonl"
+        records = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        rec = next(row for row in records if row["decision"] == "deny")
+        self.assertEqual(rec["diagnostic"], {
+            "kind": "next_dir_mismatch", "cwd": str(cwd),
+            "requested_dir": requested, "resolved_dir": str((cwd / requested).resolve()),
+            "expected_hub": str(self.ws.resolve()), "cwd_source": "payload",
+        })
+        self.assertNotIn(command, json.dumps(rec))
+        self.assertIsNone(self.hook("shell", f'python "{script}" next --dir "{self.ws}" --stay 3000', cwd=cwd))
+        records = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        self.assertNotIn("diagnostic", next(row for row in reversed(records) if row["decision"] == "allow"))
+        self.assertTrue((box / "pending" / f"{ident}.md").exists())
+        self.assertFalse((box / "running" / f"{ident}.md").exists())
+
     def test_idle_next_rejects_linked_queue_with_reason(self):
         box = self.ws / goalie.JOB_BOX
         other = self.ws.parent / "other"

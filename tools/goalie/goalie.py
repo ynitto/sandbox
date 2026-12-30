@@ -4409,7 +4409,7 @@ def kind_of(name: str, args: dict) -> str:
     return "other"
 
 
-def evaluation_job_command(d: Path, cwd: Path, command: str, inflight: dict, *, workspace=False, reason=None, hook_script=None) -> bool:
+def evaluation_job_command(d: Path, cwd: Path, command: str, inflight: dict, *, workspace=False, reason=None, hook_script=None, diagnostic=None) -> bool:
     # 受け箱の実行ファイルと目標内の引数だけを許す。
     # 診断には固定された理由だけを返す。コマンド本文や個人情報は転記しない。
     def refuse(message):
@@ -4462,7 +4462,20 @@ def evaluation_job_command(d: Path, cwd: Path, command: str, inflight: dict, *, 
         if key in args:
             return refuse("引数が重複しています")
         args[key] = value
-    if "--dir" not in args or (cwd / args.pop("--dir")).resolve() != d.resolve():
+    requested = args.pop("--dir", None)
+    actual_dir = (cwd / requested).resolve() if requested is not None else None
+    expected_dir = d.resolve()
+    if actual_dir != expected_dir:
+        # Compare the exact values used by the guard, without exposing them in
+        # Copilot's response or collecting the full command (which may contain tokens).
+        if diagnostic is not None and workspace and action == "next":
+            diagnostic.update({
+                "kind": "next_dir_mismatch",
+                "cwd": str(cwd)[:2048],
+                "requested_dir": requested[:2048] if requested is not None else None,
+                "resolved_dir": str(actual_dir)[:2048] if actual_dir is not None else None,
+                "expected_hub": str(expected_dir)[:2048],
+            })
         return refuse("--dir がハブのパスと一致しません")
     box = d.resolve() / JOB_BOX
     box_arg = args.pop("--box", str(box))
@@ -4767,8 +4780,8 @@ def check_workspace_path(ws: Path, work: "Path | None", cwd: Path, raw: str,
 
 
 def decide_workspace(ws: Path, cwd: Path, payload: dict, state: "dict | None", policy: dict,
-                     work: "Path | None") -> "str | None":
-    return _decide(ws, cwd, payload, state or {}, policy, workspace=True, work=work)
+                     work: "Path | None", *, diagnostic=None) -> "str | None":
+    return _decide(ws, cwd, payload, state or {}, policy, workspace=True, work=work, diagnostic=diagnostic)
 
 
 def git_url_host(url: str) -> str | None:
@@ -5088,7 +5101,7 @@ def git_push_guard(command: str, cwd: Path, tools: dict, *, _unsafe: bool = Fals
 
 
 def _decide(d: Path, cwd: Path, payload: dict, state: dict, policy: dict, *,
-            workspace: bool = False, work: "Path | None" = None) -> "str | None":
+            workspace: bool = False, work: "Path | None" = None, diagnostic=None) -> "str | None":
     tools = policy.get("tools") or {}
     name = str(payload.get("toolName") or payload.get("tool_name") or payload.get("toolname") or "")
     args = tool_args(payload)
@@ -5112,7 +5125,7 @@ def _decide(d: Path, cwd: Path, payload: dict, state: dict, policy: dict, *,
                 reason = []
                 if tools.get("shell") == "deny":
                     reason.append("policy.json の tools.shell が deny です")
-                elif (evaluation_job_command(d, cwd, command, {}, workspace=True, reason=reason)
+                elif (evaluation_job_command(d, cwd, command, {}, workspace=True, reason=reason, diagnostic=diagnostic)
                       or bound_hub_search(d, cwd, command, payload)):
                     return None
                 if reason and re.search(r'(?:runner\.py"?|goalie\.py"?\s+job)\s+next(?:\s|$)', command):
@@ -5260,13 +5273,14 @@ def permission_hook(a, payload: dict) -> str:
         return ""                                # 目標のフォルダの外では権限制御しない
     ts = now_ts()
     work = state = None
+    diagnostic = {}
     try:
         if ws is not None:
             work = running_work(ws)
             state = load_work_state(work) if work else None
             if state is None:
                 work = None
-            why = decide_workspace(ws, cwd, payload, state, load_policy(ws), work)
+            why = decide_workspace(ws, cwd, payload, state, load_policy(ws), work, diagnostic=diagnostic)
         else:
             state = load_state(d)
             why = decide(d, cwd, payload, state, load_policy(d))
@@ -5281,8 +5295,11 @@ def permission_hook(a, payload: dict) -> str:
     try:
         log_dir = (work or ws / WORK) if ws is not None else work_path(d)
         with (log_dir / "hook.jsonl").open("a", encoding="utf-8") as f:
-            f.write(json.dumps({"at": iso(ts), "tool": name, "decision": "deny" if why else "allow",
-                                "why": why or ""}, ensure_ascii=False) + "\n")
+            record = {"at": iso(ts), "tool": name, "decision": "deny" if why else "allow", "why": why or ""}
+            if why and diagnostic:
+                diagnostic["cwd_source"] = "payload" if payload.get("cwd") else "process"
+                record["diagnostic"] = diagnostic
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
             if audit:
                 f.write(json.dumps({"at": iso(ts), "tool": name, "decision": "would_deny", "why": audit},
                                    ensure_ascii=False) + "\n")
