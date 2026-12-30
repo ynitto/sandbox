@@ -732,6 +732,33 @@ class PostsTests(unittest.TestCase):
         self.assertEqual(self.load()[0], [])
         self.assertTrue(self.load()[1])
 
+    def test_html_comment_internal_code_is_not_a_fence_or_post_boundary(self):
+        original = self.comment_note(self.public, "notes.md", [
+            ("最初", {"id": "one"}, "本文\n<!-- 普通のコメント\n```md\n## 偽の見出し\nid: fake\nauthor: text\n-->\n本文の続き"),
+            ("次", {"id": "two"}, "次の本文"),
+        ], count=False)
+        before = original.read_bytes()
+        items, warnings = self.load()
+        self.assertEqual(warnings, [])
+        self.assertEqual({item["external_id"] for item in items}, {"one", "two"})
+        self.assertIn("```md", next(item["body"] for item in items if item["external_id"] == "one"))
+        self.assertEqual(original.read_bytes(), before)
+        self.assertEqual(posts.inventory(self.hub)["posts"], 2)
+
+    def test_nested_post_inside_ordinary_comment_holds_and_keeps_private_guard(self):
+        post_file(self.public, "old.md", id="private")
+        path = self.comment_note(self.public, "nested.md", [
+            ("親", {"id": "one"}, "本文"),
+            ("私信", {"id": "private", "share": "private"}, "秘密"),
+        ], count=False)
+        text = path.read_text(encoding="utf-8").replace("# 私信", "<!-- comment\n```md\n# 私信")
+        path.write_text(text, encoding="utf-8")
+        items, warnings = self.load()
+        self.assertEqual(items, [])
+        self.assertTrue(any(w["kind"] == "fields" for w in warnings))
+        self.assertTrue(any(w["kind"] == "misplaced" and w["identity"] == "teams:general:private" for w in warnings))
+        self.assertNotIn("秘密", json.dumps(warnings, ensure_ascii=False))
+
     def test_comment_posts_duplicate_identity_and_share_cannot_leak(self):
         for ident in ("a", "b", "c"):
             post_file(self.public, ident + ".md", id=ident)
