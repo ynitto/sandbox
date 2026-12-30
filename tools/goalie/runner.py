@@ -2565,7 +2565,7 @@ def _judge_work(data: dict, status: str, report: str, artifacts: list, box: "Pat
         # ウィザードで明示登録した版と一致しない検査は動かさず、不合格にする（通過にしない）。
         # 設定の問題なので直させ直しても通らない。やり直しの回数は使わずに終える
         data["outcome"] = "failed"
-        data["check"] = f"不合格（実行せず。setup_wizard.py の「検査・設定コマンドを承認・登録する」で登録するか、targets.json の検査の設定を直してください: {blocked}）"
+        data["check"] = f"不合格（実行せず。goalie system setup の「検査・設定コマンドを承認・登録する」で登録するか、targets.json の検査の設定を直してください: {blocked}）"
         data["check_output"] = ""
         return ""
     if passed:

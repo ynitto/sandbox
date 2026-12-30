@@ -103,7 +103,7 @@ def pull(repo: Path) -> None:
     # ローカルだけが先に進んでいる場合も pull は成功する。
     if after != git("rev-parse", "@{upstream}"):
         raise ValueError("更新元に追跡先と異なるコミットがあります")
-    git("ls-files", "--error-unmatch", "tools/goalie/auto_update.py", "tools/goalie/setup_wizard.py")
+    git("ls-files", "--error-unmatch", "tools/goalie/auto_update.py", "tools/goalie/system_setup.py")
     print(f"auto_update: {before[:12].decode()} → {after[:12].decode()}", file=sys.stderr)
 
 
@@ -135,15 +135,15 @@ def main(argv: list[str]) -> int:
 
 
 def apply_update(directory: str) -> int:
-    import setup_wizard
+    import system_setup
 
     hub = Path(directory)
     # 別プロセスで設定を読み直すので、pull の間に書き換えられていないかもう一度照合する。
     settings, _ = pinned_settings(hub)
-    if setup_wizard.REPO != Path(settings["update_source"]).resolve():
+    if system_setup.REPO != Path(settings["update_source"]).resolve():
         raise ValueError("初期設定に使った clone と一致しません")
-    options = setup_wizard.Options(yes=True, hub=str(hub), obsidian_vault=settings["update_vault"],
+    options = system_setup.Options(yes=True, hub=str(hub), obsidian_vault=settings["update_vault"],
                                    dagu_dir=settings["dagu"], external_skills=(), pin_source=False)
-    wizard = setup_wizard.Wizard(options)
-    wizard.local_skills = [name for name in setup_wizard.LOCAL_SKILLS if name in settings["local_skills"]]
+    wizard = system_setup.Wizard(options)
+    wizard.local_skills = [name for name in system_setup.LOCAL_SKILLS if name in settings["local_skills"]]
     return wizard.run()

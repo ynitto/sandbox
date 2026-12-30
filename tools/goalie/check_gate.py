@@ -758,7 +758,7 @@ def verify_configured(box: Path, key: str, spec: dict) -> dict:
     """
     entry = find_configured(box, key)
     if entry is None:
-        raise GateError("ウィザードで明示登録されていません（setup_wizard.py の「検査・設定コマンドを承認・登録する」で登録します）", "unregistered")
+        raise GateError("ウィザードで明示登録されていません（goalie system setup の「検査・設定コマンドを承認・登録する」で登録します）", "unregistered")
     problem = _registration_problem(entry)
     if problem:
         raise GateError(f"{problem}（ウィザードで登録し直します）", "registration-invalid")

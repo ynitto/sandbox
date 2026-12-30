@@ -406,17 +406,17 @@ def sources_line(block, *, doctor: bool = False) -> str:
     if state == "unset":
         if doctor:
             return ("共有する取得元：未登録（すべて非共有として扱います）。"
-                    "共有したい取得元は初期設定ウィザードの「Teams・メールの読み込み」で登録してください。"
-                    "すべて非共有のままでよければ、ウィザードを対話で開いて保存を確定すると記録され、"
+                    "共有したい取得元は goalie system setup の「Teams・メールの読み込み」で登録してください。"
+                    "すべて非共有のままでよければ、goalie system setup を対話で開いて保存を確定すると記録され、"
                     "この警告は出なくなります（Teams・メールの読み込みを使っていない場合は対応不要です）")
         return ("共有する取得元：未登録（すべて非共有として扱います）。"
-                "共有したい取得元はウィザードの「Teams・メールの読み込み」で登録してください。"
+                "共有したい取得元は goalie system setup の「Teams・メールの読み込み」で登録してください。"
                 "このまま保存を確定すると「すべて非共有」として記録され、警告は出なくなります")
     if state == "empty":
         return "共有する取得元：登録なし（すべて非共有として記録済み。共有の置き場の投稿も非共有で処理します）"
     if state == "invalid":
         return ("共有する取得元：登録エラーです。共有としては扱いません。"
-                "ウィザードの「Teams・メールの読み込み」で共有区分を直してください")
+                "goalie system setup の「Teams・メールの読み込み」で共有区分を直してください")
     registered = "、".join(f"{key}={'共有可' if value == 'public' else '非共有'}"
                           for key, value in read_sources(block).items())
     return registered + "（未登録は非共有、チャット・DM・会議は非共有固定）"
@@ -1888,7 +1888,7 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
             "path": str(Path(hub).resolve() / CONFIG), "post": "", "kind": "sources_unset",
             "identity": "posts.sources", "heartbeat_only": True,
             "reason": "共有する取得元が未登録のため、すべて非共有として扱います。"
-                      "共有したい取得元は初期設定ウィザードの「Teams・メールの読み込み」で登録してください",
+                      "共有したい取得元は goalie system setup の「Teams・メールの読み込み」で登録してください",
         })
     # 本文は複製せず、過去に確認した版より古い投稿を欠落と同様に扱う。
     import runner
@@ -2086,7 +2086,7 @@ def retire_missing_scopes(hub: Path, selected: dict) -> int:
         ledger = runner.read_export_json(path)
         candidates, active_missing = _scope_candidates(hub, ledger)
         if any(candidates.get(key) != parts for key, parts in selected.items()):
-            raise ValueError("監視解除の候補が変わりました。設定ウィザードで確認し直してください")
+            raise ValueError("監視解除の候補が変わりました。goalie system setup で確認し直してください")
         for key in selected:
             ledger["sources"].pop(key)
         # 同じ source/scope の別ルートに欠落が残る場合は、その警告を消さない。
@@ -2865,7 +2865,7 @@ def main(argv: list[str] | None = None) -> int:
         settings = _read_settings(Path(args.dir))
         legacy = isinstance(settings, dict) and "intake" in settings
         if legacy:
-            print("旧設定 intake が未移行です。初期設定ウィザードを再実行してください。",
+            print("旧設定 intake が未移行です。goalie system setup を再実行してください。",
                   file=sys.stderr if args.command == "list" else sys.stdout)
         items, warnings = load(Path(args.dir))
         if args.command == "list":

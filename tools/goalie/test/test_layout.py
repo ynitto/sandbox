@@ -117,15 +117,15 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(self.run_goalie()[0], 0)
 
     def test_wizard_refuses_unknown_marker_without_moving_files(self):
-        import setup_wizard
+        import system_setup
         self.install()
         self.migrate()
         marker = self.ws / layout.WORK / layout.MARKER
         marker.write_text('{"version":3}', encoding="utf-8")
-        with patch.object(setup_wizard, "ask_path", return_value=self.ws), \
+        with patch.object(system_setup, "ask_path", return_value=self.ws), \
                 patch("builtins.input", side_effect=AssertionError("must not offer migration")), \
                 contextlib.redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(setup_wizard.migrate_layout(setup_wizard.Options()), 1)
+            self.assertEqual(system_setup.migrate_layout(system_setup.Options()), 1)
         self.assertIn("layout.json", err.getvalue())
         self.assertTrue(layout.new_path(self.ws, "obsidian.json").exists())
         self.assertFalse(layout.old_path(self.ws, "obsidian.json").exists())
@@ -261,7 +261,7 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
 
     def test_wizard_migrate_menu_backs_up_and_moves(self):
-        import setup_wizard
+        import system_setup
         from wizard_options import parse
 
         self.install()
@@ -270,7 +270,7 @@ class LayoutTests(unittest.TestCase):
         out = io.StringIO()
         with patch("builtins.input", side_effect=lambda prompt="": next(answers)), \
                 patch.object(layout, "lock_held", return_value=False), contextlib.redirect_stdout(out):
-            code = setup_wizard.migrate_layout(parse([]))
+            code = system_setup.migrate_layout(parse([]))
         self.assertEqual(code, 0, out.getvalue())
         self.assertTrue(layout.migrated(self.ws))
         self.assertIn(".goalie/obsidian.json → .goalie/config/obsidian.json", out.getvalue())
@@ -282,7 +282,7 @@ class LayoutTests(unittest.TestCase):
         answers = iter([str(self.ws), "n"])
         with patch("builtins.input", side_effect=lambda prompt="": next(answers)), \
                 patch.object(layout, "lock_held", return_value=False), contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(setup_wizard.migrate_layout(parse([])), 130)
+            self.assertEqual(system_setup.migrate_layout(parse([])), 130)
         self.assertTrue(layout.migrated(self.ws))
 
 

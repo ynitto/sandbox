@@ -13,7 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import goalie
-import setup_wizard
+import system_setup
 
 
 class GuardAssertions:
@@ -210,7 +210,7 @@ class GitRemoteTests(GuardAssertions, unittest.TestCase):
 
     def test_wizard_routine_policy(self):
         wizard = SimpleNamespace(box=self.root / "box", home=self.root / "home")
-        make_policy = setup_wizard.Wizard.routine_policy
+        make_policy = system_setup.Wizard.routine_policy
         self.assertEqual(make_policy(wizard, self.repo)["tools"], {"git_push_hosts": ["github.com"]})
         self.assertNotIn("tools", make_policy(wizard, self.root))
         self.git("remote", "set-url", "--push", "origin", "https://push.example/x.git")

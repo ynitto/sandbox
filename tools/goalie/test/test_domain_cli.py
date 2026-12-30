@@ -133,9 +133,22 @@ class DomainCliTests(unittest.TestCase):
                     goalie.main([*name.split(), "--help"])
                 [parser] = seen
                 self.assertEqual(parser.prog, f"goalie {name}".strip())
-                if name.strip() not in {"policy ack", "posts format"}:
+                if name.strip() not in {"policy ack", "posts format", "system setup"}:
                     self.assertIn("--dir", parser.format_help())
                 self.assertEqual([action.dest for action in parser._actions if not action.help], [])
+
+    def test_system_setup_takes_no_arguments_and_needs_a_terminal(self):
+        for entry in (["goalie.py", "system", "setup"], ["setup_wizard.py"]):
+            for extra, message in ((["--dir", "hub"], "オプションを取りません"), (["--yes"], "オプションを取りません"),
+                                   ([], "端末で起動してください")):
+                with self.subTest(entry=entry, extra=extra):
+                    result = subprocess.run([sys.executable, str(GOALIE / entry[0]), *entry[1:], *extra],
+                                            stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8")
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(f"goalie system setup は{message}", result.stderr)
+        # --dir を操作の前に書いても、無視せず断る。
+        self.assertEqual(run("system", "--dir", "hub", "setup").returncode, 2)
+        self.assertIn("usage: goalie system setup", self.okay("system", "setup", "--help"))
 
     def test_modules_are_not_run_directly(self):
         # 手で動かす入口は goalie。直接動かすのは受け箱の runner と、初期設定・夜間メニュー・フックの入口だけ。
@@ -153,8 +166,8 @@ class DomainCliTests(unittest.TestCase):
             self.assertFalse((tool / "__pycache__").exists())
 
     def test_current_guides_dags_and_diagrams_do_not_call_retired_commands(self):
-        import setup_wizard
-        retired = "|".join(setup_wizard.OLD_COMMANDS)
+        import system_setup
+        retired = "|".join(system_setup.OLD_COMMANDS)
         # 文書・図・DAG 例の「goalie.py harvest」「goalie intake」「"goalie.py"\n- "cycle"」の形を見る。
         call = re.compile(rf"""goalie(?:\.py)?["']?(?:\s+|,\s*|\s*\n\s*-\s*)["']?(?:{retired})(?![\w-])""")
         docs = GOALIE.parents[1] / "docs/guides"
@@ -170,7 +183,7 @@ class DomainCliTests(unittest.TestCase):
                     found.append(f"{path}: {match[0]!r}")
         self.assertEqual(found, [])
         for path in GOALIE.glob("dags/*.yaml"):
-            self.assertEqual(setup_wizard.legacy_dag_text(path.read_text(encoding="utf-8")), "", path.name)
+            self.assertEqual(system_setup.legacy_dag_text(path.read_text(encoding="utf-8")), "", path.name)
 
     def test_knowledge_and_mark_arguments(self):
         import domain_cli

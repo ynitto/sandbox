@@ -14,7 +14,7 @@ import posts
 import layout
 import stages
 import wiki_migration as wm
-import setup_wizard
+import system_setup
 
 
 class WikiMigrationTests(unittest.TestCase):
@@ -353,10 +353,10 @@ class WikiMigrationTests(unittest.TestCase):
         self.assertFalse(target.exists())
 
     def test_wizard_start_menu_switches_backend(self):
-        with patch.object(setup_wizard, "setup_home", return_value=self.home), \
-             patch.object(setup_wizard, "interactive", return_value=True), \
+        with patch.object(system_setup, "setup_home", return_value=self.home), \
+             patch.object(system_setup, "interactive", return_value=True), \
              patch("builtins.input", side_effect=["5", str(self.hub), "new-wiki", "", "y", "y"]):
-            self.assertEqual(setup_wizard.start(), 0)
+            self.assertEqual(system_setup.start(), 0)
         registry = self.json(self.registry)
         self.assertEqual(registry["skill_configs"]["wiki-use"]["backend"], "obsidian")
         self.assertEqual(registry["skill_configs"]["obsidian-use"]["wiki_dir"], "new-wiki")
@@ -377,9 +377,9 @@ class WikiMigrationTests(unittest.TestCase):
         self.assertFalse(wm.active(self.hub))
 
     def test_wizard_cancel_does_not_copy(self):
-        with patch.object(setup_wizard, "setup_home", return_value=self.home), \
+        with patch.object(system_setup, "setup_home", return_value=self.home), \
              patch("builtins.input", side_effect=[str(self.hub), "notes/wiki", "2", "y", "n"]):
-            self.assertEqual(setup_wizard.migrate_wiki(setup_wizard.Options()), 130)
+            self.assertEqual(system_setup.migrate_wiki(system_setup.Options()), 130)
         self.assertFalse((self.vault / "notes/wiki").exists())
 
 

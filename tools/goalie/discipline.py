@@ -74,7 +74,7 @@ def write_json(path: Path, data) -> None:
 def default_state() -> Path:
     if os.environ.get("GOALIE_HOOK_HOME"):
         return Path(os.environ["GOALIE_HOOK_HOME"])
-    # setup_wizard.discipline_state と同じく、稼働中の作法プロファイル・台帳・job 印を
+    # system_setup.discipline_state と同じく、稼働中の作法プロファイル・台帳・job 印を
     # 分断しない。旧配置や明示した状態フォルダを無視すると作法ガードが外れ得る。
     if os.environ.get("HOOKPACK_HOME"):
         return Path(os.environ["HOOKPACK_HOME"])
@@ -650,6 +650,24 @@ def invoked(command: str, pattern: str) -> tuple[re.Match, str] | None:
     return None
 
 
+SETUP_MODULE = re.compile(
+    r"""\b(?:python[\d.]*w?|py)(?:\.exe)?["']?\s+(?:-\S+\s+)*?"""
+    r"""(?:-m\s*["']?(?:(?:setup_wizard|system_setup)\b|goalie["']?\s+["']?system["']?\s+["']?setup\b)"""
+    r"""|-c\s.*?\b(?:setup_wizard|system_setup)\b)""", re.I | re.S)
+
+
+def runs_setup(command: str) -> bool:
+    """初期設定（goalie system setup）を起こすコマンドか。引数や文に名前が出ただけのものは数えない。"""
+    for segment, start, _ in programs(command):
+        words = [value.lower() for value, _, _ in tokens(segment[start:])]
+        name = basename(words[0]) if words else ""
+        if name in ("setup_wizard.py", "system_setup.py"):
+            return True
+        if name in ("goalie", "goalie.py", "goalie.cmd") and words[1:3] == ["system", "setup"]:
+            return True
+    return any(SETUP_MODULE.search(segment) for segment in split_segments(command))
+
+
 # ---------------------------------------------------------------- G0
 # 台帳・job 印・設定を、ツールで書き換えさせない。ここは作法の「うっかり」を止める柵で、
 # 任意のコードを実行できる相手への防壁ではない。それでも、よくある迂回（~・環境変数・相対パス・cd・
@@ -721,7 +739,7 @@ def g0(state: Path, cwd: Path, name: str, args: dict) -> str | None:
     if is_shell(name, args):
         command = expand(command_of(args)[:SHELL_MAX])
         # ウィザードは人が実行する。ツールから再実行できると、自動更新の出所の記録を書き換えられる。
-        if invoked(command, re.compile(r"setup_wizard\.py", re.I)):
+        if runs_setup(command):
             return "初期設定ウィザードは人が実行します（自動更新の出所の記録をツールで書き換えないため）。"
         text = flat(command)
         if (any(root in text for root in roots) or G0_MARKERS.search(command) or inside(cwd, roots)

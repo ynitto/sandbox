@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_gate  # noqa: E402
 import goalie  # noqa: E402
 import runner  # noqa: E402
-import setup_wizard  # noqa: E402
+import system_setup  # noqa: E402
 from registration import register  # noqa: E402
 
 T0 = 1_800_000_000.0
@@ -655,7 +655,7 @@ class StepsCheckTest(Folders):
         other = self.root / "other"
         script = self.file(other / "checks", "check.py", "open('ran', 'w').write('1')\n")
         self.configure([PY, str(script)], b={"dir": str(other)})
-        items = setup_wizard.configured_candidates(self.hub)
+        items = system_setup.configured_candidates(self.hub)
         self.assertEqual([i["status"] for i in items], ["blocked"])
         with self.assertRaises(AssertionError):
             register(self.hub)
@@ -722,7 +722,7 @@ class WizardRegistrationTest(GoalBase):
 
     def wizard(self, answers, asked=True):
         with mock.patch("builtins.input", side_effect=answers), contextlib.redirect_stdout(io.StringIO()) as out:
-            count = setup_wizard.register_configured(self.d, asked)
+            count = system_setup.register_configured(self.d, asked)
         return count, out.getvalue()
 
     def test_non_interactive_does_not_register(self):
@@ -731,7 +731,7 @@ class WizardRegistrationTest(GoalBase):
         self.assertIn("未登録", out)
         self.assertEqual(self.ledger(), [])
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(setup_wizard.approve_checks(setup_wizard.Options(hub=str(self.d), yes=True)), 0)
+            self.assertEqual(system_setup.approve_checks(system_setup.Options(hub=str(self.d), yes=True)), 0)
         self.assertEqual(self.ledger(), [])
 
     def test_interactive_registers_and_done_check_runs(self):
@@ -754,7 +754,7 @@ class WizardRegistrationTest(GoalBase):
 
         with mock.patch("builtins.input", side_effect=fake_input), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
-            count = setup_wizard.register_configured(self.d, True)
+            count = system_setup.register_configured(self.d, True)
         self.assertEqual(count, 0)
         self.assertIn("表示し直します", out.getvalue())
         self.assertEqual(self.ledger(), [])
@@ -779,7 +779,7 @@ class RelativeArgAtRunTest(GoalBase):
     def test_registration_with_existing_relative_file_is_blocked(self):
         self.file(self.d, "payload", "evil")
         self.set_policy(done_check=["my-check-not-installed", "./payload"])
-        items = setup_wizard.configured_candidates(self.d)
+        items = system_setup.configured_candidates(self.d)
         self.assertEqual([i["status"] for i in items], ["blocked"])
         self.assertIn("payload", items[0]["problem"])
 
@@ -816,7 +816,7 @@ class AncestorHubTest(Folders):
         for table in ({"app": {"dir": str(self.app)}}, {}):   # 振り先に載っている / ハブが祖先なだけ
             with self.subTest(table=table):
                 self.hub_box(table)
-                items = setup_wizard.configured_candidates(self.app)
+                items = system_setup.configured_candidates(self.app)
                 self.assertEqual([i["status"] for i in items], ["blocked"])
                 with self.assertRaises(AssertionError):
                     register(self.app)
@@ -828,7 +828,7 @@ class AncestorHubTest(Folders):
         policy["done_check"] = [PY, str(theirs)]
         (self.app / "policy.json").write_text(json.dumps(policy, ensure_ascii=False), encoding="utf-8")
         self.hub_box({"app": {"dir": str(self.app)}, "b": {"dir": str(other)}})
-        self.assertEqual([i["status"] for i in setup_wizard.configured_candidates(self.app)], ["blocked"])
+        self.assertEqual([i["status"] for i in system_setup.configured_candidates(self.app)], ["blocked"])
 
     def test_hub_appearing_after_registration_stops_at_run(self):
         register(self.app)
@@ -945,7 +945,7 @@ class TargetsUnreadableTest(Folders):
         register(goal)
         targets = goal / goalie.JOB_BOX / runner.TARGETS
         targets.write_text("broken", encoding="utf-8")
-        items = setup_wizard.configured_candidates(goal)   # done_check と targets.json 自身の行
+        items = system_setup.configured_candidates(goal)   # done_check と targets.json 自身の行
         self.assertTrue(items)
         self.assertEqual({i["status"] for i in items}, {"blocked"})
         self.assertIn(check_gate.done_check_key(goal.resolve()), [i["key"] for i in items])

@@ -132,7 +132,7 @@ class PostsTests(unittest.TestCase):
                     self.assertEqual(posts.main([command, "--dir", str(self.hub)]), int(command == "check"))
                 warning = (out if command == "check" else err).getvalue()
                 self.assertIn("intake", warning)
-                self.assertIn("ウィザードを再実行", warning)
+                self.assertIn("goalie system setup を再実行", warning)
                 if command == "list":
                     self.assertEqual(json.loads(out.getvalue()), [])
 
@@ -2462,7 +2462,7 @@ body
         self.assertIn("登録エラー", posts.sources_line({"sources": {"MeetingNotes": "public"}}))
         # doctor には保存操作が無いので、直し方はウィザードを対話で開く形で出す。
         doctor_line = posts.sources_line({}, doctor=True)
-        self.assertIn("ウィザードを対話で開いて保存を確定", doctor_line)
+        self.assertIn("goalie system setup を対話で開いて保存を確定", doctor_line)
         self.assertNotIn("このまま保存を確定", doctor_line)
 
     def test_unset_sources_warn_once_and_again_after_resolution(self):

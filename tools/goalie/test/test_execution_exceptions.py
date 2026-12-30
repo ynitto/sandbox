@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import check_gate  # noqa: E402
 import execution_exceptions as ee  # noqa: E402
 import runner as job  # noqa: E402
-import setup_wizard  # noqa: E402
+import system_setup  # noqa: E402
 
 NOW = datetime(2026, 12, 27, tzinfo=timezone.utc)
 SEVEN = "- [ ] 例外登録を申請する（7 日）"
@@ -172,16 +172,16 @@ class ExecutionExceptionsTest(unittest.TestCase):
         self.block()
         self.check_in_note()
         self.sync()
-        with mock.patch.object(setup_wizard, "check_candidates",
+        with mock.patch.object(system_setup, "check_candidates",
                                return_value=[{"machine": "secret-machine", "target": "app",
                                               "proposal": self.proposal(), "checks": {}, "problems": []}]):
-            with mock.patch.object(setup_wizard, "interactive", return_value=True), \
+            with mock.patch.object(system_setup, "interactive", return_value=True), \
                     mock.patch("builtins.input", return_value="y") as asked:
-                setup_wizard.review_exceptions(self.hub, self.box, setup_wizard.Options(yes=True))
+                system_setup.review_exceptions(self.hub, self.box, system_setup.Options(yes=True))
             asked.assert_not_called()
-            with mock.patch.object(setup_wizard, "interactive", return_value=False), \
+            with mock.patch.object(system_setup, "interactive", return_value=False), \
                     mock.patch("builtins.input", return_value="y") as asked:
-                setup_wizard.review_exceptions(self.hub, self.box, setup_wizard.Options())
+                system_setup.review_exceptions(self.hub, self.box, system_setup.Options())
             asked.assert_not_called()
         self.assertEqual(check_gate.load_approvals(self.box), [])
         self.assertEqual(len(ee.pending_requests(self.box)), 1)
@@ -192,11 +192,11 @@ class ExecutionExceptionsTest(unittest.TestCase):
         self.sync()
         candidates = lambda box: [{"machine": "secret-machine", "target": "app",  # noqa: E731
                                    "proposal": self.proposal(), "checks": {}, "problems": []}]
-        with mock.patch.object(setup_wizard, "check_candidates", side_effect=candidates), \
-                mock.patch.object(setup_wizard, "interactive", return_value=True), \
+        with mock.patch.object(system_setup, "check_candidates", side_effect=candidates), \
+                mock.patch.object(system_setup, "interactive", return_value=True), \
                 mock.patch("builtins.input", side_effect=["y", "n"]), \
                 mock.patch("builtins.print") as printed:
-            setup_wizard.review_exceptions(self.hub, self.box, setup_wizard.Options())
+            system_setup.review_exceptions(self.hub, self.box, system_setup.Options())
         shown = "\n".join(str(c.args[0]) for c in printed.call_args_list if c.args)
         for word in ("対象", "コード一式の指紋", "許可規則 check-py", "期限: 7 日", "理由"):
             self.assertIn(word, shown)
@@ -216,10 +216,10 @@ class ExecutionExceptionsTest(unittest.TestCase):
             return [{"machine": "secret-machine", "target": "app", "proposal": self.proposal(),
                      "checks": {}, "problems": []}]
 
-        with mock.patch.object(setup_wizard, "check_candidates", side_effect=candidates), \
-                mock.patch.object(setup_wizard, "interactive", return_value=True), \
+        with mock.patch.object(system_setup, "check_candidates", side_effect=candidates), \
+                mock.patch.object(system_setup, "interactive", return_value=True), \
                 mock.patch("builtins.input", return_value="y"), mock.patch("builtins.print"):
-            setup_wizard.review_exceptions(self.hub, self.box, setup_wizard.Options())
+            system_setup.review_exceptions(self.hub, self.box, system_setup.Options())
         self.assertEqual(check_gate.load_approvals(self.box), [])
         self.assertEqual(ee.pending_requests(self.box), [])   # 新しい確認に戻る
 
@@ -343,10 +343,10 @@ class ExecutionExceptionsTest(unittest.TestCase):
             return [{"machine": "secret-machine", "target": "app", "proposal": self.proposal(),
                      "checks": {}, "problems": []}]
 
-        with mock.patch.object(setup_wizard, "check_candidates", side_effect=candidates), \
-                mock.patch.object(setup_wizard, "interactive", return_value=True), \
+        with mock.patch.object(system_setup, "check_candidates", side_effect=candidates), \
+                mock.patch.object(system_setup, "interactive", return_value=True), \
                 mock.patch("builtins.input", return_value="y"), mock.patch("builtins.print") as printed:
-            setup_wizard.review_exceptions(self.hub, self.box, setup_wizard.Options())
+            system_setup.review_exceptions(self.hub, self.box, system_setup.Options())
         shown = "\n".join(str(c.args[0]) for c in printed.call_args_list if c.args)
         self.assertIn("登録しませんでした", shown)
         self.assertEqual(check_gate.load_approvals(self.box), [])
@@ -372,11 +372,11 @@ class ExecutionExceptionsTest(unittest.TestCase):
                 return "y"
             return "n"   # 今の内容（90日）で表示し直されたものは確定しない
 
-        with mock.patch.object(setup_wizard, "check_candidates", side_effect=self.candidates()), \
-                mock.patch.object(setup_wizard, "interactive", return_value=True), \
+        with mock.patch.object(system_setup, "check_candidates", side_effect=self.candidates()), \
+                mock.patch.object(system_setup, "interactive", return_value=True), \
                 mock.patch("builtins.input", side_effect=answer), \
                 mock.patch("builtins.print") as printed:
-            setup_wizard.review_exceptions(self.hub, self.box, setup_wizard.Options())
+            system_setup.review_exceptions(self.hub, self.box, system_setup.Options())
         shown = "\n".join(str(c.args[0]) for c in printed.call_args_list if c.args)
         self.assertIn("期限: 7 日", shown)
         self.assertIn("最初の理由", shown)
@@ -513,10 +513,10 @@ class ExecutionExceptionsTest(unittest.TestCase):
         entry = self.block()
         self.check_in_note()
         self.sync()
-        with mock.patch.object(setup_wizard, "check_candidates", side_effect=self.candidates()), \
-                mock.patch.object(setup_wizard, "interactive", return_value=True), \
+        with mock.patch.object(system_setup, "check_candidates", side_effect=self.candidates()), \
+                mock.patch.object(system_setup, "interactive", return_value=True), \
                 mock.patch("builtins.input", return_value="r"), mock.patch("builtins.print"):
-            setup_wizard.review_exceptions(self.hub, self.box, setup_wizard.Options())
+            system_setup.review_exceptions(self.hub, self.box, system_setup.Options())
         self.assertEqual(ee.pending_requests(self.box), [])
         self.assertIn(entry["key"], ee.load_ledger(self.box)["rejections"])
         self.assertEqual(ee.visible_blocks(self.box, NOW), [])
@@ -878,11 +878,11 @@ class ExecutionExceptionsTest(unittest.TestCase):
         self.assertEqual(len(ee.pending_requests(self.box)), 1)   # 申請は消さない
         self.assertEqual([a["id"] for a in check_gate.load_approvals(self.box)], [approval["id"]])
         # ウィザードは確定を聞かない（申請の却下と、無効の例外の取り消しだけは聞ける）
-        with mock.patch.object(setup_wizard, "check_candidates", side_effect=self.candidates()), \
-                mock.patch.object(setup_wizard, "interactive", return_value=True), \
+        with mock.patch.object(system_setup, "check_candidates", side_effect=self.candidates()), \
+                mock.patch.object(system_setup, "interactive", return_value=True), \
                 mock.patch("builtins.input", return_value="n") as asked, \
                 mock.patch("builtins.print") as printed:
-            setup_wizard.review_exceptions(self.hub, self.box, setup_wizard.Options())
+            system_setup.review_exceptions(self.hub, self.box, system_setup.Options())
         shown = "\n".join(str(c.args[0]) for c in printed.call_args_list if c.args)
         prompts = "\n".join(str(c.args[0]) for c in asked.call_args_list)
         self.assertIn("申請は残していますが、この環境では確定も実行もしません", shown)
@@ -957,10 +957,10 @@ class ExecutionExceptionsTest(unittest.TestCase):
         entry = self.block()
         self.check_in_note()
         self.assertEqual(self.sync()["requested"], 1)
-        with mock.patch.object(setup_wizard, "check_candidates", side_effect=self.candidates()), \
-                mock.patch.object(setup_wizard, "interactive", return_value=True), \
+        with mock.patch.object(system_setup, "check_candidates", side_effect=self.candidates()), \
+                mock.patch.object(system_setup, "interactive", return_value=True), \
                 mock.patch("builtins.input", return_value="r") as asked, mock.patch("builtins.print"):
-            setup_wizard.review_exceptions(self.hub, self.box, setup_wizard.Options())
+            system_setup.review_exceptions(self.hub, self.box, system_setup.Options())
         self.assertNotIn("この申請をどうしますか", "\n".join(str(c.args[0]) for c in asked.call_args_list))
         self.assertEqual(ee.pending_requests(self.box), [])
         self.assertIn(entry["key"], ee.load_ledger(self.box)["rejections"])
@@ -970,10 +970,10 @@ class ExecutionExceptionsTest(unittest.TestCase):
         other = self.block(state="other")
         self.check_in_note(line=f"{SEVEN} <!-- goalie-exception:{other['key']}")
         self.assertEqual(self.sync()["requested"], 1)
-        with mock.patch.object(setup_wizard, "check_candidates", side_effect=self.candidates()), \
-                mock.patch.object(setup_wizard, "interactive", return_value=True), \
+        with mock.patch.object(system_setup, "check_candidates", side_effect=self.candidates()), \
+                mock.patch.object(system_setup, "interactive", return_value=True), \
                 mock.patch("builtins.input", return_value="r") as asked, mock.patch("builtins.print"):
-            setup_wizard.review_exceptions(self.hub, self.box, setup_wizard.Options(yes=True))
+            system_setup.review_exceptions(self.hub, self.box, system_setup.Options(yes=True))
         self.assertEqual(asked.call_count, 0)
         self.assertEqual([r["key"] for r in ee.pending_requests(self.box)], [other["key"]])
 
@@ -1015,12 +1015,12 @@ class ExecutionExceptionsTest(unittest.TestCase):
         self.register()
         before = (self.box / ee.LEDGER_NAME).read_text(encoding="utf-8")
         approvals_before = (self.box / check_gate.APPROVALS_NAME).read_text(encoding="utf-8")
-        code = setup_wizard.approve_checks(setup_wizard.Options(yes=True, hub=str(self.hub)))
+        code = system_setup.approve_checks(system_setup.Options(yes=True, hub=str(self.hub)))
         self.assertEqual(code, 0)
         self.assertEqual((self.box / ee.LEDGER_NAME).read_text(encoding="utf-8"), before)
         self.assertEqual((self.box / check_gate.APPROVALS_NAME).read_text(encoding="utf-8"),
                          approvals_before)
-        self.assertIn("execution_exceptions.py", setup_wizard.GOALIE_MODULES)
+        self.assertIn("execution_exceptions.py", system_setup.GOALIE_MODULES)
 
 
 if __name__ == "__main__":

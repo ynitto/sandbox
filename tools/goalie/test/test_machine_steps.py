@@ -22,7 +22,7 @@ import check_gate  # noqa: E402
 import machine_steps  # noqa: E402
 import report_ticket  # noqa: E402
 import runner as job  # noqa: E402
-import setup_wizard  # noqa: E402
+import system_setup  # noqa: E402
 
 SKILL = Path(__file__).resolve().parents[3] / ".github" / "skills" / "statemachine-use"
 
@@ -684,7 +684,7 @@ transitions:
             json.dumps({"schema": 1, "rules": rules, "deny": deny or [], **extra}, ensure_ascii=False), encoding="utf-8")
 
     def approve(self) -> dict:
-        (item,) = [c for c in setup_wizard.check_candidates(self.box) if c["machine"] == "checked"]
+        (item,) = [c for c in system_setup.check_candidates(self.box) if c["machine"] == "checked"]
         self.assertEqual(item["problems"], [])
         entry = {**item["proposal"], "approved_at": "2026-12-26T00:00:00+00:00"}
         entry.pop("problems")
@@ -725,7 +725,7 @@ transitions:
         (block,) = execution_exceptions.visible_blocks(self.box)
         self.assertEqual(block["reason_code"], "unapproved")
         self.assertTrue(block["fingerprint"])
-        (item,) = [c for c in setup_wizard.check_candidates(self.box) if c["machine"] == "checked"]
+        (item,) = [c for c in system_setup.check_candidates(self.box) if c["machine"] == "checked"]
         self.assertEqual(block["machine"], item["machine"])
         self.assertEqual(block["target"], item["target"])
         self.assertEqual(block["fingerprint"], execution_exceptions.proposal_fingerprint(item["proposal"]))
@@ -761,7 +761,7 @@ transitions:
                 self.checked_machine(retries=0, exhausted=exhausted)
                 self.policy([{"id": "check-py", "argv": [self.py, "checks/check.py"], "target": f"ex-{exhausted}",
                               "timeout_sec": 60, "read_only": True, "path_args": [1]}])
-                (item,) = [c for c in setup_wizard.check_candidates(self.box)
+                (item,) = [c for c in system_setup.check_candidates(self.box)
                            if c["machine"] == "checked" and c["target"] == f"ex-{exhausted}"]
                 check_gate.save_approval(self.box, {**item["proposal"], "approved_at": "x"})
                 job_id, _ = self.hand("checked")
@@ -797,7 +797,7 @@ transitions:
                            "target": [{**base, "target": "other"}]}[name]
                 self.checked_machine()
                 self.policy([base])
-                (item,) = [c for c in setup_wizard.check_candidates(self.box) if c["target"] == target]
+                (item,) = [c for c in system_setup.check_candidates(self.box) if c["target"] == target]
                 self.assertEqual(item["problems"], [])
                 check_gate.save_approval(self.box, {**item["proposal"], "approved_at": "x"})
                 self.policy(changed)
@@ -830,7 +830,7 @@ transitions:
         self.checked_machine(timeout=1)
         self.policy([{"id": "check-py", "argv": [self.py, "checks/check.py"], "target": "slow", "timeout_sec": 60,
                       "read_only": True, "path_args": [1]}])
-        (item,) = [c for c in setup_wizard.check_candidates(self.box) if c["target"] == "slow"]
+        (item,) = [c for c in system_setup.check_candidates(self.box) if c["target"] == "slow"]
         check_gate.save_approval(self.box, {**item["proposal"], "approved_at": "x"})
         (self.dest / "slow.txt").write_text("", encoding="utf-8")
         job_id, _ = self.hand("checked")
@@ -844,7 +844,7 @@ transitions:
                 self.checked_machine(retries=0, exhausted="continue", branches=True)
                 self.policy([{"id": "check-py", "argv": [self.py, "checks/check.py"], "target": target, "timeout_sec": 60,
                               "read_only": True, "path_args": [1]}])
-                (item,) = [c for c in setup_wizard.check_candidates(self.box) if c["target"] == target]
+                (item,) = [c for c in system_setup.check_candidates(self.box) if c["target"] == target]
                 check_gate.save_approval(self.box, {**item["proposal"], "approved_at": "x"})
                 if passed:
                     (self.dest / "state.txt").write_text("ok", encoding="utf-8")
@@ -888,7 +888,7 @@ transitions:
         self.checked_machine()
         self.policy([{"id": "check-py", "argv": [self.py, "checks/check.py"], "target": "after-result", "timeout_sec": 60,
                       "read_only": True, "path_args": [1]}])
-        (item,) = [c for c in setup_wizard.check_candidates(self.box) if c["target"] == "after-result"]
+        (item,) = [c for c in system_setup.check_candidates(self.box) if c["target"] == "after-result"]
         check_gate.save_approval(self.box, {**item["proposal"], "approved_at": "x"})
         (self.dest / "state.txt").write_text("ok", encoding="utf-8")
         job_id, _ = self.hand("checked")
@@ -946,7 +946,7 @@ transitions:
         self.helper_machine(ok=False)
         self.policy([{"id": "check-py", "argv": [self.py, "checks/check.py"], "target": "hub-copy",
                       "timeout_sec": 60, "read_only": True, "path_args": [1]}])
-        (item,) = [c for c in setup_wizard.check_candidates(self.box) if c["target"] == "hub-copy"]
+        (item,) = [c for c in system_setup.check_candidates(self.box) if c["target"] == "hub-copy"]
         entry = {**item["proposal"], "approved_at": "x"}
         check_gate.save_approval(self.box, entry)
         job_id, _ = self.hand("checked")
@@ -1002,7 +1002,7 @@ transitions:
             {"id": "x", "argv": ["python", "t.py"], "target": "app", "timeout_sec": 5}))
         self.checked_machine()
         self.policy([{"id": "check-py", "argv": [self.py, "checks/check.py"], "target": "app", "timeout_sec": 60}])
-        (item,) = [c for c in setup_wizard.check_candidates(self.box) if c["machine"] == "checked"]
+        (item,) = [c for c in system_setup.check_candidates(self.box) if c["machine"] == "checked"]
         self.assertIn("read_only", item["problems"][0])   # 当たらない理由（規則の不備）を見せる
 
     # ---- 実行器の分類（呼んだ名前と実体の系統。くもじろうの再現: python3.12 が専用の実行ファイル扱いだった）
@@ -1219,18 +1219,18 @@ transitions:
     def test_the_wizard_records_an_approval_only_when_a_person_says_yes(self):
         self.checked_machine()
         self.policy()
-        options = setup_wizard.Options(hub=str(self.hub))
-        with patch.object(setup_wizard, "interactive", lambda: False):
-            self.assertEqual(setup_wizard.approve_checks(options), 0)
+        options = system_setup.Options(hub=str(self.hub))
+        with patch.object(system_setup, "interactive", lambda: False):
+            self.assertEqual(system_setup.approve_checks(options), 0)
         self.assertEqual(check_gate.load_approvals(self.box), [])
-        with patch.object(setup_wizard, "interactive", lambda: True), \
+        with patch.object(system_setup, "interactive", lambda: True), \
                 patch("builtins.input", side_effect=["y"]), contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(setup_wizard.approve_checks(options), 0)
+            self.assertEqual(system_setup.approve_checks(options), 0)
         (entry,) = check_gate.load_approvals(self.box)
         self.assertEqual(entry["machine"], "checked")
         self.assertIn("work", entry["checks"])
-        self.assertIn("machine_steps.py", setup_wizard.GOALIE_MODULES)   # ハブに配る
-        self.assertIn("check_gate.py", setup_wizard.GOALIE_MODULES)
+        self.assertIn("machine_steps.py", system_setup.GOALIE_MODULES)   # ハブに配る
+        self.assertIn("check_gate.py", system_setup.GOALIE_MODULES)
 
 
 if __name__ == "__main__":

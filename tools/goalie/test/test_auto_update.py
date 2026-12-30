@@ -15,7 +15,7 @@ sys.path.insert(0, str(HERE))
 
 import auto_update
 import runner
-import setup_wizard
+import system_setup
 import stages
 
 
@@ -165,7 +165,7 @@ class UpdateTests(unittest.TestCase):
 
     def test_pull_does_not_run_hooks(self):
         self.clone()
-        for name in ("auto_update.py", "setup_wizard.py"):
+        for name in ("auto_update.py", "system_setup.py"):
             path = self.remote / "tools/goalie" / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("")
@@ -193,7 +193,7 @@ class UpdateTests(unittest.TestCase):
     def test_wizard_without_upstream_only_notes_it(self):
         self.clone()
         self.git(self.repo, "branch", "--unset-upstream")
-        wizard = setup_wizard.Wizard(setup_wizard.Options(yes=True, hub=str(self.hub)))
+        wizard = system_setup.Wizard(system_setup.Options(yes=True, hub=str(self.hub)))
         wizard.set_hub(self.hub)
         wizard.settings = self.save_settings()
         with patch("builtins.print") as shown:
@@ -237,7 +237,7 @@ class UpdateTests(unittest.TestCase):
         for folder in ("tools/change-watch", ".github/skills"):
             shutil.copytree(HERE.parents[1] / folder, self.remote / folder, ignore=ignore)
         # 診断に含まれる別の合成 E2E を 3 回繰り返す必要はない。
-        with (source / "setup_wizard.py").open("a", encoding="utf-8") as stream:
+        with (source / "system_setup.py").open("a", encoding="utf-8") as stream:
             stream.write('\nWizard.diagnose = lambda self: "済"\n')
         self.git(self.remote, "add", ".")
         self.git(self.remote, "commit", "-m", "setup")
@@ -266,7 +266,7 @@ class UpdateTests(unittest.TestCase):
         data["auto_update"] = {"enabled": True}
         data["schedule"]["auto_update"] = {"every_min": 60}
         config.write_text(json.dumps(data), encoding="utf-8")
-        with (source / "setup_wizard.py").open("a", encoding="utf-8") as stream:
+        with (source / "system_setup.py").open("a", encoding="utf-8") as stream:
             stream.write('\nREPORT_HEADING = "# NEW WIZARD\\n"\n')
         self.git(self.remote, "commit", "-am", "upgrade")
         report = self.hub / "setup-report.md"
@@ -277,8 +277,8 @@ class UpdateTests(unittest.TestCase):
             if report.exists():
                 break
         self.assertTrue(report.read_text(encoding="utf-8").startswith("# NEW WIZARD"))
-        self.assertEqual((installed / "setup_wizard.py").read_bytes(),
-                         (self.repo / "tools/goalie/setup_wizard.py").read_bytes())
+        self.assertEqual((installed / "system_setup.py").read_bytes(),
+                         (self.repo / "tools/goalie/system_setup.py").read_bytes())
         self.assertTrue(stages.read_config(self.hub)["auto_update"]["enabled"])
         self.assertEqual(auto_update.settings_for(self.hub)["update_vault"], str(vault))
         report.unlink()
