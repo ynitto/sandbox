@@ -1791,10 +1791,14 @@ def _valid_rank(rank) -> bool:
 
 def _valid_reaccepted_rank(record) -> bool:
     if "reaccepted_rank" not in record:
-        return True
+        return "reaccepted_deletion" not in record
     rank, high = record["reaccepted_rank"], record.get("rank")
-    return (_valid_rank(rank) and _valid_rank(high) and rank < high and not rank[1] and not high[1]
-            and isinstance(record.get("hash"), str) and bool(re.fullmatch(r"[0-9a-f]{64}", record["hash"])))
+    if not (_valid_rank(rank) and _valid_rank(high) and rank < high
+            and isinstance(record.get("hash"), str) and bool(re.fullmatch(r"[0-9a-f]{64}", record["hash"]))):
+        return False
+    # 通常の再受理は削除状態を維持する。異なる場合は人が明示した例外の印が必須。
+    return (record.get("reaccepted_deletion") is True if rank[1] != high[1]
+            else "reaccepted_deletion" not in record)
 
 
 def _accepted_rank(record):
@@ -1837,8 +1841,7 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
         versions = ledger["versions"]
         # 厳格化（共有→非共有）・削除・版違いの検知に使う、この回の更新前の区分・版・削除。
         before = {key: (record.get("visibility"), record.get("hash"),
-                        record.get("rank", [0, False])[1] if isinstance(record.get("rank"), list)
-                        and len(record["rank"]) == 2 else False)
+                        _accepted_rank(record)[1] if _valid_rank(_accepted_rank(record)) else False)
                   for key, record in versions.items() if isinstance(record, dict)}
         roots = {str(root) for root in all_roots(places)}
         for key, parts in ledger["sources"].items():
@@ -1890,10 +1893,10 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
                 # 再生成後に人が明示的に確認した版だけを読む。到達済みの最高版は下げない。
                 accepted.append(item)
                 record = dict(prior, visibility=item["visibility"])
-            elif (rank <= prior.get("rank", []) and not item["deleted"]
-                  and prior.get("hash") == item["content_hash"] and not prior["rank"][1]):
-                # 古い日時でも、本文と有効属性が受理済みの版と完全一致するなら変更ではない。
-                # 最高到達版と共有上限はそのまま。異なる内容・削除の変更には適用しない。
+            elif (rank <= prior.get("rank", []) and item["deleted"] == prior["rank"][1]
+                  and prior.get("hash") == item["content_hash"] and "reaccepted_deletion" not in prior):
+                # 古い日時でも、削除状態・本文・有効属性が受理済みの版と完全一致するなら変更ではない。
+                # 最高到達版と共有上限はそのまま。削除状態を変えた特例は固定版だけ受理する。
                 accepted.append(item)
                 record = dict(prior, visibility=item["visibility"])
             elif rank < prior.get("rank", []) or (rank == prior.get("rank") and current != rank):
@@ -2105,9 +2108,10 @@ def _print_reconcile_problems(problems, block_ids, block_scopes, unknown):
 
 
 def reconcile_versions(hub: Path, source: str, scope: str | None = None, confirm: str | None = None,
-                       *, include_older: bool = False) -> int:
+                       *, include_older: bool = False, include_deletion: bool = False) -> int:
     """外で再生成した集約を人が正本と確認した場合だけ、受理ハッシュを更新する。
     include_older は現在の古い版も候補にするが、到達済みの最高版を下げない。
+    include_deletion は削除状態の変更を人が明示確認する例外操作。
     通常の読み取りは引き続き競合を保留する。確認番号は対象と旧・新の版に固定する。
     """
     import runner
@@ -2116,6 +2120,8 @@ def reconcile_versions(hub: Path, source: str, scope: str | None = None, confirm
     source = _source_name(source)
     if not source:
         raise ValueError("再受理する source を指定してください")
+    if include_deletion and not include_older:
+        raise ValueError("--reconcile-deletion は --reconcile-older と一緒に指定してください")
     path = hub / ".goalie/discovery/intake-versions.json"
     with runner.result_export_lock(path.with_suffix(".lock"), blocking=True):
         ledger = runner.read_export_json(path)
@@ -2141,7 +2147,8 @@ def reconcile_versions(hub: Path, source: str, scope: str | None = None, confirm
             return 1
         versions = ledger["versions"]
         candidates = {}
-        older_count = 0
+        older_count = deleted_count = 0
+        blocked_changes, accepted_changes = [0, 0], [0, 0]  # 復元、削除
         for item in items:
             if _source_name(item["source"]) != source or (scope is not None and item["scope"] != scope):
                 continue
@@ -2161,25 +2168,37 @@ def reconcile_versions(hub: Path, source: str, scope: str | None = None, confirm
             older = rank <= prior["rank"] and rank != current
             if not prior.get("hash") or rank > prior["rank"] or (
                     prior["hash"] == item["content_hash"] and (rank == current or
-                        (not item["deleted"] and not prior["rank"][1]))):
+                        (item["deleted"] == prior["rank"][1] and "reaccepted_deletion" not in prior))):
                 continue
-            # 削除済みを古い生存版で復活させたり、古い削除を採用したりしない。
-            if item["deleted"] or prior["rank"][1]:
+            changed_deletion = item["deleted"] != current[1]
+            if changed_deletion and not include_deletion:
                 block_ids.add(key)
-                print("削除済みの投稿の競合は再受理対象外です。")
+                blocked_changes[int(item["deleted"])] += 1
                 continue
             if older:
                 older_count += 1
                 if not include_older:
                     continue
+            if changed_deletion:
+                accepted_changes[int(item["deleted"])] += 1
+            elif item["deleted"]:
+                deleted_count += 1
             candidates[key] = {"rank": rank, "previous_rank": prior["rank"], "previous_accepted_rank": current,
                                "old_hash": prior["hash"], "new_hash": item["content_hash"],
                                "old_visibility": prior["visibility"], "visibility": visibility(prior, item)}
         # 確認後に別の内容・範囲・共有区分が混ざらないよう、確認番号を固定する。
-        token = _hash(json.dumps([str(hub.resolve()), source, scope, block, include_older, candidates],
+        token = _hash(json.dumps([str(hub.resolve()), source, scope, block, include_older, include_deletion, candidates],
                                  ensure_ascii=False, sort_keys=True))
         print(f"再受理候補: {len(candidates)} 件（同一版の競合"
               + ("・古い版" if include_older else "のみ") + "）")
+        if deleted_count:
+            print(f"うち削除済み同士: {deleted_count} 件（削除状態を維持）")
+        if any(blocked_changes):
+            print(f"削除状態が食い違うため保留: 復元 {blocked_changes[0]} 件 / 削除 {blocked_changes[1]} 件。")
+            print("取得元で状態を確認できた場合だけ --reconcile-older --reconcile-deletion で再受理候補にできます。")
+        if any(accepted_changes):
+            print(f"注意: 削除状態の例外変更候補: 復元 {accepted_changes[0]} 件 / 削除 {accepted_changes[1]} 件。")
+            print("取得元で実際に復元・削除されたことを確認した場合だけ適用してください。")
         if older_count:
             if include_older:
                 print(f"うち古い版: {older_count} 件。確認した現在版だけを再受理し、最高到達版は保持します。")
@@ -2201,13 +2220,16 @@ def reconcile_versions(hub: Path, source: str, scope: str | None = None, confirm
         _cache_path(hub).unlink(missing_ok=True)
         for key, row in candidates.items():
             record = dict(versions[key], hash=row["new_hash"], visibility=row["visibility"])
+            record.pop("reaccepted_deletion", None)
             if row["rank"] < record["rank"]:
                 record["reaccepted_rank"] = row["rank"]
+                if row["rank"][1] != record["rank"][1]:
+                    record["reaccepted_deletion"] = True
             else:
                 record.pop("reaccepted_rank", None)
             versions[key] = record
         audit.append({"at": dt.datetime.now(dt.timezone.utc).isoformat(), "source": source, "scope": scope,
-                      "digest": token, "versions": candidates})
+                      "digest": token, "include_deletion": include_deletion, "versions": candidates})
         _atomic_write(path, json.dumps(ledger, ensure_ascii=False).encode())
     # 通常の読み取りで警告の解消と派生物の安全確認を行う。途中停止でも受け口は残る。
     derivatives.on_restricted(hub, candidates, recorded=True)
@@ -2739,17 +2761,19 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--reconcile-source", help="外で再生成した取得元の同一版競合の再受理候補を確認する（既定は確認のみ）")
     check.add_argument("--reconcile-scope", help="再受理を指定 scope に限定する")
     check.add_argument("--reconcile-older", action="store_true", help="外で再生成した現在の古い版も確認候補に含める（最高到達版は維持）")
+    check.add_argument("--reconcile-deletion", action="store_true", help="例外: 削除状態の変更も再受理候補に含める（--reconcile-older 必須）")
     check.add_argument("--confirm-reconcile", help="再受理候補の確認番号を指定して適用する")
     for command in (listing, check):
         command.add_argument("--dir", required=True, help="ハブのフォルダ")
     args = parser.parse_args(argv)
     try:
         if args.command == "check" and (args.reconcile_source is not None or args.reconcile_scope is not None
-                                        or args.confirm_reconcile is not None or args.reconcile_older):
+                                        or args.confirm_reconcile is not None or args.reconcile_older or args.reconcile_deletion):
             if not args.reconcile_source:
                 parser.error("--reconcile-source が必要です")
             return reconcile_versions(Path(args.dir), args.reconcile_source, args.reconcile_scope,
-                                      args.confirm_reconcile, include_older=args.reconcile_older)
+                                      args.confirm_reconcile, include_older=args.reconcile_older,
+                                      include_deletion=args.reconcile_deletion)
         settings = _read_settings(Path(args.dir))
         legacy = isinstance(settings, dict) and "intake" in settings
         if legacy:

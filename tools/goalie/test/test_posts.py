@@ -1397,6 +1397,107 @@ body
         self.assertNotIn("確認番号:", out)
         self.assertEqual(ledger.read_bytes(), before)
 
+    def test_reconcile_deleted_to_deleted_preserves_high_rank_and_privacy(self):
+        high = "2026-12-21T10:00:00Z"
+        low = "2026-12-20T10:00:00Z"
+        private = post_file(self.private, "x.md", id="x", observed_at=high, deleted=True, body="", title="old")
+        post_file(self.public, "same.md", id="same", observed_at=high, deleted=True, title="before")
+        self.load()
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        original = json.loads(ledger.read_bytes())["versions"]
+        private.unlink()
+        post_file(self.public, "x.md", id="x", deleted=low, body="", title="rebuilt")
+        post_file(self.public, "same.md", id="same", deleted=high, title="after", body="")
+        code, out = self.reconcile("--reconcile-older")
+        self.assertEqual(code, 0, out)
+        self.assertIn("再受理候補: 2 件", out)
+        token = out.split("確認番号: ")[1].splitlines()[0]
+        self.assertEqual(self.reconcile("--reconcile-older", "--confirm-reconcile", token)[0], 0)
+        items, warnings = self.load()
+        self.assertFalse([w for w in warnings if w["kind"] in ("stale", "conflict")])
+        self.assertEqual({r["external_id"] for r in items}, {"x", "same"})
+        self.assertTrue(all(r["deleted"] and not r["body"] for r in items))
+        self.assertEqual(next(r["visibility"] for r in items if r["external_id"] == "x"), "private")
+        records = json.loads(ledger.read_bytes())["versions"]
+        self.assertEqual(records["teams:general:x"]["rank"], original["teams:general:x"]["rank"])
+        self.assertTrue(records["teams:general:x"]["reaccepted_rank"][1])
+        self.assertNotIn("reaccepted_deletion", records["teams:general:x"])
+        post_file(self.public, "x.md", id="x", observed_at=high, body="not restored")
+        self.assertFalse(any(r["external_id"] == "x" for r in self.load()[0]))
+
+    def test_identical_older_tombstone_is_not_a_new_change(self):
+        high = "2026-12-21T10:00:00Z"
+        low = "2026-12-20T10:00:00Z"
+        post_file(self.public, "x.md", id="x", observed_at=high, deleted=True, body="")
+        self.load()
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        original = json.loads(ledger.read_bytes())["versions"]
+        post_file(self.public, "x.md", id="x", deleted=low, body="")
+        items, warnings = self.load()
+        self.assertEqual(warnings, [])
+        self.assertTrue(items[0]["deleted"])
+        self.assertEqual(json.loads(ledger.read_bytes())["versions"], original)
+        self.assertIn("再受理候補: 0 件", self.reconcile("--reconcile-older")[1])
+
+    def test_explicit_deletion_recovery_is_pinned_and_rejects_ordinary_replay(self):
+        high = "2026-12-21T10:00:00Z"
+        low = "2026-12-20T10:00:00Z"
+        newer = "2026-12-22T10:00:00Z"
+        old = post_file(self.private, "restore.md", id="restore", observed_at=high, deleted=True, body="")
+        post_file(self.public, "remove.md", id="remove", observed_at=high, body="old live")
+        self.load()
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        before = ledger.read_bytes()
+        old.unlink()
+        post_file(self.public, "restore.md", id="restore", observed_at=low, body="confirmed live")
+        post_file(self.public, "remove.md", id="remove", deleted=low, body="")
+        self.assertNotIn("確認番号:", self.reconcile("--reconcile-older")[1])
+        self.assertEqual(ledger.read_bytes(), before)
+        code, out = self.reconcile("--reconcile-older", "--reconcile-deletion")
+        self.assertEqual(code, 0, out)
+        self.assertIn("復元 1 件", out)
+        self.assertIn("削除 1 件", out)
+        self.assertIn("再受理候補: 2 件", out)
+        token = out.split("確認番号: ")[1].splitlines()[0]
+        self.assertEqual(self.reconcile("--reconcile-older", "--confirm-reconcile", token)[0], 1)
+        self.assertEqual(ledger.read_bytes(), before)
+        # 確認後に内容が変われば、以前の番号では一件も変更できない。
+        post_file(self.public, "restore.md", id="restore", observed_at=low, body="changed")
+        self.assertEqual(self.reconcile("--reconcile-older", "--reconcile-deletion", "--confirm-reconcile", token)[0], 1)
+        self.assertEqual(ledger.read_bytes(), before)
+        post_file(self.public, "restore.md", id="restore", observed_at=low, body="confirmed live")
+        code, out = self.reconcile("--reconcile-older", "--reconcile-deletion")
+        token = out.split("確認番号: ")[1].splitlines()[0]
+        self.assertEqual(self.reconcile("--reconcile-older", "--reconcile-deletion", "--confirm-reconcile", token)[0], 0)
+        original = json.loads(before)["versions"]
+        current = json.loads(ledger.read_bytes())["versions"]
+        for ident in ("restore", "remove"):
+            key = "teams:general:" + ident
+            self.assertEqual(current[key]["rank"], original[key]["rank"])
+            self.assertTrue(current[key]["reaccepted_deletion"])
+            self.assertNotEqual(current[key]["reaccepted_rank"][1], current[key]["rank"][1])
+        items, warnings = self.load()
+        self.assertFalse([w for w in warnings if w["kind"] in ("stale", "conflict")])
+        states = {row["external_id"]: row for row in items}
+        self.assertFalse(states["restore"]["deleted"])
+        self.assertEqual(states["restore"]["visibility"], "private")
+        self.assertTrue(states["remove"]["deleted"])
+        visible = posts.model_items(self.hub)
+        self.assertEqual([(row["external_id"], row["deleted"], row["body"]) for row in visible],
+                         [("remove", True, "")])  # 復元しても非共有は拡張しない
+        self.assertEqual(posts.guard(self.hub, ["teams:general:restore"], shared=True), "private")
+        self.assertEqual(posts.guard(self.hub, ["teams:general:remove"]), "stale")
+        post_file(self.public, "restore.md", id="restore", observed_at=high, deleted=True, body="")
+        post_file(self.public, "remove.md", id="remove", observed_at=high, body="old live")
+        self.assertEqual(self.load()[0], [])
+        self.assertNotIn("確認番号:", self.reconcile("--reconcile-older")[1])
+        post_file(self.public, "restore.md", id="restore", observed_at=newer, body="new edition")
+        post_file(self.public, "remove.md", id="remove", observed_at=newer, body="new edition")
+        self.assertEqual(len(self.load()[0]), 2)
+        for record in json.loads(ledger.read_bytes())["versions"].values():
+            self.assertNotIn("reaccepted_rank", record)
+            self.assertNotIn("reaccepted_deletion", record)
+
     def test_older_identical_content_is_read_without_resetting_highest_rank(self):
         high = "2026-12-19T10:00:00Z"
         low = "2026-12-18T10:00:00Z"
