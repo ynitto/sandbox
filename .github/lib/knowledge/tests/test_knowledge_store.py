@@ -159,6 +159,23 @@ class KnowledgeStoreTest(unittest.TestCase):
         self.assertEqual(note["frontmatter"]["kind"], "atom")
         self.assertEqual(note["body"], "本文\n")
 
+    def test_block_scalar_indicators_follow_yaml(self):
+        self.fixture("atom/題.md", "---\ntitle: 題\nstrip: |-\n  一行目\n  二行目\n\n"
+                     "keep: |+\n  残す\n\n\nclip: >2-\n  畳む\n  行\n\n  段落\n    字下げ\n"
+                     "  末尾\nfold: >\n  a\n  b\n---\n")
+        meta = self.cli("get", "--title", "題")["frontmatter"]
+        self.assertEqual(meta["strip"], "一行目\n二行目")
+        self.assertEqual(meta["keep"], "残す\n\n\n")
+        self.assertEqual(meta["clip"], "畳む 行\n段落\n  字下げ\n末尾")
+        self.assertEqual(meta["fold"], "a b\n")
+
+    def test_block_scalar_note_does_not_stop_search(self):
+        self.fixture("atom/題.md", "---\ntitle: 題\nkind: atom\nsummary: |-\n  検索の要約\n---\n本文\n")
+        self.cli("put", "--title", "別", "--kind", "atom", "--summary", "別の要約")
+        self.assertEqual([note["title"] for note in self.cli("list")], ["別", "題"])
+        self.assertEqual(self.cli("list", "--kind", "atom")[1]["summary"], "検索の要約")
+        self.assertEqual([hit["title"] for hit in self.cli("search", "--query", "要約")], ["別", "題"])
+
     def test_folder_scan_only_reads_direct_notes(self):
         self.fixture("atom/対象.md", "---\ntitle: 対象\n---\n")
         for relative in ("atom/深い/対象外.md", "meta/対象外.md", "対象外.md"):

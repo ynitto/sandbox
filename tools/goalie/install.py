@@ -157,9 +157,11 @@ class Installer:
         try:
             status = action()
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            self.failed = True
             status = "要確認"
             self.note(str(error), alert=True)
+        # スキルの控え作成失敗など、例外ではなく状態で返る失敗もある。
+        if status == "要確認":
+            self.failed = True
         print(f"[{status}] {title}")
 
     def status(self) -> str:

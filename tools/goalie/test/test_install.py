@@ -1,5 +1,6 @@
 """導入・更新（install.py）の動作を検証する。"""
 
+import ast
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
@@ -90,6 +91,18 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.files(), before)
         self.assertEqual(self.binary.stat().st_mtime_ns, stamp)
         self.assertNotIn("変更あり", self.call(self.installer(read_only=True).run)[1])
+
+    def test_every_module_imported_by_an_installed_module_is_installed(self):
+        """関数の中の import も含めて、配置したコピーだけで動くこと。install.py は clone でだけ動く。"""
+        local = {path.name for path in HERE.glob("*.py")} - {"install.py"}
+        missing = set()
+        for name in system_setup.GOALIE_MODULES:
+            for node in ast.walk(ast.parse((HERE / name).read_text(encoding="utf-8"))):
+                used = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
+                        else [node.module] if isinstance(node, ast.ImportFrom) and node.module else [])
+                missing |= {f"{name}: {module}.py" for module in used
+                            if f"{module}.py" in local - set(system_setup.GOALIE_MODULES)}
+        self.assertEqual(missing, set())
 
     def test_update_replaces_stale_files_but_never_follows_links(self):
         self.call(self.installer().run)
@@ -224,6 +237,35 @@ class InstallTests(unittest.TestCase):
         regenerate.assert_not_called()
         setup.assert_not_called()
         self.assertEqual(system_setup.install_record(self.home), {})
+
+    def test_backup_failure_stops_manual_and_automatic_setup(self):
+        hub = self.saved()
+        folder = self.skills / "git-skill-manager"
+        folder.mkdir(parents=True)
+        manifest, backups = folder / "SKILL.md", self.home / ".copilot/skill-backups"
+        manifest.write_bytes(b"edited")
+        backups.write_bytes(b"blocked")
+        settings = system_setup.read_object(hub / ".copilot-jobs/setup-state.json")["settings"]
+        with patch.object(install, "skill_history", return_value=set()):
+            code, screen, regenerate, setup = self.start("")
+            self.assertEqual(code, 1, screen)
+            self.assertIn("[要確認] スキル", screen)
+            regenerate.assert_not_called()
+            setup.assert_not_called()
+            self.assertEqual(system_setup.install_record(self.home), {})
+            self.assertEqual(manifest.read_bytes(), b"edited")
+            with patch.object(install.auto_update, "pinned_settings", return_value=(settings, {})), \
+                    patch.object(install, "regenerate", return_value=0) as regenerate:
+                code, screen = self.call(lambda: install.auto_update.apply_update(str(hub)))
+                self.assertEqual(code, 1, screen)
+                regenerate.assert_not_called()
+                self.assertEqual(manifest.read_bytes(), b"edited")
+                backups.unlink()
+                code, screen = self.call(lambda: install.auto_update.apply_update(str(hub)))
+                self.assertEqual(code, 0, screen)
+                regenerate.assert_called_once_with(self.root, hub)
+            self.assertEqual(next(backups.rglob("*.bak")).read_bytes(), b"edited")
+            self.assertEqual(manifest.read_bytes(), (install.SKILLS / "git-skill-manager/SKILL.md").read_bytes())
 
     def test_terminal_is_required_and_options_are_refused(self):
         for args, message in (([], "端末で起動してください"), (["--yes"], "オプションを取りません")):

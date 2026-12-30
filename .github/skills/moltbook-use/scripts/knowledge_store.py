@@ -21,6 +21,7 @@ access_count last_accessed user_rating correction_count share_score promoted_fro
 memory_type importance consolidated_from consolidated_to retention_score
 """.split()
 QUOTED = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'(?:''|[^'])*')""")
+BLOCK = re.compile(r"([|>])(?:[1-9][+-]?|[+-][1-9]?)?")
 KEY = re.compile(r"""^([\w.-]+|"(?:\\.|[^"\\])*"|'(?:''|[^'])*'):(?:[ \t]+(.*)|$)""")
 # 表の中では区切りを \| と書く（[[題\|表示名]]）。この \ は題に含めない。
 LINK = re.compile(r"\[\[([^\]|#]+?)(?:#[^\]]*|\\?\|[^\]]*)?\]\]")
@@ -111,6 +112,41 @@ def yaml_value(value):
     return items
 
 
+def block_scalar(style, chomp, children):
+    # YAML のブロック値。末尾指定は - で改行なし、+ で末尾の空行も保持、無指定で改行1つ。
+    # 字下げ指定の数字は読み飛ばし、空でない行の最小字下げを使う。
+    end = len(children)
+    while end and not children[end - 1].strip():
+        end -= 1
+    trailing = len(children) - end
+    rows = children[:end]
+    if not rows:
+        return "\n" * trailing if chomp == "+" else ""
+    indent = min(len(row) - len(row.lstrip()) for row in rows if row.strip())
+    rows = [row[indent:] if row.strip() else "" for row in rows]
+    if style == "|":
+        text = "\n".join(rows)
+    else:
+        # 折り畳みでは改行1つを空白にし、空行は改行として残す。字下げの深い行の前後は畳まない。
+        parts, blanks, previous = [], 0, False
+        for row in rows:
+            if not row:
+                blanks += 1
+                continue
+            folding = not row[0].isspace()
+            if parts:
+                parts.append(" " if previous and folding and not blanks
+                             else "\n" * (blanks if previous and folding else blanks + 1))
+            else:
+                parts.append("\n" * blanks)
+            parts.append(row)
+            blanks, previous = 0, folding
+        text = "".join(parts)
+    if chomp == "-":
+        return text
+    return text + "\n" * (1 + trailing if chomp == "+" else 1)
+
+
 def parse_fields(lines, nested=False):
     fields = {}
     pos = 0
@@ -129,19 +165,11 @@ def parse_fields(lines, nested=False):
             raise ValidationError(f"frontmatter のキーが重複しています: {key}")
         value = without_comment(match[2] or "").rstrip()
         children = []
-        if value in ("|", ">"):
+        if block := BLOCK.fullmatch(value):
             while pos < len(lines) and (not lines[pos].strip() or lines[pos][0].isspace()):
                 children.append(lines[pos])
                 pos += 1
-            while children and not children[-1].strip():
-                children.pop()
-            if not children:
-                fields[key] = ""
-                continue
-            indent = min(len(child) - len(child.lstrip()) for child in children if child.strip())
-            content = [child[indent:] for child in children]
-            separator = "\n" if value == "|" else " "
-            fields[key] = separator.join(content) + "\n"
+            fields[key] = block_scalar(block[1], "".join(c for c in value if c in "+-"), children)
             continue
         while pos < len(lines):
             child = lines[pos]
