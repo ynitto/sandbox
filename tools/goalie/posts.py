@@ -59,6 +59,7 @@ import tempfile
 import time
 import unicodedata
 import zlib
+from collections import Counter
 from itertools import chain
 from pathlib import Path, PureWindowsPath
 
@@ -1704,6 +1705,7 @@ def _record_warnings(records: dict, warnings: list[dict], places: dict) -> bool:
     now = dt.datetime.now(dt.timezone.utc).isoformat()
     current = {}
     unavailable = set()
+    file_versions = {}
     for warning in warnings:
         path = Path(warning["path"])
         place, root = next(((place, root) for place in PLACES for root in places.get(place, ())
@@ -1715,10 +1717,13 @@ def _record_warnings(records: dict, warnings: list[dict], places: dict) -> bool:
             target = json.dumps([os.path.normcase(os.path.normpath(root)), relative])
         key = "iw-" + _hash(kind + "\0" + target)[:20]
         warning["warning_id"] = key
-        try:
-            version = path.stat().st_mtime_ns if path != root else 0
-        except OSError:
-            version = 0
+        # 同じ集約ファイルから何万件も警告が出ても、ファイルの状態は走査内で一度だけ確認する。
+        if path not in file_versions:
+            try:
+                file_versions[path] = path.stat().st_mtime_ns if path != root else 0
+            except OSError:
+                file_versions[path] = 0
+        version = file_versions[path]
         row = current.setdefault(key, dict(kind=kind, count=0, public=False, severity=0,
                                            version=0, last_seen=now))
         root_id = _hash(os.path.normcase(os.path.normpath(root)))
@@ -1765,14 +1770,22 @@ def warning_lines(hub: Path) -> list[str]:
         ledger = runner.read_export_json(Path(hub) / ".goalie/discovery/intake-versions.json")
     except FileNotFoundError:
         return []
-    lines = []
+    groups = {}
     for key, row in sorted(ledger.get("warnings", {}).items()):
         if row.get("resolved_at") or not re.fullmatch(r"iw-[0-9a-f]{20}", key):
             continue
         label = WARNING_LABELS.get(row.get("kind"))
         count = row.get("count")
         if label and type(count) is int and count > 0:
-            lines.append(f"- `{key}` {label}（{count} 件）")
+            groups.setdefault(label, []).append((key, count))
+    lines = []
+    for label, rows in groups.items():
+        summarized = len(rows) > 10
+        if summarized:
+            lines.append(f"- {label}（{sum(count for _, count in rows)} 件、詳細は goalie posts check）")
+            rows = rows[:3]
+        for key, count in rows:
+            lines.append(f"- {'代表: ' if summarized else ''}`{key}` {label}（{count} 件）")
     return lines
 
 
@@ -2348,11 +2361,23 @@ def scan(hub: Path) -> list[dict]:
     return items
 
 
+def warning_counts(warnings: list[dict]) -> str:
+    """固定の種別名のみ。パス・ID・本文や任意の警告文はログへ出さない。"""
+    def label(warning):
+        kind = warning.get("kind")
+        if kind == "conflict":
+            return ("同一版の競合（今回の集約同士）" if warning.get("other_path")
+                    else "同一版の競合（前回受理した版台帳との比較）")
+        return WARNING_LABELS.get(kind, "その他")
+    counts = Counter(label(warning) for warning in warnings)
+    return " / ".join(f"{name}: {count} 件" for name, count in counts.most_common())
+
+
 def report_warnings(warnings: list[dict], prefix: str = "posts") -> None:
-    """警告を標準エラーに 1 行でまとめる（一覧は check コマンド）。"""
+    """警告を標準エラーに件数・内訳だけ 1 行でまとめる。失敗とは別扱い。"""
     if warnings:
         print(f"{prefix}: 集約マークダウンの警告が {len(warnings)} 件あります"
-              "（goalie posts check で一覧できます）", file=sys.stderr)
+              f"（{warning_counts(warnings)}。詳細は goalie posts check）", file=sys.stderr)
 
 
 def describe_warning(warning: dict) -> str:
@@ -2757,7 +2782,9 @@ def main(argv: list[str] | None = None) -> int:
     listing = commands.add_parser("list", help="共有投稿を JSON で表示")
     listing.add_argument("--include-private", action="store_true", help="非共有投稿も本文を含めて表示")
     check = commands.add_parser("check", help="設定や集約マークダウンの警告を一覧する")
-    check.add_argument("--all-warnings", action="store_true", help="版台帳との同一版競合と古い版も省略せず表示する")
+    display = check.add_mutually_exclusive_group()
+    display.add_argument("--all-warnings", action="store_true", help="版台帳との同一版競合と古い版も省略せず表示する")
+    display.add_argument("--summary", action="store_true", help="警告を種別と件数だけ表示する（投稿・ファイルの詳細は出さない）")
     check.add_argument("--reconcile-source", help="外で再生成した取得元の同一版競合の再受理候補を確認する（既定は確認のみ）")
     check.add_argument("--reconcile-scope", help="再受理を指定 scope に限定する")
     check.add_argument("--reconcile-older", action="store_true", help="外で再生成した現在の古い版も確認候補に含める（最高到達版は維持）")
@@ -2788,7 +2815,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         # 台帳との同一版競合や古い版が多数あっても、現在の集約の異常を埋もれさせない。
         shown = warnings
-        if not args.all_warnings:
+        print(f"集約マークダウンの警告: {len(warnings)} 件"
+              + (f"（{warning_counts(warnings)}）" if warnings and args.summary else ""))
+        if args.summary:
+            shown = []
+        elif not args.all_warnings:
             omitted = set()
             for label, group in (
                 ("同じ版の内容が競合しています（前回受理した版台帳との比較）",
@@ -2804,6 +2835,9 @@ def main(argv: list[str] | None = None) -> int:
         unknown = read_config(Path(args.dir)).keys() - CONFIG_KEYS
         for key in sorted(unknown):
             print(f"goalie.json の posts に未知のキーがあります: {key!r}")
+        # 警告だけを確認したいときは二度目の全ファイル走査も行わない。
+        if args.summary:
+            return 1 if legacy or warnings or unknown else 0
         # 棚卸しは集計だけ。書式の揺れでは終了コードを変えない（警告・未知の設定キーは従来どおり 1）。
         try:
             report = inventory(Path(args.dir))

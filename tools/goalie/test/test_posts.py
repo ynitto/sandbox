@@ -26,6 +26,57 @@ class PostsTests(unittest.TestCase):
         thread_file(self.private, "heartbeat.md", [], count=0)
         configure(self.hub, [self.public], [self.private])
 
+    def test_mass_warning_diagnostics_and_today_are_bounded(self):
+        # 39,244 件を同じファイルで検出した場合でも、Dagu・Today に本文や全 ID を出さない。
+        path = self.public / "private-name.md"
+        path.touch()
+        warnings = [
+            dict(kind="conflict", path=str(path), post=f"id-{i}", identity=f"id-{i}",
+                 reason="private-text", **({"other_path": "confidential.md"} if i % 2 else {}))
+            for i in range(39242)
+        ]
+        warnings += [dict(kind="stale", path=str(path), post="old-id", identity="old-id",
+                          reason="private-text"),
+                     dict(kind="fields", path=str(path), post="bad-id", identity="bad-id",
+                          reason="private-text")]
+        records = {}
+        from types import SimpleNamespace
+        with patch.object(posts.Path, "stat", return_value=SimpleNamespace(st_mtime_ns=5)) as stat:
+            self.assertTrue(posts._record_warnings(records, warnings, {"public": [self.public]}))
+        self.assertEqual(stat.call_count, 1)
+        self.assertEqual(sum(row["count"] for row in records.values()), 39244)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            posts.report_warnings(warnings, "vault")
+        line = err.getvalue()
+        self.assertEqual(len(line.splitlines()), 1)
+        self.assertIn("39244 件", line)
+        self.assertIn("今回の集約同士）: 19621 件", line)
+        self.assertIn("前回受理した版台帳との比較）: 19621 件", line)
+        self.assertIn("古い版: 1 件", line)
+        self.assertIn("必須項目不足: 1 件", line)
+        self.assertNotIn("private-", line)
+        self.assertNotIn("confidential.md", line)
+        self.assertNotIn("id-", line)
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_text(json.dumps({"warnings": records}), encoding="utf-8")
+        today = posts.warning_lines(self.hub)
+        self.assertEqual(len(today), 6)
+        self.assertIn("同一版の競合（39242 件", "\n".join(today))
+        self.assertNotIn("private-", "\n".join(today))
+        out = io.StringIO()
+        with patch.object(posts, "load", return_value=([], warnings)), \
+                patch.object(posts, "inventory", side_effect=AssertionError("棚卸し不要")), redirect_stdout(out):
+            self.assertEqual(posts.main(["check", "--dir", str(self.hub), "--summary"]), 1)
+        self.assertEqual(len(out.getvalue().splitlines()), 1)
+        self.assertIn("39244 件", out.getvalue())
+        self.assertNotIn("id-", out.getvalue())
+        self.assertNotIn("private-", out.getvalue())
+        with patch.object(posts, "load", return_value=([], [])), redirect_stdout(out := io.StringIO()):
+            self.assertEqual(posts.main(["check", "--dir", str(self.hub), "--summary"]), 0)
+        self.assertIn("警告: 0 件", out.getvalue())
+
     def test_legacy_config_does_not_enable_reading_or_sharing(self):
         path = self.hub / posts.CONFIG
         old = {"public": [str(self.public)], "sources": {"teams": "private"},
