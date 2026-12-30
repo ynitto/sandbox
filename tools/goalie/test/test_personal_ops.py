@@ -219,6 +219,15 @@ class PersonalOpsTest(unittest.TestCase):
             self.assertIn("正常 不可視指示", output)
             self.assertIn("正常 outbox秘密情報", output)
             self.assertIn("正常 作法フック", output)
+            self.assertIn("未割当時の next 許可判定は正常", output)
+            policy = goalie.load_policy(self.hub)
+            policy["tools"] = {"shell": "deny"}
+            goalie.write_json(self.hub / "policy.json", policy)
+            denied_code, denied_output = self.cli("system", "doctor", "--dir", self.hub)
+            self.assertEqual(denied_code, 1)
+            self.assertIn("tools.shell が deny のため next を実行できません", denied_output)
+            policy["tools"] = {}
+            goalie.write_json(self.hub / "policy.json", policy)
             self.assertIn("フォルダに配置済み。稼働済みかは", output)
             self.assertIn("正常 フックの再発火 — エージェントを起動するフックはありません", output)
             extra = self.hub / ".github/hooks/extra.json"
