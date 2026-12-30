@@ -320,6 +320,18 @@ def folder_notes(root):
         yield read_note(path)
 
 
+def readable_notes(paths):
+    """読めないノートは止めずに飛ばし、どれを飛ばしたかを標準エラーに出す。"""
+    notes, skipped = [], 0
+    for source in paths:
+        try:
+            notes.append(read_note(source))
+        except (OSError, ValueError) as exc:
+            skipped += 1
+            print(f"読めないノートを飛ばしました: {source}（{exc}）", file=sys.stderr)
+    return notes, skipped
+
+
 def index_path(root, explicit):
     root = root.resolve()
     configured = explicit or os.getenv("KNOWLEDGE_STORE_INDEX_DIR")
@@ -355,7 +367,9 @@ def indexed_notes(root, path, *, rebuild=False):
                 return cache["notes"]
         except (OSError, ValueError, KeyError, TypeError):
             pass
-    notes = [read_note(source) for source in paths]
+    notes, skipped = readable_notes(paths)
+    if skipped:
+        return notes  # 飛ばしたノートは索引に残さず、直るまで毎回知らせる。
     payload = {"version": 1, "root": str(root), "manifest": manifest, "notes": notes}
     try:
         write_atomic(path, json.dumps(payload, ensure_ascii=False) + "\n")
