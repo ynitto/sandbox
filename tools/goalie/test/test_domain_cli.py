@@ -143,7 +143,7 @@ class DomainCliTests(unittest.TestCase):
                                    ([], "端末で起動してください")):
                 with self.subTest(entry=entry, extra=extra):
                     result = subprocess.run([sys.executable, str(GOALIE / entry[0]), *entry[1:], *extra],
-                                            stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8")
+                                            input="", capture_output=True, encoding="utf-8")   # Windows の NUL は端末扱い
                     self.assertEqual(result.returncode, 2)
                     self.assertIn(f"goalie system setup は{message}", result.stderr)
         # --dir を操作の前に書いても、無視せず断る。
