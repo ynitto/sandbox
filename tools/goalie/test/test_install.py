@@ -1,5 +1,6 @@
 """導入・更新（install.py）の動作を検証する。"""
 
+import ast
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
@@ -90,6 +91,18 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.files(), before)
         self.assertEqual(self.binary.stat().st_mtime_ns, stamp)
         self.assertNotIn("変更あり", self.call(self.installer(read_only=True).run)[1])
+
+    def test_every_module_imported_by_an_installed_module_is_installed(self):
+        """関数の中の import も含めて、配置したコピーだけで動くこと。install.py は clone でだけ動く。"""
+        local = {path.name for path in HERE.glob("*.py")} - {"install.py"}
+        missing = set()
+        for name in system_setup.GOALIE_MODULES:
+            for node in ast.walk(ast.parse((HERE / name).read_text(encoding="utf-8"))):
+                used = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
+                        else [node.module] if isinstance(node, ast.ImportFrom) and node.module else [])
+                missing |= {f"{name}: {module}.py" for module in used
+                            if f"{module}.py" in local - set(system_setup.GOALIE_MODULES)}
+        self.assertEqual(missing, set())
 
     def test_update_replaces_stale_files_but_never_follows_links(self):
         self.call(self.installer().run)
