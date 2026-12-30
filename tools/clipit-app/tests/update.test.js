@@ -11,7 +11,7 @@ const { PassThrough } = require("node:stream");
 const { spawn, spawnSync } = require("node:child_process");
 const {
   compareVersions, normalizeSource, installerEntry, newestInstaller, readSource, copyInstaller,
-  installScript, installArgs, installEnvironment, installability, Updater,
+  installScript, installArgs, installCommand, installEnvironment, installability, Updater,
 } = require("../src/update");
 const { parseArgs, publish } = require("../scripts/publish-update");
 
@@ -101,6 +101,16 @@ test("paths reach PowerShell through the environment, preserving Unicode and spa
   for (const value of Object.values(paths)) assert.ok(!script.includes(value));
 });
 
+test("cmd starts PowerShell with a console and within its command line limit", () => {
+  const { command, args, options } = installCommand({ pid: 4294967295, systemRoot: "C:\\Windows" });
+  assert.equal(command, "C:\\Windows\\System32\\cmd.exe");
+  // A detached PowerShell has no console and exits before it reads the script.
+  assert.ok(!options.detached);
+  assert.equal(options.windowsVerbatimArguments, true);
+  assert.match(args.at(-1), /^"start "" \/b "C:\\Windows\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe" [\w\s+/=-]+"$/);
+  assert.ok([command, ...args].join(" ").length < 8191);
+});
+
 test("only the installed Windows build can install", () => {
   assert.equal(installability({ platform: "win32", isPackaged: true, portable: false }).canInstall, true);
   assert.match(installability({ platform: "win32", isPackaged: true, portable: true }).reason, /ポータブル/);
@@ -168,11 +178,10 @@ test("install copies the installer, starts the detached script and quits", async
   await instance.check();
   assert.equal(await instance.install(), "0.22.0");
   assert.equal(fs.readFileSync(path.join(tmp, "clipit-update", "ClipIt Setup 0.22.0.exe"), "utf8"), "installer");
-  assert.match(calls.spawn[0].command, /powershell\.exe$/i);
-  assert.match(Buffer.from(calls.spawn[0].args.at(-1), "base64").toString("utf16le"), /--updated/);
-  assert.equal(calls.spawn[0].options.detached, true);
+  const expected = installCommand({ pid: 99 });
+  assert.equal(calls.spawn[0].command, expected.command);
+  assert.deepEqual(calls.spawn[0].args, expected.args);
   assert.equal(calls.spawn[0].options.windowsHide, true);
-  assert.deepEqual(calls.spawn[0].options.stdio, ["ignore", "pipe", "ignore"]);
   assert.ok(Object.values(calls.spawn[0].options.env).includes(path.join(tmp, "clipit-update", "ClipIt Setup 0.22.0.exe")));
   await new Promise((resolve) => setTimeout(resolve, 350));
   assert.equal(calls.quit, 1);
@@ -185,7 +194,7 @@ test("the app stays open if the updater fails before confirming readiness", asyn
   const tmp = tempDir();
   t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(tmp, { recursive: true, force: true }); });
   fs.writeFileSync(path.join(dir, "ClipIt Setup 0.22.0.exe"), "installer");
-  for (const event of ["error", "exit"]) {
+  for (const event of ["error", "close"]) {
     const { instance, calls } = updater(dir, { tmpdir: tmp, spawnFn: () => {
       const child = new EventEmitter();
       child.stdout = new PassThrough();

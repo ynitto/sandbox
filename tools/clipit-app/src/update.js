@@ -10,7 +10,7 @@
 //
 // A check runs at startup, once a day, and when the user presses "今すぐ確認". Nothing is installed
 // until the user chooses "更新する": the installer is copied next to the user's temp files, its sha256
-// is checked, and a hidden detached PowerShell process waits for ClipIt to exit, runs the installer
+// is checked, and a hidden PowerShell process that outlives ClipIt waits for ClipIt to exit, runs the installer
 // silently as an update (/S --updated, which keeps the user's start-at-login choice), and starts ClipIt
 // again (--force-run). Only the installed Windows build can do this: the portable exe and development
 // runs only show that a new version exists.
@@ -194,8 +194,24 @@ function installArgs(pid) {
     Buffer.from(installScript({ pid }), "utf16le").toString("base64")];
 }
 
+// { command, args, options } that start the script hidden and let it outlive ClipIt.
+// Not detached: Node then gives the child no console at all (DETACHED_PROCESS), and Windows PowerShell
+// exits before it reads the script. A child that is not detached is killed together with ClipIt, but its
+// own children are not, so cmd starts PowerShell in its hidden console and ends at once.
+// cmd sees only the system path, fixed switches and base64; user paths stay in the environment.
+function installCommand({ pid, systemRoot = process.env.SystemRoot || "C:\\Windows" }) {
+  const system32 = path.win32.join(systemRoot, "System32");
+  const powershell = path.win32.join(system32, "WindowsPowerShell", "v1.0", "powershell.exe");
+  return {
+    command: path.win32.join(system32, "cmd.exe"),
+    args: ["/d", "/s", "/c", `"start "" /b "${powershell}" ${installArgs(pid).join(" ")}"`],
+    options: { stdio: ["ignore", "pipe", "ignore"], windowsHide: true, windowsVerbatimArguments: true },
+  };
+}
+
 // A successful spawn alone does not prove the script started (e.g. policy blocks
-// PowerShell). Keep ClipIt open until the updater confirms it reached the wait.
+// PowerShell). Keep ClipIt open until the updater confirms it reached the wait. cmd ends before that;
+// "close" comes only once PowerShell, which holds the same stdout, has ended too.
 function waitForInstallerReady(child, timeout = 10000) {
   return new Promise((resolve, reject) => {
     let output = "";
@@ -203,7 +219,7 @@ function waitForInstallerReady(child, timeout = 10000) {
     function cleanup() {
       clearTimeout(timer);
       child.removeListener("error", fail);
-      child.removeListener("exit", exited);
+      child.removeListener("close", closed);
       child.stdout?.removeListener("data", data);
     }
     function fail(error) {
@@ -211,7 +227,7 @@ function waitForInstallerReady(child, timeout = 10000) {
       child.kill?.();
       reject(error);
     }
-    function exited(code) { fail(new Error(`更新処理が開始前に終了しました（${code}）。`)); }
+    function closed() { fail(new Error("更新処理が開始前に終了しました。")); }
     function data(chunk) {
       output += chunk.toString();
       if (!output.split(/\r?\n/).includes(UPDATE_READY)) return;
@@ -221,7 +237,7 @@ function waitForInstallerReady(child, timeout = 10000) {
       resolve();
     }
     child.on("error", fail);
-    child.once("exit", exited);
+    child.once("close", closed);
     child.stdout.on("data", data);
   });
 }
@@ -316,10 +332,8 @@ class Updater {
       const installer = await copyInstaller(source, entry, path.join(dir, entry.file));
       const env = { ...process.env,
         ...installEnvironment({ installer, log: path.join(this.tmpdir, "clipit-update.log"), appExe: this.execPath }) };
-      const powershell = path.win32.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-      const child = this.spawnFn(powershell, installArgs(this.pid), {
-        detached: true, stdio: ["ignore", "pipe", "ignore"], windowsHide: true, env,
-      });
+      const { command, args, options } = installCommand({ pid: this.pid });
+      const child = this.spawnFn(command, args, { ...options, env });
       await waitForInstallerReady(child);
       setTimeout(() => this.quit(), 300);
       return entry.version;
@@ -350,5 +364,5 @@ class Updater {
 
 module.exports = {
   MANIFEST, compareVersions, normalizeSource, installerEntry, newestInstaller, readSource,
-  copyInstaller, sha256Of, installScript, installArgs, installEnvironment, installability, Updater,
+  copyInstaller, sha256Of, installScript, installArgs, installCommand, installEnvironment, installability, Updater,
 };
