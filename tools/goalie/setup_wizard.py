@@ -36,7 +36,7 @@ CHANGE_WATCH = REPO / "tools/change-watch"
 SKILL_INSTALLER = REPO / "tools/skill-installer/install_external.py"
 GOALIE = HERE / "goalie.py"
 GOALIE_MODULES = (
-    "goalie.py", "setup_wizard.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
+    "goalie.py", "setup_wizard.py", "runner.py", "job_sweep.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
     "personal_ops.py", "posts.py", "posts_normalize.py", "posts_mark.py", "feed_events.py",
     "stages.py", "auto_update.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py", "knowledge_digest.py",
