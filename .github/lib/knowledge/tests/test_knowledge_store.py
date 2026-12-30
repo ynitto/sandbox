@@ -176,6 +176,25 @@ class KnowledgeStoreTest(unittest.TestCase):
         self.assertEqual(self.cli("list", "--kind", "atom")[1]["summary"], "検索の要約")
         self.assertEqual([hit["title"] for hit in self.cli("search", "--query", "要約")], ["別", "題"])
 
+    def test_unreadable_note_is_skipped_with_warning(self):
+        self.cli("put", "--title", "良い", "--kind", "atom", "--summary", "読める要約")
+        self.fixture("atom/壊れ.md", "---\ntitle: 壊れ\nsummary: [閉じない\n  続き\n---\n")
+        (self.root / "atom/文字化け.md").write_bytes(b"---\ntitle: \xff\n---\n")
+        for args in (("list",), ("search", "--query", "要約"), ("index",), ("get", "--title", "良い")):
+            with self.subTest(args=args):
+                result = subprocess.run([sys.executable, str(STORE), "--root", str(self.root), *args],
+                                        capture_output=True, encoding="utf-8")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("壊れ.md", result.stderr)
+                self.assertIn("文字化け.md", result.stderr)
+                output = json.loads(result.stdout)
+                if args[0] == "index":
+                    self.assertEqual(output["notes"], 1)
+                elif args[0] == "get":
+                    self.assertEqual(output["frontmatter"]["summary"], "読める要約")
+                else:
+                    self.assertEqual([note["title"] for note in output], ["良い"])
+
     def test_folder_scan_only_reads_direct_notes(self):
         self.fixture("atom/対象.md", "---\ntitle: 対象\n---\n")
         for relative in ("atom/深い/対象外.md", "meta/対象外.md", "対象外.md"):

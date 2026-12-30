@@ -187,6 +187,17 @@ class StoreBackendTests(IsolatedLtm):
         self.assertEqual(Path(embeddings.get_embeddings_path(str(notes))).parent, index)
         self.assertEqual(list(notes.iterdir()), [path])
 
+    def test_skipped_note_warning_reaches_caller(self):
+        root = self.root / "store"
+        (root / "memory").mkdir(parents=True)
+        (root / "memory/壊れ.md").write_text("---\nsummary: [閉じない\n  続き\n---\n", encoding="utf-8")
+        self.configure(**{"ltm-use": {"store_root": str(root)}})
+        errors = StringIO()
+        with redirect_stderr(errors):
+            notes = store_backend.store_call(memory_utils.load_config(), memory_utils.load_registry(), "list")
+        self.assertEqual(notes, [])
+        self.assertIn("壊れ.md", errors.getvalue())
+
     def test_store_root_takes_precedence_over_vault(self):
         root = self.root / "store"
         self.configure(**{"ltm-use": {"store_root": str(root)},

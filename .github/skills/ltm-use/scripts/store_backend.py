@@ -127,6 +127,8 @@ def store_process(config: dict, registry: dict, *store_args: str, derived_index:
     result = subprocess.run([*command, *store_args], capture_output=True, encoding="utf-8", env=env)
     if result.returncode:
         raise RuntimeError(result.stderr.strip() or f"knowledge_store.py: 終了コード {result.returncode}")
+    if result.stderr:   # 「読めないノートを飛ばしました」などの知らせを捨てない
+        print(result.stderr.strip(), file=sys.stderr)
     return result.stdout
 
 
