@@ -1327,6 +1327,7 @@ Copilot アプリはセッションを開いたフォルダの `.github/hooks/*.
 
 無い振り先・相対パスの振り先には置かず、`system doctor` が警告します。
 ハブの未割当時に生成された `runner.py next` が許可されることも、ウィザードの診断と `system doctor` の「作法フック」で点検します。ジョブは取得しません。拒否された場合は policy の shell 設定、フックと runner のパス、ハブと受け箱の経路などの理由を表示します。権限制御を無効化せず設定を確認してください。実際の Copilot セッションでの稼働確認は別に必要です。
+実セッションの `next` が `--dir がハブのパスと一致しません` で拒否された場合は、ハブの `.goalie/hook.jsonl` を確認します。拒否行の `diagnostic` に、実際の cwd（`cwd_source` は payload または process）、指定された `requested_dir`、解決後の `resolved_dir`、照合先 `expected_hub` を記録します。PowerShell では `Get-Content .goalie/hook.jsonl -Encoding UTF8 -Tail 10` で読みます。ローカルパスを含むのでログを外部へ共有する際は伏せてください。コマンド全文や報告トークンは記録せず、許可判定も変更しません。
 
 振り先を足したときはウィザードを再実行するか、手動で置きます。手動でも同じ状態フォルダを指定します。
 
