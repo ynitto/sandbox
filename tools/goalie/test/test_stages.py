@@ -338,6 +338,7 @@ class SlowStageTests(unittest.TestCase):
             "knowledge_curate_audit": {"every_min": 15, "max_every_min": 15, "reason": "共有境界の監査の"},
             "harvest": {"at": ["06:00", "13:00", "20:00"], "grace_hours": 6},
             "derivatives": {"at": "04:30", "grace_hours": 6},
+            "retention": {"at": "03:30", "grace_hours": 20},
         })
         for key in rules.keys() - {"knowledge_curate_audit"}:  # 監査は schedule の対象外
             for bad in ([], None, False, {}):

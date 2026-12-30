@@ -10,7 +10,7 @@
 | source, scope | 必須、空でない文字列。取得元と ID の名前空間 |
 | updated_at | 任意。タイムゾーン付き ISO 8601、版の日時の既定値。省略・経過時間だけでは警告しない。0 件時も省略可 |
 | visibility | public / private。省略可。置き場所・共有上限・強制非共有に従う |
-| thread_id, channel, title, kind, observed_at | 任意。投稿の既定属性・版の日時として読む |
+| thread_id, channel, title, observed_at | 任意。投稿の既定属性・版の日時として読む |
 | count | 投稿数。あれば投稿境界と照合する。JSONコメント・配列形式では省略可（0 件時は count: 0 または posts: []）。旧属性行形式の複数投稿は必須 |
 
 frontmatter の読み取り上限は 64 KiB・256 行以内。UTF-8 BOM・CRLF・LF を読める。
@@ -32,7 +32,7 @@ frontmatter の読み取り上限は 64 KiB・256 行以内。UTF-8 BOM・CRLF�
 | 宛先 | to（JSON 文字列または文字列配列） |
 | 削除 | deleted（任意）。JSON boolean の true/false、またはタイムゾーン付き ISO 8601 削除日時の文字列。省略は未削除 |
 | 返信待ち | needs_reply、JSON boolean 等 |
-| その他 | kind, status, assignee, due_at, thread_rule, observed_at, updated_at, edited_at |
+| その他 | status, assignee, due_at, thread_rule, observed_at, updated_at, edited_at |
 
 **通常投稿の必須は ID・タイムゾーン付き日時・本文だけ**（ファイルの必須は schema_version・source・scope）。明示削除では本文が不要で、投稿日時は有効な版の日時で代用できる。削除日時指定なら削除日時で代用する。それ以外の投稿属性は任意。書き手不明を架空の名前や本人扱いで補わない。
 
@@ -76,7 +76,7 @@ updated_at: 2026-12-26T10:30:00+09:00
 
 # 件名
 
-<!-- post {"id":"m1","at":"2026-12-26T10:00:00+09:00","author":"送信者","subject":"件名","to":["user@example.invalid"],"thread_id":"mail-t1","kind":"mail"} -->
+<!-- post {"id":"m1","at":"2026-12-26T10:00:00+09:00","author":"送信者","subject":"件名","to":["user@example.invalid"],"thread_id":"mail-t1"} -->
 
 原文です。
 ```
@@ -115,8 +115,8 @@ count: 0
 
 - 外の集約側が共有・非共有を別フォルダに振り分ける。非共有原文は Git・共有同期・検索索引の外に置く。迷ったら非共有。visibility は明示を推奨するが省略可。
 - Goalie の `posts.sources` の public 登録が共有の上限。未登録は非共有。ファイル・投稿の区分が異なる場合は厳しい方、非共有置き場は常に非共有。
-- `teams-chat`・`teams-dm`・`teams-meeting`・`meeting` のソース、Teams のチャット・DM・会議の位置（source/scope/channel/フォルダ）、種類が `dm`・`meeting` のものや未知の kind は常に非共有。種類が `chat`・`group-chat`・`groupchat`・`チャット`・`グループチャット` の場合は種類だけで非共有にせず、置き場所・visibility・取得元の上限に従う。過去の非共有記録は自動的に共有へ戻さない。既知の他の kind は `channel`・`thread`・`post`・`announcement`・`mail`・`email`・`task`・`ticket`・`document`。
-- 書き出す前に振り分けを検査する。共有側に非共有が混入した回は失敗にする。非共有をモデルへ渡すには別の明示設定が必要。
+- `teams-chat`・`teams-dm`・`teams-meeting`・`meeting` のソース、Teams のチャット・DM・会議の位置（source/scope/channel/フォルダ）は常に非共有。過去の非共有記録は自動的に共有へ戻さない。種類（kind）の行は読み飛ばし、区分には使わない。
+- 書き出す前に振り分けを検査する。共有側に非共有が混入した回は失敗にする。非共有の投稿も既定でモデルへ渡す（`posts.allow_private_copilot: false` で止める）。
 - 原文の保存形式と要約生成は集約側の責務。Goalie は読んだ原文と既存属性を使用する。
 
 導入前はダミーの新規・再実行・編集・明示削除・非共有を検証し、ハブを設定した後で `goalie posts check --dir HUB` に警告がないことと実際に読んだ ID・版・区分を照合する。棚卸し件数だけを合格条件にしない。

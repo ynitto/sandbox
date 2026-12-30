@@ -1314,7 +1314,7 @@ OPERATION_KINDS = {
     "approved_then_failed", "check_disagreement", "approval_policy_candidate",
 }
 OPERATIONS_PATH = re.compile(
-    r"(?:state\.json|\.goalie/works/[^/]+/hook\.jsonl|\.goalie/(?:hook\.jsonl|discovery/(?:history\.jsonl|proposals/p[0-9a-f]+\.json))"
+    r"(?:state\.json|\.goalie/works/[^/]+/hook(?:\.1)?\.jsonl|\.goalie/(?:hook(?:\.1)?\.jsonl|discovery/(?:history\.jsonl|proposals/p[0-9a-f]+\.json))"
     r"|(?:\.copilot-jobs/)?(?:stuck-history\.jsonl|(?:results|done)/[^/]+\.md))\Z"
 )
 
@@ -1385,7 +1385,9 @@ def operations(paths: list[Path], now: dt.datetime) -> list[dict]:
                             tally("discipline_escalated", match[1] if match else "escalated",
                                   path, _line(number), at)
 
-        for path in (root / WORK / "hook.jsonl", *sorted(root.glob(".goalie/works/*/hook.jsonl"))):
+        # hook.1.jsonl は時限削除（retention.py）が切り替えた 1 つ前の記録。
+        for path in (*(root / WORK / name for name in ("hook.1.jsonl", "hook.jsonl")),
+                     *sorted(root.glob(".goalie/works/*/hook*.jsonl"))):
             for number, row in rows(path):
                 if row.get("decision") == "deny":
                     # Older hooks only recorded prose. Group by the fixed prefix before tool arguments.

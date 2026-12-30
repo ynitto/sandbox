@@ -13,7 +13,7 @@ ACTIONS = {
     "goal": ("init", "show", "tick", "act", "review"),
     "work": ("add", "list", "bind", "archive", "check", "resolve-send", "cycle", "pattern"),
     "policy": ("simulate", "report", "criteria", "hook", "ack"),
-    "system": ("backup", "derivatives", "doctor", "drift", "e2e", "hooks", "jobs", "prompt", "restore", "setup",
+    "system": ("backup", "derivatives", "doctor", "drift", "e2e", "hooks", "jobs", "prompt", "prune", "restore", "setup",
                "targets"),
 }
 # 整理で移した操作。別名にはせず、打たれたら移り先を案内して止める。
@@ -66,6 +66,7 @@ def help_main():
   system jobs     受け箱の依頼を見る・片付ける（show・close・withdraw・notify-stuck・export）
   system targets  振り先を見る・直す（add・remove・list・sync・correct）
   system prompt   Copilot アプリの自動実行に貼るプロンプト
+  system prune    古い記録の片付け（既定は調べるだけ。--apply で消す）
   system derivatives  派生物の出典IDの棚卸し（run・status）
   vault      Vault の表示・同期
 
