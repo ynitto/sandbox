@@ -1,4 +1,4 @@
-"""agent-batch から初期設定に使った clone を更新し、新しい版のウィザードを別プロセスで動かす。"""
+"""agent-batch から導入元の clone を更新し、新しい版の導入と設定の作り直しを別プロセスで動かす。"""
 from __future__ import annotations
 
 import json
@@ -8,11 +8,11 @@ import subprocess
 import sys
 import tempfile
 
-# 人がウィザードを実行したときの出所。無人実行はこれと一致したときだけ pull する。
+# 人が goalie system setup を実行したときの出所。無人実行はこれと一致したときだけ pull する。
 SOURCE = Path(".goalie/config/auto-update-source.json")
 SOURCE_VERSION = 1
 PINNED_PATHS = ("update_source", "update_vault", "dagu", "root_dir")
-RERUN = "更新元を確かめ、その clone からウィザードを手で再実行して記録してください"
+RERUN = "goalie system setup を端末で開き、更新元のフォルダを確かめて設定を確定してください"
 
 
 def settings_for(hub: Path) -> dict:
@@ -23,7 +23,7 @@ def settings_for(hub: Path) -> dict:
     for key in ("hub", "root_dir", "update_source", "update_vault", "dagu"):
         value = settings.get(key)
         if not isinstance(value, str) or not Path(value).is_absolute() or not Path(value).is_dir():
-            raise ValueError(f"前回の {key} を確認できません。clone からウィザードを再実行してください")
+            raise ValueError(f"前回の {key} を確認できません。clone の install.py を実行してください")
     if Path(settings["hub"]).resolve() != hub.resolve():
         raise ValueError("初期設定のハブが一致しません")
     if not isinstance(settings.get("local_skills"), list):
@@ -58,7 +58,7 @@ def source_of(repo: Path) -> dict:
 
 
 def record_source(hub: Path, settings: dict) -> None:
-    """人がウィザードを実行したときだけ呼ぶ。無人の自動更新からは呼ばない。"""
+    """人が goalie system setup を実行したときだけ呼ぶ。無人の自動更新からは呼ばない。"""
     import runner
 
     paths = {key: str(Path(settings[key]).resolve()) for key in PINNED_PATHS}
@@ -79,14 +79,14 @@ def pinned_settings(hub: Path) -> tuple[dict, dict]:
     for key in PINNED_PATHS:
         # 記録側は解決し直さない。記録した場所が後からリンクに替わった場合も不一致にする。
         if Path(settings[key]).resolve() != Path(pin[key]):
-            raise ValueError(f"前回の {key} が、人が実行したウィザードの記録と一致しません。{RERUN}")
+            raise ValueError(f"前回の {key} が、人が確定した記録と一致しません。{RERUN}")
     return settings, pin
 
 
 def check_remote(repo: Path, pin: dict) -> None:
     # URL は資格情報を含み得るので、どちらの値も出さない。
     if any(pin[key] != value for key, value in source_of(repo).items()):
-        raise ValueError(f"更新元の追跡先が、人が実行したウィザードの記録と一致しません。{RERUN}")
+        raise ValueError(f"更新元の追跡先が、人が確定した記録と一致しません。{RERUN}")
 
 
 def pull(repo: Path) -> None:
@@ -103,7 +103,7 @@ def pull(repo: Path) -> None:
     # ローカルだけが先に進んでいる場合も pull は成功する。
     if after != git("rev-parse", "@{upstream}"):
         raise ValueError("更新元に追跡先と異なるコミットがあります")
-    git("ls-files", "--error-unmatch", "tools/goalie/auto_update.py", "tools/goalie/system_setup.py")
+    git("ls-files", "--error-unmatch", "tools/goalie/auto_update.py", "tools/goalie/install.py")
     print(f"auto_update: {before[:12].decode()} → {after[:12].decode()}", file=sys.stderr)
 
 
@@ -128,22 +128,25 @@ def main(argv: list[str]) -> int:
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                     env=dict(os.environ, PYTHONIOENCODING="utf-8"))
             if result.returncode:
-                print("auto_update: ウィザードに失敗しました。ハブの setup-report.md を確認してください",
+                print("auto_update: 導入か設定に失敗しました。上の表示とハブの setup-report.md を確認してください",
                       file=sys.stderr)
                 return 1
     return 0
 
 
 def apply_update(directory: str) -> int:
-    import system_setup
+    """pull した後の clone で、導入し直してから設定を作り直す。"""
+    import install
 
     hub = Path(directory)
     # 別プロセスで設定を読み直すので、pull の間に書き換えられていないかもう一度照合する。
     settings, _ = pinned_settings(hub)
-    if system_setup.REPO != Path(settings["update_source"]).resolve():
+    if install.REPO != Path(settings["update_source"]).resolve():
         raise ValueError("初期設定に使った clone と一致しません")
-    options = system_setup.Options(yes=True, hub=str(hub), obsidian_vault=settings["update_vault"],
-                                   dagu_dir=settings["dagu"], external_skills=(), pin_source=False)
-    wizard = system_setup.Wizard(options)
-    wizard.local_skills = [name for name in system_setup.LOCAL_SKILLS if name in settings["local_skills"]]
-    return wizard.run()
+    root = Path(settings["root_dir"]).resolve()
+    # 外部スキルは配布元から取得するため、無人では更新しない。
+    installer = install.Installer(root, local_skills=settings["local_skills"], external_skills=())
+    done = installer.run()
+    for alert in installer.alerts:   # 標準出力は捨てられるので、対処が要ることだけを残す。
+        print(f"auto_update: {alert}", file=sys.stderr)
+    return install.regenerate(root, hub) if done else 1

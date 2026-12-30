@@ -2831,7 +2831,7 @@ def format_main(argv=None) -> int:
     try:
         spec = (Path(__file__).resolve().parent / "setup_assets/posts-format.md").read_text(encoding="utf-8")
     except (OSError, UnicodeError):
-        print("goalie posts format: 書式ファイルを読めません。ウィザードで配置・更新してください。", file=sys.stderr)
+        print("goalie posts format: 書式ファイルを読めません。リポジトリの clone で python tools/goalie/install.py を実行してください。", file=sys.stderr)
         return 1
     print(spec, end="")
     return 0

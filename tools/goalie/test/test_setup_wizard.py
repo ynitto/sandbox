@@ -109,8 +109,8 @@ class SetupWizardTests(unittest.TestCase):
                 self.assertEqual(wizard.posts_changes, {"sources": {"teams": "public"}})
 
     def test_groups_and_feature_choices(self):
-        self.assertEqual(len(system_setup.GROUPS), 9)
-        self.assertCountEqual(system_setup.ITEMS, system_setup.FIELDS.keys())
+        self.assertEqual(len(system_setup.GROUPS), 7)
+        self.assertCountEqual([key for _, keys in system_setup.GROUPS for key in keys], system_setup.FIELDS)
         self.assertEqual(system_setup.item("today"), "6「Obsidianに出す機能」の3")
         self.assertEqual(system_setup.item("update_source"), "1「保存場所」の5")
         options = ("--sync-dir", str(self.sync))
@@ -145,7 +145,7 @@ class SetupWizardTests(unittest.TestCase):
         (clone / ".git").mkdir(parents=True)
         goalie = clone / "tools/goalie"
         goalie.mkdir(parents=True)
-        (goalie / "system_setup.py").write_text("#\n", encoding="utf-8")
+        (goalie / "install.py").write_text("#\n", encoding="utf-8")
         (goalie / "auto_update.py").write_text("#\n", encoding="utf-8")
         return clone
 
@@ -368,7 +368,6 @@ class SetupWizardTests(unittest.TestCase):
         skill.write_text("手元の変更\n", encoding="utf-8")
         moved = self.root / "別の成果物"
         result = self.run_deployed("--yes", "--artifact-dir", str(moved))
-        self.assertIn("設定だけを行います", result.stdout)
         self.assertNotIn("見つかりません（", result.stdout)
         self.assertIn("- [x] 12. スキルの設定", result.stdout)
         self.assertEqual(skill.read_text(encoding="utf-8"), "手元の変更\n")
@@ -380,33 +379,27 @@ class SetupWizardTests(unittest.TestCase):
                                capture_output=True, encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"})
         self.assertIn("一致 Dagu YAML（依頼の巡回）", drift.stdout, drift.stderr)
 
+    def test_setup_stops_when_goalie_is_missing_or_another_version(self):
+        output = subprocess.run(
+            [sys.executable, "-B", "-c", "import sys, system_setup, wizard_options; "
+             "sys.exit(system_setup.start(wizard_options.parse(sys.argv[1:])))",
+             "--yes", "--root-dir", str(self.root), "--hub", str(self.hub)],
+            cwd=WIZARD_CLI.parent, capture_output=True, encoding="utf-8",
+            env={**os.environ, "PYTHONPATH": str(WIZARD.parent), "PYTHONIOENCODING": "utf-8"})
+        self.assertEqual(output.returncode, 1)
+        self.assertIn("goalie が入っていない", output.stdout)
+        self.assertFalse((self.hub / ".goalie").exists())
+        self.run_wizard()
+        (self.root / "tools/goalie/runner.py").write_bytes(b"# old runner\n")
+        output = self.invoke("--check", check=False)
+        self.assertIn("版が違います。リポジトリの clone で python tools/goalie/install.py を実行してください", output)
+
     def test_deployed_copy_points_to_the_clone_when_files_are_missing(self):
         self.run_wizard()
         shutil.rmtree(self.home / ".copilot/skills/ltm-use")
         result = self.run_deployed("--yes", check=False)
         self.assertIn("スキルが入っていません", result.stdout)
-        self.assertIn("リポジトリの clone で python tools/goalie/goalie.py system setup", result.stdout)
-
-    def test_deployed_copy_does_not_offer_skill_choices(self):
-        with patch.object(system_setup, "deployed_copy", return_value=True):
-            _, screen, wizard = self.converse(["8", "9", "q"])
-        self.assertEqual(screen.count("スキルを追加・更新するときは"), 2)
-        self.assertEqual((wizard.external_skills, wizard.local_skills), ([], []))
-
-    def test_failed_copy_can_be_retried(self):
-        source = self.root / "source"
-        destination = self.root / "destination"
-        source.write_bytes(b"complete")
-
-        def interrupted(original, output):
-            output.write(b"partial")
-            raise OSError("write failed")
-
-        with patch.object(system_setup.shutil, "copyfileobj", side_effect=interrupted):
-            with self.assertRaises(OSError):
-                system_setup.copy_missing(source, destination)
-        self.assertTrue(system_setup.copy_missing(source, destination))
-        self.assertEqual(destination.read_bytes(), b"complete")
+        self.assertIn("リポジトリの clone で python tools/goalie/install.py", result.stdout)
 
     def test_failed_dag_write_can_be_retried_at_the_same_path(self):
         destination = self.root / "agent-cycle.yaml"
@@ -560,18 +553,12 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(plugin, (watch_dir / "teams_bridge.py").as_posix())
         subprocess.run([*prefix, "--plugin", plugin, "check-file", "--help"], check=True, capture_output=True)
 
-    def test_replay_reuses_tools_and_keeps_config_and_report_drafts(self):
+    def test_replay_keeps_config_and_report_drafts(self):
         self.invoke("--yes")
-        binary = self.root / "tools/change-watch" / ("change-watch.pyz" if os.name == "nt" else "change-watch")
-        binary.write_bytes(b"already installed")
         config = self.root / "change-watch/change-watch.yaml"
         config.write_bytes(b"\xffcustom")
         report = self.report.read_bytes()
-        output = self.invoke("--yes", "--sync-dir", str(self.sync))
-        self.assertEqual(binary.read_bytes(), b"already installed")
-        self.assertIn("既存のモジュールを再利用します", output)
-        self.assertNotIn("モジュールを新しい内容に更新", output)
-        self.assertNotIn("初期設定用ファイルを新しい内容に更新", output)
+        self.invoke("--yes", "--sync-dir", str(self.sync))
         self.assertEqual(config.read_bytes(), b"\xffcustom")
         self.assertEqual(self.report.read_bytes(), report)
         draft = config.with_name(config.name + ".new")
@@ -791,41 +778,6 @@ class SetupWizardTests(unittest.TestCase):
         self.invoke("--yes")
         self.assertEqual(hub_config.read_text(encoding="utf-8"), original)
 
-    def test_replay_refreshes_stale_goalie_modules_and_assets(self):
-        self.invoke("--yes")
-        installed = self.root / "tools/goalie"
-        module = installed / "runner.py"
-        asset = installed / "setup_assets/obsidian-agent/templates/スレッド.md"
-        # リンク越しには書き込まない（リンク先は利用者の持ち物として、古くてもそのまま使う）。
-        linked = installed / "job_token.py"
-        link_target = self.root / "outside.py"
-        outside = linked.read_bytes() + b"\n# outside\n"
-        link_target.write_bytes(outside)
-        linked.unlink()
-        linked.symlink_to(link_target)
-        module.write_bytes(b"# old runner\n")
-        asset.write_bytes(b"old thread template\n")
-        before = self.snapshot()
-        for mode, status in (("--check", "未設定"),):
-            # --check は未設定があると終了コード 1 になる。
-            output = self.invoke(mode, "--yes", "--sync-dir", str(self.sync), check=False)
-            self.assertIn(f"2. goalie（{status}）", output)
-            self.assertIn(f"モジュールを新しい内容に更新します ({module})", output)
-            self.assertIn(f"初期設定用ファイルを新しい内容に更新します ({asset})", output)
-            self.assertNotIn(f"更新します ({linked})", output)
-            self.assertEqual(self.snapshot(), before)
-        output = self.invoke("--yes", "--sync-dir", str(self.sync))
-        self.assertIn(f"モジュールを新しい内容に更新しました ({module})", output)
-        self.assertIn(f"初期設定用ファイルを新しい内容に更新しました ({asset})", output)
-        self.assertEqual(module.read_bytes(), (WIZARD.parent / "runner.py").read_bytes())
-        self.assertEqual(asset.read_bytes(), (WIZARD.parent / asset.relative_to(installed)).read_bytes())
-        self.assertNotIn(f"更新しました ({linked})", output)
-        self.assertTrue(linked.is_symlink())
-        self.assertEqual(link_target.read_bytes(), outside)
-        self.assertEqual(list(installed.glob("*.tmp")), [])
-        self.assertIn("2. goalie（済）", self.invoke("--check", "--yes", "--sync-dir", str(self.sync)))
-
-
     def test_former_existing_tool_paths_are_replaced_by_the_root_copies(self):
         custom = self.root / "custom tools"
         custom.mkdir()
@@ -860,6 +812,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertFalse(self.dag.with_name("agent-cycle.yaml.new").exists())
 
     def test_dag_proposal_steps_follow_hub_type(self):
+        self.install_files("--root-dir", self.root)
         self.hub.mkdir()
         state = self.hub / "state.json"
         workspace = self.hub / ".goalie/workspace.json"
@@ -959,8 +912,15 @@ class SetupWizardTests(unittest.TestCase):
         # 端末の有無は呼び出し側で差し替える。
         return system_setup.Wizard(wizard_options.parse(options))
 
+    def install_files(self, *options):
+        """clone の install.py と同じ配置をしておく。"""
+        with redirect_stdout(io.StringIO()):
+            self.assertTrue(wizard_options.install_files(wizard_options.parse(options)))
+
     def converse(self, answers, *options, libraries=(), dagu=None, clipboard=True):
         # 端末での対話を再現し、(終了コード, 画面, ウィザード) を返す。
+        if "--check" not in options and answers[-1:] != ["q"]:
+            self.install_files("--root-dir", self.root, *options)
         screen = io.StringIO()
         with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)), \
                 patch("builtins.input", side_effect=answers) as prompt, \
@@ -1103,6 +1063,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertFalse(other.exists())
 
     def test_unattended_runs_ignore_detected_folders(self):
+        self.install_files("--root-dir", self.root)
         library, dags = self.library(ready=False), self.root / "live"
         for options in (("--yes",),):
             screen = io.StringIO()
@@ -1191,22 +1152,6 @@ class SetupWizardTests(unittest.TestCase):
             self.assertEqual(wizard.diagnose(), "要確認")
         self.assertIn("不合格 Traceback … TypeError: y。", screen.getvalue())
 
-    def test_missing_tool_sources_are_reported_with_guidance(self):
-        missing = self.root / "missing/install.py"
-        with self.assertRaisesRegex(ValueError, "change-watch のインストーラーが見つかりません") as caught:
-            system_setup.require_sources(
-                "change-watch のインストーラー", (missing,), "--change-watch-path で指定してください。")
-        self.assertIn(missing.as_posix(), str(caught.exception))
-        self.assertIn("--change-watch-path", str(caught.exception))
-        system_setup.require_sources("ある", (WIZARD,), "")
-        wizard = self.make_wizard("--yes")
-        wizard.root = self.root
-        bridge = self.root / "missing/teams_bridge.py"
-        with patch.object(system_setup, "BRIDGE", bridge), redirect_stdout(io.StringIO()):
-            with self.assertRaisesRegex(ValueError, "プラグイン（Teams 依頼の受付）が見つかりません"):
-                wizard.watch_config_setup()
-        self.assertFalse((self.root / "change-watch").exists())
-
     def test_prerequisites_report_missing_modules(self):
         names = ("job_token.py", "route_sync.py", "discovery.py", "routines.py")
         (self.root / "runner.py").touch()
@@ -1234,283 +1179,6 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(policy["routines"]["sources"], [str(self.root / "routines/.statemachine")])
         self.assertEqual(policy["routines"]["publish_to"], str(self.root / "routines/.statemachine"))
 
-    def test_skill_defaults_include_kiro_when_present_and_keep_existing_configuration(self):
-        custom = self.root / "Kiro home"
-        with patch.object(shutil, "which", return_value=None):
-            self.assertEqual(system_setup.skill_homes(self.home), {"copilot": self.home / ".copilot"})
-        with patch.object(shutil, "which", side_effect=lambda name: name if name == "kiro-cli" else None):
-            self.assertEqual(system_setup.skill_homes(self.home)["kiro"], self.home / ".kiro")
-        with patch.dict(os.environ, {"KIRO_HOME": str(custom)}):
-            wizard = system_setup.Wizard(system_setup.Options(root_dir=str(self.root), hub=str(self.hub)))
-        wizard.resolve_settings()
-        wizard.runner = runner
-        self.assertEqual(wizard.install_skills(), "済")
-        self.assertFalse((self.home / ".kiro").exists())
-        self.assertEqual(set(wizard.skill_homes.values()), {self.home / ".copilot", custom})
-        self.assertEqual(len(wizard.external_skills), 12)
-        official = {"obsidian-markdown", "obsidian-bases", "json-canvas", "obsidian-cli",
-                    "obsidian-headless", "defuddle", "knap"}
-        self.assertTrue(official.issubset(wizard.external_skills))
-        self.assertNotIn("local_obsidian", system_setup.FIELDS)
-        self.assertIn("graphify", wizard.external_skills)
-        self.assertIn("playwright-cli", wizard.external_skills)
-        for name, module, function in (("git-skill-manager", "registry", "_agent_home"),
-                                       ("persona-use", "persona_utils", "get_agent_home"),
-                                       ("wiki-use", "wiki_utils", "get_agent_home"),
-                                       ("obsidian-use", "vault", "agent_home")):
-            result = subprocess.run(
-                [sys.executable, "-B", "-c", f"import {module}; print({module}.{function}())"],
-                cwd=custom / "skills" / name / "scripts", capture_output=True, encoding="utf-8",
-                env={**os.environ, "KIRO_HOME": str(custom), "OBSIDIAN_USE_AGENT_HOME": "",
-                     "PYTHONIOENCODING": "utf-8"}, check=True)
-            self.assertEqual(Path(result.stdout.strip()), custom)
-        for home in wizard.skill_homes.values():
-            local = {path.name for path in (home / "skills").iterdir()}
-            self.assertEqual(len(local), 13)
-            self.assertIn("obsidian-use", local)
-            self.assertTrue(official.isdisjoint(local))
-            registry = home / "skill-registry.json"
-            data = system_setup.read_object(registry)
-            data["skill_configs"]["persona-use"]["persona_home"] = "my-custom-location"
-            data["extra"] = 123
-            original = json.dumps(data).encode()
-            registry.write_bytes(original)
-            self.assertEqual(wizard.install_skills(), "済")
-            self.assertEqual(registry.read_bytes(), original)
-            for name in wizard.external_skills:
-                path = home / "skills" / name / "SKILL.md"
-                path.parent.mkdir()
-                path.write_bytes(b"old")
-        with patch.object(subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
-            self.assertEqual(wizard.install_external_skills(), "済")
-            cmd = run.call_args.args[0]
-            self.assertEqual(cmd[cmd.index("--agent") + 1], "all")
-            self.assertEqual(cmd[cmd.index("--only") + 1:], wizard.external_skills)
-            self.assertEqual(run.call_args.kwargs["env"]["KIRO_HOME"], str(custom))
-            wizard.read_only = True
-            self.assertEqual(wizard.install_external_skills(), "済")
-            run.assert_called_once()
-
-    def test_external_skills_install_and_update_selection_in_copilot(self):
-        installer = self.root / "install_external.py"
-        installer.write_text("""
-import sys
-from pathlib import Path
-assert sys.argv[1:] == ["--agent", "copilot", "--keep-extra-files", "--only", "drawio", "yomiyasu", "obsidian-bases"]
-for name in sys.argv[5:]:
-    folder = Path.home() / ".copilot/skills" / name
-    folder.mkdir(exist_ok=True)
-    (folder / "SKILL.md").write_text(name)
-""", encoding="utf-8")
-        existing = self.home / ".copilot/skills/drawio/SKILL.md"
-        existing.parent.mkdir(parents=True)
-        existing.write_bytes(b"manual")
-        group, drawio, _ = edit("drawio")
-        choices = ", ".join(edit(key)[1] for key in ("drawio", "yomiyasu", "obsidian-bases", "drawio"))
-        answers = [group, f"{drawio},99", choices, edit("graphify")[1], edit("graphify")[1], ""]
-        with patch.object(system_setup, "SKILL_INSTALLER", installer), \
-                patch.object(system_setup, "skill_homes", return_value={"copilot": self.home / ".copilot"}):
-            code, screen, wizard = self.converse(answers + [""])
-        self.assertEqual(code, 0, screen)
-        self.assertIn("表示された番号を入力してください", screen)
-        self.assertIn("外部スキル: drawio、yomiyasu、obsidian-bases", screen)
-        self.assertIn("PyPI", screen)
-        self.assertEqual(existing.read_bytes(), b"drawio")
-        for name in ("yomiyasu", "obsidian-bases"):
-            self.assertTrue((self.home / ".copilot/skills" / name / "SKILL.md").is_file())
-            self.assertFalse((self.home / ".kiro/skills" / name).exists())
-        self.assertIn("外部スキル（済）", self.report.read_text(encoding="utf-8"))
-        with patch.object(subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
-            self.assertEqual(wizard.install_external_skills(), "済")
-            run.assert_called_once()
-        self.assertNotIn("rtk", system_setup.EXTERNAL_SKILLS)
-        self.assertNotIn("ponytail", system_setup.EXTERNAL_SKILLS)
-
-    def test_external_skills_preview_and_cancel_do_not_run_installer(self):
-        answers = edit("drawio")
-        before = self.snapshot()
-        with patch.object(system_setup, "SKILL_INSTALLER", self.root / "missing.py"):
-            code, _, _ = self.converse(answers + ["q"])
-            self.assertEqual(code, 130)
-            _, screen, _ = self.converse(answers + [""], "--check")
-            self.assertIn("外部スキル（未設定）", screen)
-        self.assertEqual(self.snapshot(), before)
-
-    def test_external_skills_can_be_disabled_for_offline_setup(self):
-        wizard = system_setup.Wizard(system_setup.Options(root_dir=str(self.root), hub=str(self.hub)))
-        before = self.snapshot()
-        screen = io.StringIO()
-        with patch("builtins.input", side_effect=["8", "0", "", ""]), redirect_stdout(screen):
-            self.assertTrue(wizard.confirm_settings())
-        self.assertIn("CLI も導入・更新します", screen.getvalue())
-        self.assertIn("外部スキル: 選択なし", screen.getvalue())
-        with patch.object(subprocess, "run") as run:
-            self.assertEqual(wizard.install_external_skills(), "対象なし")
-            run.assert_not_called()
-        self.assertEqual(self.snapshot(), before)
-
-    def test_external_skills_failure_and_missing_output_are_reported(self):
-        for code in (1, 0):
-            wizard = self.make_wizard()
-            wizard.change("drawio")
-            with patch.object(subprocess, "run", return_value=SimpleNamespace(returncode=code)), \
-                    redirect_stdout(io.StringIO()):
-                wizard.step("外部スキル", wizard.install_external_skills)
-            self.assertTrue(wizard.failed)
-            self.assertIn("要確認", wizard.lines[0])
-            self.assertIn("drawio", wizard.lines[-1])
-
-    def test_external_skills_protect_existing_folder_without_manifest(self):
-        folder = self.home / ".copilot/skills/drawio"
-        folder.mkdir(parents=True)
-        (folder / "notes").write_bytes(b"manual")
-        wizard = self.make_wizard()
-        wizard.change("drawio")
-        with patch.object(subprocess, "run") as run, self.assertRaisesRegex(ValueError, "SKILL.md"):
-            wizard.install_external_skills()
-        run.assert_not_called()
-
-    def test_external_skills_reject_linked_destination(self):
-        folder = self.home / ".copilot/skills"
-        folder.parent.mkdir(parents=True)
-        try:
-            folder.symlink_to(self.vault, target_is_directory=True)
-        except OSError as error:
-            if os.name == "nt" and error.winerror in (5, 1314):
-                self.skipTest("シンボリックリンクを作成する権限がありません")
-            raise
-        wizard = self.make_wizard()
-        wizard.change("drawio")
-        with patch.object(subprocess, "run") as run, self.assertRaisesRegex(ValueError, "スキル設定先"):
-            wizard.install_external_skills()
-        run.assert_not_called()
-
-    def skill_pair(self):
-        source = self.root / "repo/.github/skills/sample"
-        target = self.home / ".copilot/skills/sample"
-        source.mkdir(parents=True)
-        target.mkdir(parents=True)
-        (source / "SKILL.md").write_bytes(b"new\n")
-        return source, target, self.home / ".copilot/skill-backups"
-
-    def test_copy_skill_recognizes_history_with_different_newlines(self):
-        source, target, backups = self.skill_pair()
-        repo = self.root / "repo"
-
-        def git(*args):
-            subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.com",
-                            "-c", "commit.gpgsign=false", *args], cwd=repo, check=True, capture_output=True)
-
-        git("init")
-        for version in (b"old\ntext\n", b"new\n"):
-            (source / "SKILL.md").write_bytes(version)
-            git("add", ".")
-            git("commit", "-m", "version")
-        wizard = system_setup.Wizard()
-        with patch.object(system_setup, "skill_history", wraps=system_setup.skill_history) as history:
-            for ending in (b"\n", b"\r\n", b"\r"):
-                (target / "SKILL.md").write_bytes(b"old\ntext\n".replace(b"\n", ending))
-                self.assertFalse(wizard.copy_skill(source, target))
-                self.assertEqual((target / "SKILL.md").read_bytes(), b"new\n")
-                self.assertFalse(backups.exists())
-            history.assert_called_once_with(source / "SKILL.md")
-        (target / "SKILL.md").write_bytes(b"edited\r\n")
-        wizard.copy_skill(source, target)
-        self.assertEqual(next(backups.rglob("*.bak")).read_bytes(), b"edited\r\n")
-
-    def test_copy_skill_without_git_backs_up_once_before_replacing(self):
-        source, target, backups = self.skill_pair()
-        for folder in (source, target):
-            (folder / "scripts").mkdir()
-        (source / "scripts/run.py").write_bytes(b"new")
-        edited = target / "scripts/run.py"
-        edited.write_bytes(b"edited\r\n")
-        wizard = system_setup.Wizard()
-        wizard.read_only = True
-        with patch.object(subprocess, "run") as run:
-            self.assertFalse(wizard.copy_skill(source, target))
-            run.assert_not_called()
-        self.assertFalse(backups.exists())
-        self.assertEqual(edited.read_bytes(), b"edited\r\n")
-        wizard.read_only = False
-        replace = system_setup.replace_copy
-
-        def check_backup(item, path):
-            saved, = (backups / "sample/scripts").glob("run.py.*.bak")
-            self.assertEqual(saved.read_bytes(), path.read_bytes())
-            replace(item, path)
-
-        with patch.object(subprocess, "run", side_effect=FileNotFoundError), \
-                patch.object(system_setup, "replace_copy", side_effect=check_backup):
-            for _ in range(2):
-                edited.write_bytes(b"edited\r\n")
-                wizard.copy_skill(source, target)
-                self.assertEqual(edited.read_bytes(), b"new")
-                self.assertEqual(len(list(backups.rglob("*.bak"))), 1)
-
-    def test_install_skills_reports_backup_failure_and_continues(self):
-        wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
-        wizard.resolve_settings()
-        wizard.runner = runner
-        agent = self.home / ".copilot"
-        folder = agent / "skills/git-skill-manager"
-        folder.mkdir(parents=True)
-        manifest = folder / "SKILL.md"
-        manifest.write_bytes(b"edited")
-        backups = agent / "skill-backups"
-        backups.write_bytes(b"blocked")
-        screen = io.StringIO()
-        with patch.object(system_setup, "skill_history", return_value=set()), redirect_stdout(screen):
-            self.assertEqual(wizard.install_skills(), "要確認")
-            self.assertEqual(manifest.read_bytes(), b"edited")
-            self.assertTrue((folder / "scripts/registry.py").is_file())
-            self.assertIn("上書きを見送りました", screen.getvalue())
-            self.assertIn("上書きを見送りました", "\n".join(wizard.lines))
-            backups.unlink()
-            self.assertEqual(wizard.install_skills(), "済")
-            self.assertIn(f"未知の差分 1 件を {backups}", "\n".join(wizard.lines))
-            self.assertEqual(next(backups.rglob("*.bak")).read_bytes(), b"edited")
-
-    def test_local_skills_include_copilot_dependencies_and_selected_skills(self):
-        with patch.object(shutil, "which", return_value=None):
-            wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
-        wizard.runner = runner
-        answers = edit("routines", str(self.root / "routines")) + edit("codd-gate") + [""]
-        screen = io.StringIO()
-        with patch("builtins.input", side_effect=answers), redirect_stdout(screen):
-            self.assertTrue(wizard.confirm_settings())
-        self.assertIn("git-skill-manager、skill-selector", screen.getvalue())
-        lock = self.home / ".copilot/external-skills.lock.json"
-        lock.parent.mkdir()
-        lock.write_text('{"obsidian-bases": {}, "drawio": {}}')
-        before = self.snapshot()
-        wizard.read_only = True
-        self.assertEqual(wizard.install_skills(), "未設定")
-        self.assertEqual(self.snapshot(), before)
-        wizard.read_only = False
-        self.assertEqual(wizard.install_skills(), "済")
-        self.assertEqual(system_setup.read_object(lock), {"obsidian-bases": {}, "drawio": {}})
-        skills = self.home / ".copilot/skills"
-        for name in ("git-skill-manager", "skill-selector", "agentic-search", "grill-with-docs", "obsidian-use"):
-            self.assertTrue((skills / name / "SKILL.md").is_file(), name)
-            self.assertFalse((self.home / ".kiro/skills" / name).exists())
-        self.assertFalse((skills / "obsidian-bases").exists())
-        self.assertFalse((skills / "codd-gate").exists())
-        with patch.object(subprocess, "run") as run:
-            self.assertEqual(wizard.install_external_skills(), "対象なし")
-            run.assert_not_called()
-        for script, args in (("skill-selector/scripts/discover_skills.py", []),
-                             ("ltm-use/scripts/recall_memory.py", ["--read-only", "--no-hybrid", "--json", "test"])):
-            result = subprocess.run([sys.executable, "-B", str(skills / script), *args], cwd=self.root,
-                                    env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONPATH": ""},
-                                    capture_output=True, encoding="utf-8")
-            self.assertEqual(result.returncode, 0, result.stderr)
-            if "--json" in args:
-                self.assertEqual(json.loads(result.stdout)["results"], [])
-            else:
-                self.assertIn("grill-with-docs", result.stdout)
-                self.assertIn("tacit-knowledge", result.stdout)
-
     def test_skills_install_and_replay_updates_files_and_preserves_settings(self):
         (self.home / ".kiro").mkdir()
         names = ("persona-use", "ltm-use", "wiki-use", "statemachine-use", "gitlab-idd")
@@ -1524,7 +1192,7 @@ for name in sys.argv[5:]:
         }
         self.invoke("--yes")
         report = self.report.read_text(encoding="utf-8")
-        self.assertIn("スキルのインストール・更新（済）", report)
+        self.assertIn("スキルの設定（済）", report)
         self.assertFalse((knowledge / "persona").exists())
         self.assertTrue((self.vault / "llm-wiki/private/persona").is_dir())
         for name in system_setup.WIKI_DIRS:
@@ -1533,10 +1201,11 @@ for name in sys.argv[5:]:
             with self.subTest(agent=agent):
                 agent_home = self.home / agent
                 skills = agent_home / "skills"
-                self.assertIn(skills.as_posix(), report)
+                self.assertIn(str(agent_home / "skill-registry.json"), report)
                 for resource in ("references/goalie.md", "assets/weekly-zero-criterion.md"):
                     self.assertTrue((skills / "tacit-knowledge" / resource).is_file(), resource)
-                expected_names = {*names, "obsidian-use", "git-skill-manager", "agentic-search", "grill-with-docs",
+                expected_names = {*names, "obsidian-use", "git-skill-manager", "skill-selector",
+                                  "agentic-search", "grill-with-docs",
                                   "commit-pr-writer", "doc-drift-detector", "codd-gate", "tacit-knowledge"}
                 self.assertEqual({path.name for path in skills.iterdir()}, expected_names)
                 for name in expected_names:
@@ -1592,38 +1261,16 @@ for name in sys.argv[5:]:
             registry = self.home / agent / "skill-registry.json"
             registry.parent.mkdir(parents=True)
             registry.write_bytes(content)
+        self.install_files("--root-dir", self.root)
         before = self.snapshot()
         for mode in ("--check", "--yes"):
             output = self.invoke(mode)
-            self.assertIn("スキルのインストール・更新（要確認）", output)
+            self.assertIn("スキルの設定（要確認）", output)
             for registry in self.home.glob("*/skill-registry.json"):
                 self.assertIn(f"{registry} を読み込めないため保持します", output)
                 self.assertEqual(registry.read_bytes(), before[registry.relative_to(self.root)])
             if mode != "--yes":
                 self.assertEqual(self.snapshot(), before)
-
-    def test_skill_installation_does_not_write_through_symlinks(self):
-        skills = self.home / ".copilot/skills"
-        skills.mkdir(parents=True)
-        outside = self.root / "outside"
-        outside.mkdir()
-        installed = skills / "persona-use"
-        installed.mkdir()
-        try:
-            (installed / "SKILL.md").symlink_to(outside / "instructions")
-            (skills / "ltm-use").symlink_to(outside, target_is_directory=True)
-        except OSError as error:
-            if os.name == "nt" and error.winerror in (5, 1314):
-                self.skipTest("シンボリックリンクを作成する権限がありません")
-            raise
-        result = subprocess.run(
-            [sys.executable, "-B", str(WIZARD_CLI), "--root-dir", str(self.root), "--yes"],
-            capture_output=True, encoding="utf-8",
-        )
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("スキルのインストール・更新（要確認）", result.stdout)
-        self.assertEqual(list(outside.iterdir()), [])
-        self.assertTrue((installed / "SKILL.md").is_symlink())
 
     def test_report_with_different_heading_is_preserved_with_warning(self):
         self.hub.mkdir()
@@ -1640,8 +1287,8 @@ for name in sys.argv[5:]:
             # --check は未設定があると終了コード 1 になる。
             output = self.invoke(mode, "--yes", "--sync-dir", str(self.sync), check=False)
             self.assertIn("初期設定レポート", output)
-            self.assertIn("スキルのインストール・更新（未設定）", output)
-            self.assertIn((self.home / ".copilot/skills").as_posix(), output)
+            self.assertIn("スキルの設定（要確認）", output)
+            self.assertIn("python tools/goalie/install.py を実行してください", output)
             self.assertEqual(self.snapshot(), {})
         self.invoke("--yes")
         self.state.write_bytes(b"bad state")
@@ -1652,6 +1299,7 @@ for name in sys.argv[5:]:
             self.assertEqual(self.snapshot(), before)
 
     def test_sync_hub_target_is_registered_and_original_request_can_be_retried(self):
+        self.install_files("--root-dir", self.root)
         # 旧ウィザードで作った空の宛先表。既に届いた依頼は編集しない。
         self.box.mkdir(parents=True)
         self.targets.write_text(json.dumps({"targets": {}, "custom": 42}), encoding="utf-8")
@@ -1907,6 +1555,7 @@ for name in sys.argv[5:]:
         self.assertEqual([item["path"] for item in index["machines"]], [str(workflow.parent)])
 
     def test_engine_defaults_and_existing_kiro_settings(self):
+        self.install_files("--root-dir", self.root)
         before = self.snapshot()
         for mode in ("--check",):
             output = self.invoke(mode)
@@ -2130,6 +1779,7 @@ for name in sys.argv[5:]:
         self.assertEqual(policy.read_bytes(), before)
 
     def test_posts_mark_and_collector_are_configured(self):
+        self.install_files("--root-dir", self.root)
         policy = self.make_workspace_hub()
         original = json.loads(policy.read_text(encoding="utf-8"))
         vault = self.root / "Vault"
@@ -2384,6 +2034,7 @@ for name in sys.argv[5:]:
             self.assertNotIn("info_intake", system_setup.read_object(policy)["discovery"]["collectors"])
 
     def test_feed_is_configured_and_switched(self):
+        self.install_files("--root-dir", self.root)
         self.make_workspace_hub()
         vault = self.root / "Vault"
         vault.mkdir()
@@ -2452,6 +2103,7 @@ for name in sys.argv[5:]:
 
     def test_a_vault_is_required(self):
         system_setup.obsidian_settings_path(self.home).unlink()
+        self.install_files("--root-dir", self.root)
         self.baseline = self.files()
         result = self.run_wizard(check=False)
         self.assertEqual(result.returncode, 1)
@@ -2523,6 +2175,7 @@ for name in sys.argv[5:]:
         return settings
 
     def test_detects_multiple_obsidian_vaults_and_defaults_to_open(self):
+        self.install_files("--root-dir", self.root)
         (self.home / ".kiro").mkdir()
         first, opened = self.root / "First", self.root / "Open Vault"
         first.mkdir()
@@ -2618,6 +2271,8 @@ for name in sys.argv[5:]:
         self.assertFalse((self.vault / "llm-wiki").exists())
 
     def test_wizard_needs_a_terminal(self):
+        self.install_files("--root-dir", self.root)
+        self.baseline = self.files()
         result = subprocess.run(
             [sys.executable, "-B", str(WIZARD_CLI), "--root-dir", str(self.root), "--hub", str(self.hub)],
             capture_output=True, encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"},
@@ -2764,6 +2419,7 @@ for name in sys.argv[5:]:
         self.assertEqual(request.read_bytes(), previous)
 
     def test_workspace_without_hub_policy_leaves_routine_link_unconfigured(self):
+        self.install_files("--root-dir", self.root)
         routines = self.root / "routines"
         for folder in (self.hub, routines):
             workspace = folder / ".goalie/workspace.json"
@@ -2837,7 +2493,7 @@ for name in sys.argv[5:]:
         self.sync.mkdir()
         roots = [self.root / "projects", self.root / "extra"]
         private = self.root / "aggregated-private"
-        number = {key: edit(key)[1] for key in system_setup.ITEMS}
+        number = {key: edit(key)[1] for key in system_setup.FIELDS}
         answers = (edit("posts_private", str(private)) + edit("artifacts", str(self.root / "成果物"))
                    + edit("roots", " ; ".join(map(str, roots))) + edit("stay", "50") + edit("wiki_dir", "../外")
                    + edit("wiki_dir", "notes/wiki") + edit("test_request") + [""])

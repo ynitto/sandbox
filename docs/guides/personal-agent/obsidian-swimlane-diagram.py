@@ -476,7 +476,7 @@ for v in varrows:
     v.update(points=[(x, above["rect"][3]), (x, below["rect"][1])], source=above, target=below)
 
 # ---- PNG -----------------------------------------------------------------
-MAINTENANCE = "ウィザード既定（Windows）：C:/work/hub　｜　更新時はウィザードで旧経路を点検 → 削除対象を選択 → Dagu・Copilot を停止 → 控えを作成・削除 → 再診断"
+MAINTENANCE = "導入・更新：install.py　｜　設定：goalie system setup（ウィザード）　｜　旧版からの更新時は、先にウィザードで旧経路を点検 → 削除対象を選択 → Dagu・Copilot を停止 → 控えを作成・削除 → 再診断"
 H += 54
 img = Image.new("RGB", (W, H), "white")
 d = ImageDraw.Draw(img)

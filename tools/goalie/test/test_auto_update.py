@@ -90,7 +90,7 @@ class UpdateTests(unittest.TestCase):
         with patch.object(auto_update, "pull") as pull, self.assertRaisesRegex(ValueError, message) as raised:
             auto_update.main([str(self.hub)])
         pull.assert_not_called()
-        self.assertIn("ウィザードを手で再実行", str(raised.exception))
+        self.assertIn("goalie system setup を端末で開き", str(raised.exception))
         return str(raised.exception)
 
     def test_record_holds_the_effective_source(self):
@@ -165,7 +165,7 @@ class UpdateTests(unittest.TestCase):
 
     def test_pull_does_not_run_hooks(self):
         self.clone()
-        for name in ("auto_update.py", "system_setup.py"):
+        for name in ("auto_update.py", "install.py"):
             path = self.remote / "tools/goalie" / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("")
@@ -228,6 +228,14 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(stages.call(["auto_update", str(self.hub)], None), 1)
             wizard.assert_called_once()
             self.assertEqual(wizard.call_args.kwargs["stdin"], subprocess.DEVNULL)
+
+    def test_files_that_installed_older_versions_look_for_are_kept(self):
+        # 配置済みの旧版は、pull した clone にこれらがあることを確かめ、apply_update(ハブ) を呼ぶ。
+        # 消すと、各 PC の自動更新が止まる。
+        for name in ("auto_update.py", "setup_wizard.py", "system_setup.py"):
+            self.assertTrue((HERE / name).is_file(), name)
+        self.assertEqual(auto_update.apply_update.__code__.co_varnames[:auto_update.apply_update.__code__.co_argcount],
+                         ("directory",))
 
     def test_installed_batch_runs_new_wizard_with_saved_settings(self):
         self.clone()

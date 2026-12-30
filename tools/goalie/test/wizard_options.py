@@ -15,6 +15,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import system_setup  # noqa: E402
 
+# 配置したコピーに置いて動かすときは install.py が無い。設定だけを動かす。
+install = None if system_setup.deployed_copy() else __import__("install")
+
 
 def parse(argv) -> system_setup.Options:
     parser = argparse.ArgumentParser()
@@ -28,14 +31,26 @@ def parse(argv) -> system_setup.Options:
         parser.add_argument(flag)
     parser.add_argument("--feed", choices=tuple(system_setup.FEED_MODES))
     parser.add_argument("--today", choices=tuple(system_setup.TODAY_MODES))
-    # テストで外部の取得やグローバル CLI の導入を実行しない。
-    return system_setup.Options(external_skills=(), **vars(parser.parse_args([str(value) for value in argv])))
+    return system_setup.Options(**vars(parser.parse_args([str(value) for value in argv])))
+
+
+def install_files(options: system_setup.Options) -> bool:
+    """clone の install.py と同じ配置をする。外部の取得やグローバル CLI の導入は、テストでは実行しない。"""
+    root = system_setup.path_for(options.root_dir) if options.root_dir else system_setup.recommended_root(os.name == "nt")
+    if not install.Installer(root, external_skills=()).run():
+        return False
+    system_setup.remember(system_setup.setup_home(), install={
+        "source": str(system_setup.REPO), "local_skills": list(install.LOCAL_SKILLS)})
+    return True
 
 
 def main(argv) -> int:
     """system_setup.main と同じ後始末で、渡した初期値のまま動かす。"""
     try:
-        return system_setup.start(parse(argv))
+        options = parse(argv)
+        if install and not options.check and not install_files(options):
+            return 1
+        return system_setup.start(options)
     except (EOFError, KeyboardInterrupt):
         print("\n設定を中断しました。", file=sys.stderr)
         return 130

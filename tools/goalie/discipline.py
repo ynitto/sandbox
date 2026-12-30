@@ -654,6 +654,38 @@ SETUP_MODULE = re.compile(
     r"""\b(?:python[\d.]*w?|py)(?:\.exe)?["']?\s+(?:-\S+\s+)*?"""
     r"""(?:-m\s*["']?(?:(?:setup_wizard|system_setup)\b|goalie["']?\s+["']?system["']?\s+["']?setup\b)"""
     r"""|-c\s.*?\b(?:setup_wizard|system_setup)\b)""", re.I | re.S)
+INSTALL_MODULE = re.compile(
+    r"""\b(?:python[\d.]*w?|py)(?:\.exe)?["']?\s+(?:-\S+\s+)*?"""
+    r"""(?:-m\s*["']?(?:goalie\.)?install\b|-c\s.*?\b(?:import|from)\s+(?:[\w.]+\s*,\s*)*install\b)""", re.I | re.S)
+
+
+def runs_goalie_install(command: str, cwd: Path) -> bool:
+    """goalie の install.py を起こすコマンドか。install.py はほかのツールにもあるので、場所で見分ける。"""
+    def goalie(folder: Path) -> bool:
+        return basename(os.path.normpath(str(folder))) == "goalie"
+
+    def moved(base: Path, raw: str) -> Path:
+        return Path(raw) if Path(raw).is_absolute() else base / raw
+
+    bases = [cwd]
+    for segment in split_segments(command):
+        toks = [value for value, _, _ in tokens(segment)]
+        if len(toks) > 1 and toks[0].lower() in CD:
+            target = toks[2] if toks[1].lower() == "/d" and len(toks) > 2 else toks[1]
+            bases.append(moved(bases[-1], target))
+            continue
+        if any(goalie(base) for base in bases) and INSTALL_MODULE.search(segment):
+            return True
+        for inner, start, _ in programs(segment):
+            script = tokens(inner[start:])[0][0].replace("\\", "/")
+            if basename(script) == "install.py" and any(goalie(moved(base, script).parent) for base in bases):
+                return True
+        # bash -c "cd tools/goalie && python install.py" のように、中で移動するもの。
+        if toks and re.sub(r"\.exe$", "", basename(toks[0])) in SUBSHELLS:
+            for index, value in enumerate(toks[:-1]):
+                if value.lower() in INLINE and runs_goalie_install(" ".join(toks[index + 1:]), bases[-1]):
+                    return True
+    return False
 
 
 def runs_setup(command: str) -> bool:
@@ -741,6 +773,8 @@ def g0(state: Path, cwd: Path, name: str, args: dict) -> str | None:
         # ウィザードは人が実行する。ツールから再実行できると、自動更新の出所の記録を書き換えられる。
         if runs_setup(command):
             return "初期設定ウィザードは人が実行します（自動更新の出所の記録をツールで書き換えないため）。"
+        if runs_goalie_install(command, cwd):
+            return "goalie の導入・更新（install.py）は人が実行します（動いている goalie とスキルをツールで入れ替えないため）。"
         text = flat(command)
         if (any(root in text for root in roots) or G0_MARKERS.search(command) or inside(cwd, roots)
                 or any(inside(target, roots) or G0_MARKERS.search(str(target))

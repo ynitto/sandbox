@@ -24,7 +24,7 @@
 2. エージェントのツールからは `setup_wizard.py`・`goalie system setup`・goalie の `install.py` を実行させない。他のツールの `install.py` は止めない。
 3. DAG の雛形（`dags/`）も配置する。無いと配置済みの goalie で `system drift` と設定の生成が失敗する（これまでは clone から実行するよう案内して避けていた）。
 4. 自動更新の更新元は、`system setup` の確認画面で人が確定したときだけ記録する。
-5. `setup_wizard.py` は、配置済みの旧 `auto_update.py` が clone に存在することを確かめるため、1 版だけ入口として残す。
+5. `setup_wizard.py` は、配置済みの旧 `auto_update.py` が clone に存在することを確かめるため、1 版だけ案内として残す。`system_setup.py` も PR 1 の版が同じ確認に使う。
 6. スキルのファイルは install.py、Vault に依存する `skill-registry.json` は `system setup` が扱う。`skill-selector` は常に入れる。
 7. 自動更新は「pull → clone の install.py → 配置済み goalie で設定を再生成」。install.py の手動実行も最後に同じ再生成を呼び、初回は端末なら `system setup` を開く。
 
@@ -40,16 +40,19 @@
 
 配置した側（change-watch とスキルのインストーラーのどちらのコピー元も無い場所）では、ファイルの導入・更新だけを飛ばす。設定は最後まで進め、飛ばしたことをレポートに 1 行残す。導入済みのものが無ければ、clone から実行するよう案内する。
 
-- [ ] `test_domain_cli.py`: `system setup` が振り分けられ、引数・`--dir` 付きは終了コード 2、端末なしも 2。
-- [ ] `test_unified_hooks.py`: `goalie.py system setup` を `cd` 後・引用符・`-m`・`-c`・`bash -c` でも止める。`system doctor` と、引数に「system setup」という文が出るだけのものは止めない。
-- [ ] `test_setup_wizard.py`: `dags/` を配置・更新する。配置した側から設定が完了し、スキルを書き換えず、更新元の記録を保つ。未導入なら clone からの実行を案内する。
-- [ ] 配置した構成で `system drift` が雛形を読める。
-- [ ] 画面・エラー・doctor の案内、README、運用ガイドを新しいコマンドに揃える。
-- [ ] goalie の全テストと利用者文書の検査を通す。
+- [x] `test_domain_cli.py`: `system setup` が振り分けられ、引数・`--dir` 付きは終了コード 2、端末なしも 2。
+- [x] `test_unified_hooks.py`: `goalie.py system setup` を `cd` 後・引用符・`-m`・`-c`・`bash -c` でも止める。`system doctor` と、引数に「system setup」という文が出るだけのものは止めない。
+- [x] `test_setup_wizard.py`: `dags/` を配置・更新する。配置した側から設定が完了し、スキルを書き換えず、更新元の記録を保つ。未導入なら clone からの実行を案内する。
+- [x] 配置した構成で `system drift` が雛形を読める。
+- [x] 画面・エラー・doctor の案内、README、運用ガイドを新しいコマンドに揃える。
+- [x] goalie の全テストと利用者文書の検査を通す。
 
 ## PR 2: install.py
 
-- [ ] goalie・`dags/`・`setup_assets/`・change-watch・プラグイン・スキルの配置を install.py に移す。既存の change-watch とプラグインも更新する。
-- [ ] 自動更新を 7 の順に切り替える。旧版の `auto_update.py` から最初の 1 回が通ることをテストする。
-- [ ] `setup_wizard.py` を案内だけにする（次の版で削除する）。
-- [ ] 実行禁止と案内を install.py に広げる。
+- [x] goalie・`dags/`・`setup_assets/`・change-watch・プラグイン・スキルの配置を install.py に移す。既存の change-watch とプラグインも更新する。
+- [x] 自動更新を 7 の順に切り替える。旧版の `auto_update.py` から最初の 1 回が通ることをテストする。
+- [x] `setup_wizard.py` を案内だけにする（次の版で削除する）。
+- [x] 実行禁止と案内を install.py に広げる。
+
+install.py もオプションなし・端末必須にし、画面は `system setup` の確認画面の形を借りる。clone か基準フォルダが前回と違うときは再生成せず、`system setup` を開いて人が確かめる。
+change-watch は別名で組み立て、中身が違うときだけ置き換える（毎分の処理に作りかけを読ませず、更新のたびに日時だけ変えない）。
