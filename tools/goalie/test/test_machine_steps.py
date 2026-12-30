@@ -150,7 +150,7 @@ transitions:
 def call(*argv: str) -> "tuple[int, str, str]":
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        code = job.main(list(argv))
+        code = (job.main if argv[0] != "system" else __import__("goalie").main)(list(argv))
     return code, out.getvalue(), err.getvalue()
 
 
@@ -175,13 +175,13 @@ class MachineStepsTest(unittest.TestCase):
             self.addCleanup(patcher.stop)
         self.box = self.hub / job.BOX_NAME
         self.py = "python3" if shutil.which("python3") else "python"
-        self.assertEqual(call("target", "add", "--dir", str(self.hub), "--to", str(self.dest), "--name", "app")[0], 0)
+        self.assertEqual(call("system", "targets", "add", "--dir", str(self.hub), "--to", str(self.dest), "--name", "app")[0], 0)
 
     def other_target(self, name: str = "other") -> None:
         """同じ宛先は前の依頼が終わるまで次を取らないので、別の宛先に切り替える。"""
         self.dest = self.dest.with_name(name)
         self.dest.mkdir()
-        self.assertEqual(call("target", "add", "--dir", str(self.hub), "--to", str(self.dest), "--name", name)[0], 0)
+        self.assertEqual(call("system", "targets", "add", "--dir", str(self.hub), "--to", str(self.dest), "--name", name)[0], 0)
 
     def machine(self, name: str, text: str) -> Path:
         path = self.dest / ".statemachine" / name / "workflow.yaml"

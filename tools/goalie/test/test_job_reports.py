@@ -23,7 +23,7 @@ class JobReports(unittest.TestCase):
 
     def status(self, *args):
         return subprocess.run(
-            [sys.executable, str(GOALIE), "job", "status", "--dir", str(self.hub), *args],
+            [sys.executable, str(GOALIE), "system", "jobs", "show", "--dir", str(self.hub), *args],
             encoding="utf-8", capture_output=True, timeout=10,
         )
 

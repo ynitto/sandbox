@@ -490,10 +490,14 @@ class SetupWizardTests(unittest.TestCase):
                                 capture_output=True, encoding="utf-8", cwd=root)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, spec.read_text(encoding="utf-8"))
-        result = subprocess.run([sys.executable, str(installed / "goalie.py"), "job", "sweep", "--dir", str(root / "hub")],
+        result = subprocess.run([sys.executable, str(installed / "goalie.py"), "system", "jobs", "withdraw", "--dir", str(root / "hub")],
                                 capture_output=True, encoding="utf-8", cwd=root)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("取り下げ候補: 0 件", result.stdout)
+        result = subprocess.run([sys.executable, str(installed / "goalie.py"), "system", "jobs", "close", "--dir", str(root / "hub")],
+                                capture_output=True, encoding="utf-8", cwd=root)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("結果の無い依頼はありません", result.stdout)
         assets = root / "tools/goalie/setup_assets/obsidian-agent"
         for name in (
             "ideas.base", "feed.base", "requests.base", "threads.base", "today.md",
@@ -2634,7 +2638,11 @@ class LegacyCleanupTests(unittest.TestCase):
             ({"command": sys.executable, "args": ["/opt/goalie/knowledge_curate.py", "run"]}, True),
             ({"command": sys.executable, "args": ["/opt/goalie/feed_events.py", "--dir", "hub", "stats"]}, True),
             ({"command": sys.executable, "args": [goalie, "work", "cycle", "--dir", "hub"]}, False),
-            ({"command": sys.executable, "args": [goalie, "job", "status", "--dir", "hub"]}, False),
+            ({"command": sys.executable, "args": [goalie, "job", "status", "--dir", "hub"]}, True),
+            ({"command": sys.executable, "args": [goalie, "job", "next", "--dir", "hub"]}, False),
+            ({"command": f"{sys.executable} -B {goalie} system status-page --dir hub"}, True),
+            ({"command": sys.executable, "args": [goalie, "system", "jobs", "show", "--dir", "hub"]}, False),
+            ({"command": sys.executable, "args": ["/opt/goalie/runner.py", "route-sync", "--dir", "hub"]}, True),
             ({"command": sys.executable, "args": ["change-watch.pyz", "get", "--agent", "goalie", "event"]}, False),
         ]
         for step, retired in cases:

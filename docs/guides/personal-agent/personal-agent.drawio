@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-12-27T18:00:00+09:00" agent="Muse" version="24.0.0">
+<mxfile host="app.diagrams.net" modified="2026-12-31T08:00:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="personal-agent" name="パーソナルエージェント">
     <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2420" pageHeight="1784" math="0" shadow="0">
       <root>
@@ -98,7 +98,7 @@
         <mxCell id="curate" value="&lt;b&gt;ナレッジ整理 既定ON&lt;/b&gt;&lt;br&gt;knowledge curate&lt;br&gt;audit 15分ごと&lt;br&gt;OFFでも撤回" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="305" y="155" width="140" height="84" as="geometry" />
         </mxCell>
-        <mxCell id="derivatives" value="&lt;b&gt;出典照合・毎分継続&lt;/b&gt;&lt;br&gt;system derivatives" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="derivatives" value="&lt;b&gt;保守・毎分継続&lt;/b&gt;&lt;br&gt;system derivatives&lt;br&gt;system jobs・targets" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="745" y="112" width="215" height="54" as="geometry" />
         </mxCell>
         <mxCell id="kiro" value="&lt;b&gt;Kiro CLI&lt;/b&gt;&lt;br&gt;設定した工程のみ" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=12;spacing=7;" vertex="1" parent="local">
@@ -299,15 +299,6 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-run-job" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#285fa0;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.238095;entryX=0.347826;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="run" target="job">
-          <mxGeometry relative="1" x="0" as="geometry">
-            <Array as="points">
-              <mxPoint x="1580" y="550" />
-              <mxPoint x="1580" y="830" />
-              <mxPoint x="1630" y="830" />
-            </Array>
-          </mxGeometry>
-        </mxCell>
         <mxCell id="e-raw-marking" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.595238;entryX=0;entryY=0.555556;jumpStyle=arc;" edge="1" parent="1" source="exports" target="marking">
           <mxGeometry relative="1" x="0" as="geometry">
             <Array as="points">
@@ -374,9 +365,10 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-job-sync" value="結果" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.891304;exitY=0;entryX=0.488372;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="job" target="sync-data">
-          <mxGeometry relative="1" x="0.159" as="geometry">
+        <mxCell id="e-system-sync" value="結果・滞留" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.796296;entryX=0.488372;entryY=1;jumpStyle=arc;" edge="1" parent="1" source="derivatives" target="sync-data">
+          <mxGeometry relative="1" x="0.135" as="geometry">
             <Array as="points">
+              <mxPoint x="1755" y="640" />
               <mxPoint x="1755" y="520" />
               <mxPoint x="2080" y="520" />
             </Array>

@@ -13,7 +13,13 @@ ACTIONS = {
     "goal": ("init", "show", "tick", "act", "review"),
     "work": ("add", "list", "bind", "archive", "check", "resolve-send", "cycle", "pattern"),
     "policy": ("simulate", "report", "criteria", "hook", "ack"),
-    "system": ("backup", "derivatives", "doctor", "drift", "e2e", "hooks", "restore", "setup", "status", "status-page"),
+    "system": ("backup", "derivatives", "doctor", "drift", "e2e", "hooks", "jobs", "prompt", "restore", "setup",
+               "targets"),
+}
+# 整理で移した操作。別名にはせず、打たれたら移り先を案内して止める。
+RETIRED = {
+    "system status": "goalie goal show",
+    "system status-page": "goalie system jobs show --format html",
 }
 # さらに操作を選ぶもの
 GROUPS = {
@@ -56,14 +62,17 @@ def help_main():
   policy     ポリシーと承認の見直し
 
 設定・表示:
-  system     初期設定（setup）・診断（doctor）・設定保守
+  system     初期設定（setup）・診断（doctor・drift・e2e）・設定の控え（backup・restore）・フック（hooks）
+  system jobs     受け箱の依頼を見る・片付ける（show・close・withdraw・notify-stuck・export）
+  system targets  振り先を見る・直す（add・remove・list・sync・correct）
+  system prompt   Copilot アプリの自動実行に貼るプロンプト
   system derivatives  派生物の出典IDの棚卸し（run・status）
   vault      Vault の表示・同期
 
 機械用入口:
-  job        実行キュー（Copilot の機械用入口）
-  run        定期の軽い処理
-  batch      バッチ実行""")
+  job        受け箱の受け渡し（next・step・report・start・run。Copilot・Luna・外のツールが打つ）
+  run        定期の軽い処理（Dagu の agent-cycle が毎分呼ぶ）
+  batch      バッチ実行（Dagu の agent-batch が毎分呼ぶ）""")
     return 0
 
 
@@ -81,6 +90,8 @@ def main(argv, dispatch):
         if not rest:
             return fail(command, "操作を指定してください")
         action, *rest = rest
+        if f"{command} {action}" in RETIRED:
+            return fail(command, f"{action} は {RETIRED[f'{command} {action}']} に移りました（以前の名前は使えません）")
         if action not in actions:
             return fail(command, f"知らない操作です: {action}")
         command = f"{command} {action}"
@@ -94,6 +105,14 @@ def main(argv, dispatch):
     if command == "system setup":
         import system_setup
         return system_setup.main([*path, *rest])
+    if command in ("system jobs", "system targets", "system prompt"):
+        import queue_cli
+        group = command.split()[1]
+        if group != "prompt" and usage(command, queue_cli.JOBS if group == "jobs" else queue_cli.TARGETS, rest):
+            return 0
+        if group != "prompt" and rest and not rest[0].startswith("-"):
+            return queue_cli.main(group, [rest[0], *path, *rest[1:]])
+        return queue_cli.main(group, [*path, *rest])
     if command == "system derivatives":
         import derivatives
         if usage(command, ("run", "status"), rest):

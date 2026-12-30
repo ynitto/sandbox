@@ -20,7 +20,7 @@ import toolkit  # noqa: E402
 def call(*argv: str) -> "tuple[int, str, str]":
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        code = job.main(list(argv))
+        code = (job.main if argv[0] != "system" else __import__("goalie").main)(list(argv))
     return code, out.getvalue(), err.getvalue()
 
 
@@ -102,7 +102,7 @@ class PromptTest(Home):
         home.start()
         self.addCleanup(home.stop)
         self.box = self.hub / job.BOX_NAME
-        self.assertEqual(call("target", "add", "--dir", str(self.hub), "--to", str(self.dest), "--name", "app")[0], 0)
+        self.assertEqual(call("system", "targets", "add", "--dir", str(self.hub), "--to", str(self.dest), "--name", "app")[0], 0)
 
     def next(self) -> str:
         return call("next", "--dir", str(self.hub))[1]

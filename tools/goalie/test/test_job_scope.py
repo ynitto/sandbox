@@ -32,6 +32,8 @@ class JobScopeTest(unittest.TestCase):
 
     def cli(self, command, *args, goalie=False, code=0):
         prefix = [str(Path(job.__file__).with_name("goalie.py")), "job"] if goalie else [job.__file__]
+        if command.startswith("system "):   # 人が使う操作（goalie system jobs / targets）
+            prefix, command, args = [str(Path(job.__file__).with_name("goalie.py")), *command.split()[:-1]], command.split()[-1], args
         result = subprocess.run([sys.executable, *prefix, command, "--dir", str(self.work), *args],
                                 capture_output=True, text=True, encoding="utf-8", timeout=10)
         self.assertEqual(result.returncode, code, result.stderr)
@@ -124,7 +126,7 @@ class JobScopeTest(unittest.TestCase):
     def test_route_token_cannot_finish_and_is_rotated_at_handoff(self):
         target = self.work / "target"
         target.mkdir()
-        self.cli("target", "add", "--name", "target", "--to", str(target))
+        self.cli("system targets add", "--name", "target", "--to", str(target))
         data = json.loads((self.box / job.TARGETS).read_text(encoding="utf-8"))
         data["targets"]["target"]["steps"] = False   # 1 通で渡す形の完了トークン（1 手ずつは test_job_step）
         (self.box / job.TARGETS).write_text(json.dumps(data), encoding="utf-8")
@@ -150,7 +152,7 @@ class JobScopeTest(unittest.TestCase):
     def test_dispatched_requires_finish_token(self):
         target = self.work / "target"
         target.mkdir()
-        self.cli("target", "add", "--name", "target", "--to", str(target))
+        self.cli("system targets add", "--name", "target", "--to", str(target))
         job_id = job.submit(self.box, "依頼本文", to=str(target), scoped=True)
         handoff = self.cli("next")
         commands = [line.strip() for line in handoff.split("--- 渡す依頼 ---")[0].splitlines() if " report --dir " in line]
@@ -195,13 +197,13 @@ class JobScopeTest(unittest.TestCase):
         ledger.write_text(json.dumps({"req": {"job": job_id}}), encoding="utf-8")
         outbox = self.work / "outbox"
         args = ("--ledger", str(ledger), "--outbox", str(outbox))
-        self.assertEqual(json.loads(self.cli("export-results", *args))["exported"], ["req"])
+        self.assertEqual(json.loads(self.cli("system jobs export", *args))["exported"], ["req"])
         raw = (outbox / "req.result.json").read_text(encoding="utf-8")
         self.assertEqual(json.loads(raw)["scope"],
                          {key: scope[key] for key in ("agent_id", "actions", "target", "expires_at")})
         for secret in (token, token_hash, "token_sha256", "scope_endpoint"):
             self.assertNotIn(secret, raw)
-        self.assertEqual(json.loads(self.cli("export-results", *args))["skipped"], ["req"])
+        self.assertEqual(json.loads(self.cli("system jobs export", *args))["skipped"], ["req"])
 
     def test_goalie_run_next_dispatched_and_finish_use_separate_processes(self):
         job_id = self.cli("run", "--prompt", "依頼本文", "--no-wait", "--scoped", "--stale", "60",

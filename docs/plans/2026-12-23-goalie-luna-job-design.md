@@ -99,6 +99,7 @@ Copilot アプリの自動実行と作業セッションを Luna（小さいモ�
    - 2026-12-27 追補（Cursor 独立レビューの残 P2）: 合意「申請のみ残し、承認・実行はしない。却下はできる」に合わせ、無効の環境でも残した申請を却下できるようにする。申請中はブロックの票が使い終わっているので、`request_exception` が申請ごとに使い切りの却下票（`reject_ticket`）を付け、ノートは申請中も「却下する」をその票で出す。`reject_block` はブロックの票か、版が同じ申請の却下票と合うときだけ受け、申請も一緒に消す。却下票は申請と一緒に消える（確定・却下・取り下げ・解消）ので、古いノートの再生や申請し直した後の再生は通らない。ウィザードは無効の環境でも端末の対話なら申請ごとに却下だけを聞き（確定は聞かない）、`reject_request` で消す。確定は従来どおり `exception-disabled` で拒否する。
    - 残り: 定型の依頼を goalie だけで済ませる。
 3. 人向けのコマンドを `request`・`system` に移し、ウィザードで新しいプロンプト・DAG・フックに切り替える。
+   - 2026-12-31 実装（[整理](2026-12-31-goalie-subcommand-tidy-design.md)）: 人向けを `system jobs`（`show`・`close`・`withdraw`・`notify-stuck`・`export`）、`system targets`（`add`・`remove`・`list`・`sync`・`correct`）、`system prompt` に移した。上の表と違い、`job run` は外のツールが依頼を置く入口なので `job` に残した。旧の報告のコマンドはヘルプから外したが、以前の形の依頼のために動くまま残している。
 
 構成図（`docs/guides/personal-agent/` のスイムレーン図と Obsidian 配線図）の Copilot の部分は、各段の実装と同じ PR で直す。
 

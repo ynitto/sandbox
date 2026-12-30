@@ -25,9 +25,10 @@ goalie 本体は対話チャネルを持たず、issue とのやりとりは外�
     proposal   候補・提案の確認と採否（list / show / approve / reject / check-source / export / import-decisions）
     request    承認済みの依頼（list / show / cancel / done）
     policy     ポリシーと承認の見直し（simulate / report / criteria / hook / ack）
-    system     診断・設定保守（doctor / e2e / drift / backup / restore / status / status-page / hooks / derivatives）
+    system     初期設定・診断・設定保守（setup / doctor / e2e / drift / backup / restore / hooks / derivatives）
+               受け箱の依頼（jobs: show / close / withdraw / notify-stuck / export）・振り先（targets）・prompt
     vault      Vault の表示・同期
-    job        runner のコマンドを実行する（job --help で一覧を表示）
+    job        受け箱の受け渡し（next / step / report / start / run。Copilot・Luna・外のツールが打つ）
     run        毎分の段を順に動かす
     batch      番が来たバッチの段を 1 件動かす
 
@@ -61,7 +62,7 @@ from pathlib import Path, PureWindowsPath
 from urllib.parse import unquote, urlsplit
 
 PERSONAL_OPS = {"system doctor": "doctor", "system e2e": "e2e", "system drift": "drift",
-                "system backup": "backup", "system restore": "restore", "system status-page": "status_page"}
+                "system backup": "backup", "system restore": "restore"}
 
 if __name__ == "__main__" and (sys.argv[1:2] and sys.argv[1] in ("system", "policy")
                                or sys.argv[1:3] == ["posts", "format"]):
@@ -7310,7 +7311,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--vault", help="設定する Vault のフォルダ（setup で必須）")
     p.set_defaults(func=cmd_vault)
 
-    p = sub.add_parser("run", help="毎分の段を固定の順で呼ぶ（vault import → derivatives → proposal → work cycle → job → vault export → vault today-sync）")
+    p = sub.add_parser("run", help="毎分の段を固定の順で呼ぶ（vault import → derivatives → proposal → work cycle → 受け箱の保守（system targets sync・system jobs export・notify-stuck）→ vault export → vault today-sync）")
     p.add_argument("--dir", required=True, help="ハブのフォルダ")
     p.add_argument("--outbox", help="同期 outbox（結果・提案・滞留の通知の書き出し先）")
     p.add_argument("--proposal-inbox", help="Teams の採否 JSON が届く同期フォルダ")
@@ -7354,15 +7355,6 @@ def build_parser() -> argparse.ArgumentParser:
     restore.add_argument("--input", required=True, help="backup で作った zip")
     restore.add_argument("--overwrite", action="store_true", help="内容の違う既存ファイルを確認せずに退避して上書きする")
     restore.add_argument("--dry-run", action="store_true", help="書き戻す予定だけを表示する")
-
-    page = sub.add_parser("system status-page", help="待ち行列・直近の実行・クレジット消費の状態ページを HTML で書き出す")
-    page.add_argument("--dir", required=True, help="ハブのフォルダ")
-    page.add_argument("--box", help="受け箱の場所（既定は ハブ/.copilot-jobs）")
-    page.add_argument("--workspace", help="仕事の inbox / outbox を併記する goalie のワークスペース")
-    page.add_argument("--output", help="出力する HTML（既定は 受け箱/status.html）")
-    page.add_argument("--last", type=int, default=10, help="直近の実行の表示件数")
-    page.add_argument("--days", type=int, default=7, help="クレジット消費を表示する日数")
-    page.add_argument("--threshold-sec", type=float, default=3600, help="長く待っている依頼として目立たせる秒数")
 
     for operation, description in (
         ("add", "仕事を登録する"), ("list", "仕事を一覧にする"),
@@ -7446,10 +7438,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--state", help="作法フックの状態フォルダ（既定は profile.json のある既定の状態フォルダ）")
     p.set_defaults(func=cmd_hooks)
 
-    for name in ("goal show", "system status"):
-        p = sub.add_parser(name, help="いまの状態を出す")
-        p.add_argument("--dir", required=True, help="目標のフォルダまたはワークスペース")
-        p.set_defaults(func=cmd_status)
+    p = sub.add_parser("goal show", help="目標またはワークスペースのいまの状態を出す")
+    p.add_argument("--dir", required=True, help="目標のフォルダまたはワークスペース")
+    p.set_defaults(func=cmd_status)
 
     p = sub.add_parser("policy report", help="人の承認・回答と推奨を照らし合わせる")
     p.add_argument("--dir", required=True, help="目標のフォルダ")

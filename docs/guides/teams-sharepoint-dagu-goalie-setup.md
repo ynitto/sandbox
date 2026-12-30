@@ -124,7 +124,7 @@ python C:/sandbox/tools/goalie/goalie.py job run --dir C:/work/teams-hub --to au
 - ローカル Automation のカスタム CRON で、まず 15 分間隔（`*/15 * * * *`）を試します。分単位の指定が通るかは実機未確認です。通らない場合は 1 時間間隔にし、下のコマンドに `--stay 50` を付けてプロンプトを作り直します。
 
 ```powershell
-python C:/sandbox/tools/goalie/goalie.py job prompt --dir C:/work/teams-hub
+python C:/sandbox/tools/goalie/goalie.py system prompt --dir C:/work/teams-hub
 ```
 
 ### goalieだけを先に試す

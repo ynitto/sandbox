@@ -593,7 +593,7 @@ class PersonalOpsTest(unittest.TestCase):
             path.touch()
             os.utime(path, (now - age, now - age))
         (self.box / "results" / f"{completed}.md").touch()
-        options = ("job", "detect-stuck", "--dir", self.hub, "--outbox", self.outbox)
+        options = ("system", "jobs", "notify-stuck", "--dir", self.hub, "--outbox", self.outbox)
         with patch.object(personal_ops.time, "time", return_value=now):
             code, output = self.cli(*options)
             self.assertEqual(code, 0, output)
@@ -633,7 +633,7 @@ class PersonalOpsTest(unittest.TestCase):
         foreign = self.outbox / "other.stuck.json"
         runner.write_export_json(foreign, {"type": "goalie-queue-stuck", "notification_id": "other", "source": "x"})
         now = int(time.time())
-        options = ("job", "detect-stuck", "--dir", self.hub, "--outbox", self.outbox)
+        options = ("system", "jobs", "notify-stuck", "--dir", self.hub, "--outbox", self.outbox)
 
         def run(age):
             os.utime(path, (now - age, now - age))
@@ -659,7 +659,7 @@ class PersonalOpsTest(unittest.TestCase):
         path = self.box / "pending" / f"{job}.md"
         now = int(time.time())
         os.utime(path, (now - 3600, now - 3600))
-        options = ("job", "detect-stuck", "--dir", self.hub, "--outbox", self.outbox)
+        options = ("system", "jobs", "notify-stuck", "--dir", self.hub, "--outbox", self.outbox)
         with patch.object(personal_ops.time, "time", return_value=now):
             code, output = self.cli(*options)
             self.assertEqual(code, 0, output)
@@ -1068,7 +1068,7 @@ class PersonalOpsTest(unittest.TestCase):
                                     for key in ("a", "b")})):
             with self.subTest(content=content):
                 ledger.write_text(content, encoding="utf-8")
-                code, output = self.cli("system", "status-page", "--dir", self.hub)
+                code, output = self.cli("system", "jobs", "show", "--format", "html", "--dir", self.hub)
                 self.assertEqual(code, 0, output)
                 data = personal_ops.status_data(self.box, time.time(), 10, 7)
                 self.assertFalse(data["credits"]["available"])
@@ -1088,7 +1088,7 @@ class PersonalOpsTest(unittest.TestCase):
         os.utime(queued_path, (old, old))
 
         def page():
-            code, output = self.cli("system", "status-page", "--dir", self.hub)
+            code, output = self.cli("system", "jobs", "show", "--format", "html", "--dir", self.hub)
             self.assertEqual(code, 0, output)
             return (self.box / "status.html").read_text(encoding="utf-8")
 
@@ -1112,12 +1112,12 @@ class PersonalOpsTest(unittest.TestCase):
     def test_status_page_rejects_bad_threshold_and_leaves_no_temporary_file(self):
         output = self.root / "status.html"
         for value in ("0", "-1", "nan", "inf"):
-            code, message = self.cli("system", "status-page", "--dir", self.hub, "--output", output, "--threshold-sec", value)
+            code, message = self.cli("system", "jobs", "show", "--format", "html", "--dir", self.hub, "--output", output, "--threshold-sec", value)
             self.assertEqual(code, 2, message)
             self.assertIn("--threshold-sec", message)
             self.assertFalse(output.exists())
         with patch.object(personal_ops.os, "replace", side_effect=OSError("disk full")):
-            code, message = self.cli("system", "status-page", "--dir", self.hub, "--output", output)
+            code, message = self.cli("system", "jobs", "show", "--format", "html", "--dir", self.hub, "--output", output)
         self.assertEqual(code, 1, message)
         self.assertEqual([path.name for path in self.root.iterdir() if path.name.endswith(".tmp")], [])
 
@@ -1142,7 +1142,7 @@ class PersonalOpsTest(unittest.TestCase):
 
         output = self.root / "status.html"
         with patch.object(personal_ops.time, "time", return_value=now):
-            code, message = self.cli("system", "status-page", "--dir", self.hub, "--output", output, "--workspace", ws)
+            code, message = self.cli("system", "jobs", "show", "--format", "html", "--dir", self.hub, "--output", output, "--workspace", ws)
         self.assertEqual(code, 0, message)
         rendered = output.read_text(encoding="utf-8")
         self.assertIn("仕事の inbox / outbox", rendered)
@@ -1154,10 +1154,10 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertEqual(before, self.snapshot())
 
         (goalie.work_dir(ws, "w2") / "inbox").rmdir()
-        code, message = self.cli("system", "status-page", "--dir", self.hub, "--output", output, "--workspace", ws)
+        code, message = self.cli("system", "jobs", "show", "--format", "html", "--dir", self.hub, "--output", output, "--workspace", ws)
         self.assertEqual(code, 0, message)
         self.assertIn('<td class="">inbox</td><td class="num">未確認</td>', output.read_text(encoding="utf-8"))
-        code, message = self.cli("system", "status-page", "--dir", self.hub, "--output", output)
+        code, message = self.cli("system", "jobs", "show", "--format", "html", "--dir", self.hub, "--output", output)
         self.assertEqual(code, 0, message)
         self.assertNotIn("仕事の inbox / outbox", output.read_text(encoding="utf-8"))
 
@@ -1175,7 +1175,7 @@ class PersonalOpsTest(unittest.TestCase):
             "a" * 64: {"day": today, "charge": 2.5, "credits": 2.5, "state": "ok", "output": "秘密の判断"},
             "b" * 64: {"day": today, "charge": 1, "state": "failed", "reason": "kiro_failed"},
         })
-        code, output = self.cli("system", "status-page", "--dir", self.hub)
+        code, output = self.cli("system", "jobs", "show", "--format", "html", "--dir", self.hub)
         self.assertEqual(code, 0, output)
         page = (self.box / "status.html").read_text(encoding="utf-8")
         for text in ("待ち行列", "直近の実行", "クレジット消費", "本日 3.5 / 10", "失敗 1 件", "1 時間以上"):
@@ -1185,12 +1185,12 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertNotIn("UTC", page)
         for text in ("private-label", "依頼本文", "完了報告", "秘密の判断", "http://", "https://", "<script", "src="):
             self.assertNotIn(text, page)
-        code, output = self.cli("system", "status-page", "--dir", self.hub)
+        code, output = self.cli("system", "jobs", "show", "--format", "html", "--dir", self.hub)
         self.assertEqual(code, 0, output)
 
         foreign = self.root / "page.html"
         foreign.write_text("手で書いたページ", encoding="utf-8")
-        code, output = self.cli("system", "status-page", "--dir", self.hub, "--output", foreign)
+        code, output = self.cli("system", "jobs", "show", "--format", "html", "--dir", self.hub, "--output", foreign)
         self.assertEqual(code, 1, output)
         self.assertEqual(foreign.read_text(encoding="utf-8"), "手で書いたページ")
 

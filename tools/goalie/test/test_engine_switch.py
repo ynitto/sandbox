@@ -75,7 +75,8 @@ class EngineSwitchTest(unittest.TestCase):
 
     def cli(self, cmd, *args):
         result = subprocess.run(
-            [sys.executable, str(GOALIE), "job", cmd, "--dir", str(self.hub), *args],
+            [sys.executable, str(GOALIE), *(cmd.split() if cmd.startswith("system ") else ["job", cmd]),
+             "--dir", str(self.hub), *args],
             encoding="utf-8", capture_output=True, timeout=10,
             env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         )
@@ -189,7 +190,7 @@ class EngineSwitchTest(unittest.TestCase):
         held = self.submit(approved=False)
         ready = self.submit(stage="reply_draft", approved=False)
         self.assertIn(ready, self.cli("next"))
-        self.assertIn("approval_pending", self.cli("status", "--format", "json"))
+        self.assertIn("approval_pending", self.cli("system jobs show", "--format", "json"))
         self.assertTrue((self.box / "pending" / f"{held}.md").exists())
         self.copilot_complete(ready)
         self.assertIn("engine_config_invalid", self.result(ready))
@@ -219,7 +220,7 @@ class EngineSwitchTest(unittest.TestCase):
     def test_legacy_auto_routes_without_stage_approval(self):
         self.configure("route")
         job = self.submit("--to", "auto", stage=None)
-        self.assertNotIn("approval_pending", self.cli("status", "--format", "json"))
+        self.assertNotIn("approval_pending", self.cli("system jobs show", "--format", "json"))
         self.assertIn(job, self.cli("next"))
         self.assertIn("private handoff", self.cli("route", "--id", job, "--to", "docs"))
         self.copilot_complete(job)

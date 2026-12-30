@@ -61,7 +61,7 @@ sandbox（GitHub）の PR #1123（goalie 統合）はマージ済みで、`tools
 5. 次のコマンドが出すプロンプトを、同じプロジェクトを対象とするローカルの自動実行に貼る。推奨は 1 時間間隔と `--stay 50`。PC とアプリを起動した状態で、一度手で自動実行する。空の受け箱で「なし」と答えて終わることを確認する。居座りを有効にした自動実行は待機後に終わるため、すぐ確認する場合は初回だけ `--stay` を省いたプロンプトを使う。
 
    ```powershell
-   python C:/tools/goalie/goalie.py job prompt --dir C:/work/factory/internal-repo --stay 50
+   python C:/tools/goalie/goalie.py system prompt --dir C:/work/factory/internal-repo --stay 50
    ```
 
 6. フックを生成する。`.github/hooks/goalie.json` の `preToolUse` と `policy.json` の `tools` を確認する。アプリから作業フォルダ外に検証用ファイルを作るよう依頼し、書き込みが拒否されてファイルが作られず、作業フォルダの `.goalie/hook.jsonl` に `deny` が増えることを確認する。拒否が記録されない場合は、プロジェクトのフックが読み込まれているか [goalie README](../../tools/goalie/README.md) に沿って確認してから先へ進む。
@@ -210,5 +210,5 @@ Retro 用の Dagu スケジュールを停止する。確認中の提案は保�
 
 1. Dagu の運用画面またはスケジューラ設定で対象 DAG の定期起動を停止し、次の起動が発生しないことを確認する。画面や停止操作は利用版の実環境で確認する。この時点では開始済みの実行を強制終了しない。
 2. 新規対象から外す Issue の `factory` を除去する。controller は書き込み前に対象ラベルを再確認する。開始済みの job がある場合はラベルを外した後も結果を照合する。
-3. 実行中の job の完了を待つ。`python C:/tools/goalie/goalie.py job status --dir C:/work/factory/internal-repo` と Dagu のログ、ジャーナル、GitLab の MR を突き合わせる。コード 0 は成功、1 はアプリの失敗報告で `factory:failed`、2 は使い方の誤りで controller が停止して人に通知する。コード 3 は未回収で取り下げ済みのため、再開後に再投入できる。コード 4 は着手済みで依頼が残るため、`factory:failed` にして、再投入や同じ仕事の手動実行を避ける。
+3. 実行中の job の完了を待つ。`python C:/tools/goalie/goalie.py system jobs show --dir C:/work/factory/internal-repo` と Dagu のログ、ジャーナル、GitLab の MR を突き合わせる。コード 0 は成功、1 はアプリの失敗報告で `factory:failed`、2 は使い方の誤りで controller が停止して人に通知する。コード 3 は未回収で取り下げ済みのため、再開後に再投入できる。コード 4 は着手済みで依頼が残るため、`factory:failed` にして、再投入や同じ仕事の手動実行を避ける。
 4. 再開前に保留の原因を解消し、受け箱の実行中依頼、ジャーナルの未解決実行、ブランチと MR を照合する。`factory:failed` の解除手順の詳細は未決のため、失敗記録だけを消しての再開は避ける。安全に再開できる Issue に `factory` を戻し、DAG を止めた状態で手動 poll を一度実行する。重複がなく状態が整合していれば定期起動を戻す。

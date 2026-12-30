@@ -157,7 +157,7 @@ goalie は受け付けた指示を job の項目 `tool_directives` にする。
 
 | ファイル | 持ち主 | 中身 |
 |---|---|---|
-| `tool-catalog.json` | goalie（`job route-sync` が作り直す） | 既存の登録簿から集めた項目 |
+| `tool-catalog.json` | goalie（`system targets sync` が作り直す） | 既存の登録簿から集めた項目 |
 | `tool-catalog.local.json` | 人（承認した提案は goalie が書く） | 別名、トリガー語句、許可レベルの上書き（厳しくする向きだけ）、目録から外すもの |
 
 生成分は、既存の登録簿から集めるだけで、新しい登録簿は作らない。
@@ -211,7 +211,7 @@ goalie は受け付けた指示を job の項目 `tool_directives` にする。
 
 ### 4.3 既存の仕組みとの関係
 
-- **ルーティングの同期（`job route-sync`）**: 目録の生成を同じ回に行う。探索の範囲、上限、無視するフォルダは既存の規則のまま。人が管理する設定（権限・許可リスト・hooks 等）を書き換えないという既存の線引きも同じ。
+- **ルーティングの同期（`system targets sync`）**: 目録の生成を同じ回に行う。探索の範囲、上限、無視するフォルダは既存の規則のまま。人が管理する設定（権限・許可リスト・hooks 等）を書き換えないという既存の線引きも同じ。
 - **statemachine-use と `.statemachine/`**: マシンの定義そのものは読まない（題と説明だけ）。実行は statemachine-use の実行モードで、順序の確認は作法フックの S1〜S3 に任せる。
 - **業務係（routines）**: マシンを初めて使うときの承認と版の管理は、業務係の既存の手順に従う。ツール指示で承認を省略しない。
 - **スキルの登録**: スキルの導入と更新は既存のスキル管理（git-skill-manager / skill-registry.json）が行う。目録は読むだけで、スキルを入れない。
@@ -287,7 +287,7 @@ goalie の Discovery に、台帳を読むコレクタ（仮名 `tool_directives
 
 | 段階 | すること | 既存への影響 |
 |---|---|---|
-| T1（最小） | `use:` / `prefer:` の明示記法、目録の生成（ルーティング索引・スキル置き場・`commands`）、存在の検証と `確認待ち`、job の `tool_directives`、依頼文の先頭への注入、報告の `ツール:` 行の形の確認（goalie の finish 側） | `job route-sync` に目録の生成を足す。マシンの指示は既存の `--machine` に写す |
+| T1（最小） | `use:` / `prefer:` の明示記法、目録の生成（ルーティング索引・スキル置き場・`commands`）、存在の検証と `確認待ち`、job の `tool_directives`、依頼文の先頭への注入、報告の `ツール:` 行の形の確認（goalie の finish 側） | `system targets sync` に目録の生成を足す。マシンの指示は既存の `--machine` に写す |
 | T2 | 作法フックの T1・T2 規則（quiet で開始）、開始時注入への追加、証拠の保存、成否の台帳、次回の提案表示 | hookpack の `rules.json` と注入に項目を足す。goalie の finish に証拠の写しを足す |
 | T3 | 自然文からの抽出、Discovery の `tool_directives` コレクタ（別名・トリガー・ルーチン化・改善）、`meta/log.md` への観察の追記、`（試運転）` | Discovery にコレクタを 1 つ足す。提案は既存の提案キューと `agent/ideas/` に出る |
 

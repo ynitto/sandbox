@@ -21,7 +21,7 @@ import runner as job  # noqa: E402
 def call(*argv: str) -> "tuple[int, str, str]":
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        code = job.main(list(argv))
+        code = (job.main if argv[0] != "system" else __import__("goalie").main)(list(argv))
     return code, out.getvalue(), err.getvalue()
 
 
@@ -48,7 +48,7 @@ class Base(unittest.TestCase):
             folder.mkdir()
         self.box = self.hub / job.BOX_NAME
         for folder in (self.a, self.b):
-            self.assertEqual(call("target", "add", "--dir", str(self.hub), "--to", str(folder))[0], 0)
+            self.assertEqual(call("system", "targets", "add", "--dir", str(self.hub), "--to", str(folder))[0], 0)
         one_message(self.box)   # ここのテストは従来の 1 通で渡す形（1 手ずつは test_job_step）
 
     def tearDown(self):
@@ -113,12 +113,12 @@ class DispatchTest(Base):
         code, _, err = call("run", "--dir", str(self.hub), "--to", "nothing", "--prompt", "x")
         self.assertEqual(code, job.EXIT_USAGE)
         self.assertIn("登録されていません", err)
-        listed = call("target", "list", "--dir", str(self.hub))[1].splitlines()
+        listed = call("system", "targets", "list", "--dir", str(self.hub))[1].splitlines()
         self.assertEqual(listed, [f"sandbox\t{self.a}", f"other\t{self.b}"])
-        call("target", "remove", "--dir", str(self.hub), "--to", str(self.b))
-        self.assertEqual(call("target", "list", "--dir", str(self.hub))[1].splitlines(), [f"sandbox\t{self.a}"])
-        call("target", "add", "--dir", str(self.hub), "--to", str(self.a))     # 二度足しても 1 件
-        self.assertEqual(len(call("target", "list", "--dir", str(self.hub))[1].splitlines()), 1)
+        call("system", "targets", "remove", "--dir", str(self.hub), "--to", str(self.b))
+        self.assertEqual(call("system", "targets", "list", "--dir", str(self.hub))[1].splitlines(), [f"sandbox\t{self.a}"])
+        call("system", "targets", "add", "--dir", str(self.hub), "--to", str(self.a))     # 二度足しても 1 件
+        self.assertEqual(len(call("system", "targets", "list", "--dir", str(self.hub))[1].splitlines()), 1)
         self.assertFalse((self.box / "targets.txt").exists())
 
     def test_targets_json_names_and_kept_fields(self):
@@ -128,16 +128,16 @@ class DispatchTest(Base):
         data["default"] = "sandbox"
         data["targets"]["sandbox"].update(gitlab_project="g/app", mode="issue")   # Teams のブリッジの項目
         path.write_text(json.dumps(data), encoding="utf-8")
-        code, out, _ = call("target", "add", "--dir", str(self.hub), "--to", str(self.a), "--name", "sandbox",
+        code, out, _ = call("system", "targets", "add", "--dir", str(self.hub), "--to", str(self.a), "--name", "sandbox",
                             "--description", "アプリ")
         self.assertEqual(code, 0)
         data = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(data["default"], "sandbox")
         self.assertEqual(data["targets"]["sandbox"], {"dir": str(self.a), "gitlab_project": "g/app", "mode": "issue",
                                                       "steps": False, "description": "アプリ"})
-        self.assertIn("アプリ", call("target", "list", "--dir", str(self.hub))[1])
+        self.assertIn("アプリ", call("system", "targets", "list", "--dir", str(self.hub))[1])
         # 同じフォルダを別の名前では登録しない
-        code, _, err = call("target", "add", "--dir", str(self.hub), "--to", str(self.a), "--name", "dup")
+        code, _, err = call("system", "targets", "add", "--dir", str(self.hub), "--to", str(self.a), "--name", "dup")
         self.assertEqual(code, job.EXIT_USAGE)
         self.assertIn("sandbox として登録済み", err)
         # 名前で振れる
@@ -145,7 +145,7 @@ class DispatchTest(Base):
         self.assertEqual(code, 0)
         self.assertEqual(job.job_meta(self.box, "pending", out.strip())["to"], str(self.a))
         # 名前で外す
-        self.assertEqual(call("target", "remove", "--dir", str(self.hub), "--name", "sandbox")[0], 0)
+        self.assertEqual(call("system", "targets", "remove", "--dir", str(self.hub), "--name", "sandbox")[0], 0)
         self.assertNotIn("sandbox", json.loads(path.read_text(encoding="utf-8"))["targets"])
 
     def test_broken_targets_json_keeps_jobs_waiting(self):
@@ -153,7 +153,7 @@ class DispatchTest(Base):
         (self.box / "targets.json").write_text("{broken", encoding="utf-8")
         self.assertEqual(self.next(), "なし\n")
         self.assertTrue((self.box / "pending" / f"{a1}.md").exists())
-        code, _, err = call("target", "list", "--dir", str(self.hub))
+        code, _, err = call("system", "targets", "list", "--dir", str(self.hub))
         self.assertEqual(code, job.EXIT_USAGE)
 
     def test_dispatch_does_not_wait_and_queues_per_folder(self):
@@ -244,7 +244,7 @@ class DispatchTest(Base):
         self.assertTrue((self.box / "dispatched" / f"{b1}.md").exists())
 
     def test_hub_job_waits_for_explicit_handoff_to_same_folder(self):
-        self.assertEqual(call("target", "add", "--dir", str(self.hub), "--to", str(self.hub))[0], 0)
+        self.assertEqual(call("system", "targets", "add", "--dir", str(self.hub), "--to", str(self.hub))[0], 0)
         first = self.submit(self.hub, "ハブに振る")
         plain = self.submit_plain("ハブで処理する")
         self.assertIn(first, self.next())
@@ -273,7 +273,7 @@ class DispatchTest(Base):
     def test_unregistered_after_submit_is_rejected(self):
         a1 = self.submit(self.a, "一つ目")
         b1 = self.submit(self.b, "二つ目")
-        call("target", "remove", "--dir", str(self.hub), "--to", str(self.a))
+        call("system", "targets", "remove", "--dir", str(self.hub), "--to", str(self.a))
         self.assertIn(f"依頼 {b1}", self.next())
         self.assertIn("登録されていません", self.result(a1))
 
@@ -400,7 +400,7 @@ class DispatchTest(Base):
         a1 = self.submit(self.a, "x")
         self.next()
         self.handed(a1)
-        out = call("status", "--dir", str(self.hub))[1]
+        out = call("system", "jobs", "show", "--dir", str(self.hub))[1]
         self.assertIn("dispatched: 1", out)
         self.assertIn(f"{a1}  → {self.a.resolve()}", out)
 
@@ -494,7 +494,7 @@ class AutoRouteTest(Base):
     def test_unregistered_after_choice_fails(self):
         j = self.submit_auto("x")
         self.next()
-        call("target", "remove", "--dir", str(self.hub), "--to", str(self.b))
+        call("system", "targets", "remove", "--dir", str(self.hub), "--to", str(self.b))
         self.assertEqual(self.route(j, "b")[0], 0)
         self.assertIn("登録されていません", self.result(j))
 
@@ -597,7 +597,7 @@ class HubRoutingTest(Base):
             meta = job.job_meta(self.box, "done", ident)
             self.assertTrue(job.record_route(self.box, ident, meta, "adopted"))
             self.assertTrue(job.record_route(self.box, ident, meta, outcome))
-            args = ("route-feedback", "--dir", str(self.hub), "--id", ident, "--to")
+            args = ("system", "targets", "correct", "--dir", str(self.hub), "--id", ident, "--to")
             self.assertEqual(call(*args, "unknown")[0], job.EXIT_USAGE)
             for _ in range(2):
                 self.assertEqual(call(*args, "sandbox")[0], 0)

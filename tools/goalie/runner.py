@@ -679,7 +679,7 @@ def export_job_result(box: Path, outbox: Path, request_id: str, job_id: str,
     except FileNotFoundError:
         result = None
     except UnicodeDecodeError:
-        print(f"job export-results: 報告が UTF-8 ではありません: {request_id}", file=sys.stderr)
+        print(f"system jobs export: 報告が UTF-8 ではありません: {request_id}", file=sys.stderr)
         summary["conflicts"].append(request_id)
         return
     if result is None:
@@ -744,7 +744,7 @@ def export_job_result(box: Path, outbox: Path, request_id: str, job_id: str,
                 repaired |= copied
             payload["artifacts"] = artifacts
     except (ValueError, IsADirectoryError, RecursionError) as error:
-        print(f"job export-results: {request_id}: {error}", file=sys.stderr)
+        print(f"system jobs export: {request_id}: {error}", file=sys.stderr)
         summary["conflicts"].append(request_id)
         return
 
@@ -752,7 +752,7 @@ def export_job_result(box: Path, outbox: Path, request_id: str, job_id: str,
         try:
             write_export_json(path, {**payload, "exported_at": exported_at}, create=True)
         except FileExistsError:
-            print(f"job export-results: 出力中に結果 JSON が作られました: {path}", file=sys.stderr)
+            print(f"system jobs export: 出力中に結果 JSON が作られました: {path}", file=sys.stderr)
             summary["conflicts"].append(request_id)
             return
     else:
@@ -780,7 +780,7 @@ def cmd_export_results(args: argparse.Namespace) -> int:
             artifact_stat(root, stat.S_ISDIR)
             artifact_root = root.resolve(strict=True)
         except (OSError, ValueError, RuntimeError) as error:
-            print(f"job export-results: --artifact-root: {error}", file=sys.stderr)
+            print(f"system jobs export: --artifact-root: {error}", file=sys.stderr)
             print(json.dumps(summary, ensure_ascii=False))
             return EXIT_USAGE
     try:
@@ -804,7 +804,7 @@ def cmd_export_results(args: argparse.Namespace) -> int:
                 if any(not isinstance(entry, dict) for entry in ledger.values()):
                     raise ValueError(f"不正な出力台帳: {ledger_path}")
             except (ValueError, RecursionError) as error:
-                print(f"job export-results: 台帳を検証できません: {error}", file=sys.stderr)
+                print(f"system jobs export: 台帳を検証できません: {error}", file=sys.stderr)
                 code = EXIT_USAGE
             else:
                 updated = ledger.copy()
@@ -815,7 +815,7 @@ def cmd_export_results(args: argparse.Namespace) -> int:
                 if summary["conflicts"]:
                     code = EXIT_FAILED
     except (OSError, ValueError) as error:
-        print(f"job export-results: ロックまたは入出力の処理に失敗しました: {error}", file=sys.stderr)
+        print(f"system jobs export: ロックまたは入出力の処理に失敗しました: {error}", file=sys.stderr)
         code = EXIT_FAILED
     print(json.dumps(summary, ensure_ascii=False))
     return code
@@ -876,6 +876,17 @@ def wait_result(
         )
 
 
+def _holder_destination(box: Path, state: str, path: Path, hub: str) -> "str | None":
+    """取りかかり中・振った後の依頼がふさいでいる振り先（正規化済み）。ふさがないなら None。"""
+    meta = job_meta(box, state, path.stem)
+    to = meta.get("to")
+    destination = norm(to) if to and valid_destination(to) and to != AUTO else None
+    if not to and path.exists():
+        stored = meta.get("handoff_target")
+        destination = norm(stored) if stored and valid_destination(stored) else hub
+    return destination
+
+
 def busy_targets(box: Path, hub: str | None, *, ignore: "set[str] | None" = None) -> "set[str]":
     """取りかかり中か、振ったまま終わっていない依頼の振り先。"""
     hub = norm(hub or box.parent)
@@ -884,15 +895,68 @@ def busy_targets(box: Path, hub: str | None, *, ignore: "set[str] | None" = None
         for path in (box / state).glob("*.md"):
             if ignore and path.stem in ignore:
                 continue
-            meta = job_meta(box, state, path.stem)
-            to = meta.get("to")
-            destination = norm(to) if to and valid_destination(to) and to != AUTO else None
-            if not to and path.exists():
-                stored = meta.get("handoff_target")
-                destination = norm(stored) if stored and valid_destination(stored) else hub
+            destination = _holder_destination(box, state, path, hub)
             if destination is not None:
                 out.add(destination)
     return out
+
+
+def queue_blockers(box: Path, hub: str | None = None, now: "float | None" = None) -> "list[dict]":
+    """結果の無い running / dispatched の依頼と、その後ろで順番を待つ pending の件数（読むだけ）。
+
+    取り出し・移動はしない。表示用に ID・状態・経過秒・結果不明の保留かどうかだけを返し、振り先のパスは返さない。
+    """
+    hub = norm(hub or box.parent)
+    now = time.time() if now is None else now
+    holders = []
+    for state in ("running", "dispatched"):
+        folder = box / state
+        for path in sorted(folder.glob("*.md")) if folder.is_dir() else []:
+            if (box / "results" / path.name).exists():
+                continue
+            try:
+                age = max(now - path.stat().st_mtime, 0)
+                destination = _holder_destination(box, state, path, hub)
+            except OSError:
+                continue
+            holders.append({"id": path.stem, "state": state, "destination": destination, "age": age,
+                            "held_unknown": (box / "held" / "unknown" / path.name).exists(), "waiting": 0})
+    busy = {row["destination"] for row in holders if row["destination"] is not None}
+    waiting: dict = {}
+    folder = box / "pending"
+    for path in folder.glob("*.md") if folder.is_dir() and busy else []:
+        to = job_meta(box, "pending", path.stem).get("to")
+        if to == AUTO or (to and not valid_destination(to)):
+            continue
+        destination = norm(to) if to else hub
+        if destination in busy:
+            waiting[destination] = waiting.get(destination, 0) + 1
+    for row in holders:
+        row["waiting"] = waiting.get(row["destination"], 0) if row["destination"] is not None else 0
+    return holders
+
+
+def age_text(seconds: float) -> str:
+    minutes = int(seconds // 60)
+    if minutes < 60:
+        return f"{minutes} 分"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} 時間 {minutes} 分" if minutes else f"{hours} 時間"
+
+
+BLOCKER_HINT_AGE = 600   # これより新しい取りかかりは、動いている途中とみなして待ちの案内に出さない
+
+
+def blocker_lines(box: Path, hub: str | None = None, now: "float | None" = None) -> "list[str]":
+    """pending を待たせている依頼の案内（人が読む用。ID・状態・経過だけで、本文と振り先のパスは出さない）。"""
+    lines = []
+    for row in queue_blockers(box, hub, now):
+        if not row["waiting"] or (row["age"] < BLOCKER_HINT_AGE and not row["held_unknown"]):
+            continue
+        note = "、結果不明で保留中" if row["held_unknown"] else ""
+        lines.append(f"pending の {row['waiting']} 件が、{row['state']} の依頼 {row['id']}"
+                     f"（経過 {age_text(row['age'])}{note}）の後ろで順番を待っています")
+    return lines
 
 
 def reject(box: Path, path: Path, why: str) -> None:
@@ -3485,6 +3549,15 @@ def cmd_prompt(args: argparse.Namespace) -> int:
 
 
 def print_next(args: argparse.Namespace, work_dir: Path, box: Path) -> None:
+    try:
+        lines = blocker_lines(box, str(work_dir.resolve()))
+    except OSError:
+        lines = []
+    if lines:
+        # 待つ間は何も出さないので、順番をふさいでいる依頼を先に知らせる。標準出力（アプリへの指示）には混ぜない。
+        for line in lines:
+            print(f"待機の理由: {line}。", file=sys.stderr)
+        print("待機の理由: 作業セッションが動いていなければ、人が goalie system jobs close で確かめて片付けます。", file=sys.stderr)
     until = args.until if args.until else time.time() + args.stay
     chunk = args.chunk if args.chunk > 0 else max(until - time.time(), 0)
     base = self_command(args.python, work_dir, args.box)
@@ -4575,10 +4648,10 @@ def cmd_route_sync(args: argparse.Namespace) -> int:
         import tool_directives
         tool_directives.catalog(box, load_targets(box)["targets"], tool_directives.load(box / route_sync.INDEX_NAME))
     except ValueError as error:
-        print(f"job route-sync: {error}", file=sys.stderr)
+        print(f"system targets sync: {error}", file=sys.stderr)
         return EXIT_USAGE
     except OSError as error:
-        print(f"job route-sync: {error}", file=sys.stderr)
+        print(f"system targets sync: {error}", file=sys.stderr)
         return EXIT_FAILED
     print(json.dumps(summary, ensure_ascii=False))
     return EXIT_OK
@@ -4859,11 +4932,23 @@ def cmd_status(args: argparse.Namespace) -> int:
             to = meta.get("to") or meta.get("handoff_target") or (str(work_dir) if state in ("pending", "running", "dispatched") else "")
             details = engine_queue_status(box, state, box / state / f"{name}.md", meta)
             print(f"  {name}" + (f"  → {to}" if to else "") + (engine_status_text(details) if details else ""))
+    lines = blocker_lines(box, str(work_dir))
+    if lines:
+        print("待ちの理由:")
+        for line in lines:
+            print(f"  {line}")
+        print(f"  動いていなければ goalie system jobs close --dir \"{work_dir}\" で確かめて片付けます")
     return EXIT_OK
 
 
 def cmd_sweep(args: argparse.Namespace) -> int:
     from job_sweep import command
+
+    return command(args)
+
+
+def cmd_unstick(args: argparse.Namespace) -> int:
+    from job_unstick import command
 
     return command(args)
 
@@ -4874,9 +4959,29 @@ def cmd_detect_stuck(args: argparse.Namespace) -> int:
     return detect_stuck(args)
 
 
+# 機械用の入口（Copilot・Luna・外のツールが打つ）。ヘルプに出すのはこれだけ。
+JOB_COMMANDS = ("next", "step", "report", "start", "run")
+# 人が使う操作は goalie system の下へ移した。以前の名前は別名にせず、移り先を案内して止める。
+RETIRED_JOB_COMMANDS = {
+    "status": "goalie system jobs show", "sweep": "goalie system jobs withdraw",
+    "unstick": "goalie system jobs close", "detect-stuck": "goalie system jobs notify-stuck",
+    "export-results": "goalie system jobs export", "target": "goalie system targets add|remove|list",
+    "route-sync": "goalie system targets sync", "route-feedback": "goalie system targets correct",
+    "prompt": "goalie system prompt",
+}
+
+
+def retired_job_command(argv) -> str:
+    """以前の job の操作名なら移り先を返す（無ければ空）。"""
+    return RETIRED_JOB_COMMANDS.get(argv[0], "") if argv else ""
+
+
 def build_parser(prog: "str | None" = None) -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog=prog, description="Copilot のデスクトップアプリに、フォルダ越しで依頼を渡す")
-    sub = parser.add_subparsers(dest="command", required=True)
+    parser = argparse.ArgumentParser(
+        prog=prog, description="Copilot のデスクトップアプリに、フォルダ越しで依頼を渡す（機械用の入口）",
+        epilog="受け箱を見る・片付ける・振り先を直す・プロンプトを出すのは goalie system jobs / targets / prompt です。")
+    # 旧の done・dispatched・route・finish は、以前の形で渡した依頼を終えられるよう動かすが、一覧には出さない。
+    sub = parser.add_subparsers(dest="command", required=True, metavar="{" + ",".join(JOB_COMMANDS) + "}")
 
     def common(p: argparse.ArgumentParser) -> None:
         p.add_argument("--dir", required=True, help="アプリで開いている作業フォルダ")
@@ -4910,19 +5015,12 @@ def build_parser(prog: "str | None" = None) -> argparse.ArgumentParser:
         p.add_argument("--dispatch-stale", type=float, default=DISPATCH_STALE,
                        help=f"振ったまま終わりの知らせが無い依頼を失敗にするまでの秒数（既定 {DISPATCH_STALE}）")
 
-    prompt = sub.add_parser("prompt", help="アプリの自動実行に貼るプロンプトを出す")
-    common(prompt)
-    prompt.add_argument("--stay", type=int, default=0, metavar="分", help="依頼が無くてもこの分数は居座って待つ")
-    prompt.add_argument("--chunk", type=int, default=0, metavar="秒", help="居座るとき、1 回のコマンドで待つ秒数の上限")
-    prompt.add_argument("--python", default="python", help="アプリが呼ぶ Python（既定 python）")
-    prompt.set_defaults(func=cmd_prompt)
-
     nxt = sub.add_parser("next", help="次の依頼を取って出す（アプリ側が呼ぶ）")
     common(nxt)
     waiting(nxt)
     nxt.set_defaults(func=cmd_next)
 
-    done = sub.add_parser("done", help="結果を書いて、次の依頼を出す（アプリ側が呼ぶ）")
+    done = sub.add_parser("done")   # 旧の入口（job report にまとめた）
     common(done)
     waiting(done)
     done.add_argument("--id", required=True, help="依頼 ID")
@@ -4932,7 +5030,7 @@ def build_parser(prog: "str | None" = None) -> argparse.ArgumentParser:
     done.add_argument("--artifact", action="append", help="成果物ファイル（ファイルごとに指定）")
     done.set_defaults(func=cmd_done)
 
-    handed = sub.add_parser("dispatched", help="振り先でセッションを起こしたと記録して、次の依頼を出す（アプリ側が呼ぶ）")
+    handed = sub.add_parser("dispatched")   # 旧の入口（job report にまとめた）
     common(handed)
     waiting(handed)
     handed.add_argument("--id", required=True, help="依頼 ID")
@@ -4940,7 +5038,7 @@ def build_parser(prog: "str | None" = None) -> argparse.ArgumentParser:
     handed.add_argument("--token", default="", help="依頼文にある短命トークン")
     handed.set_defaults(func=cmd_dispatched)
 
-    rt = sub.add_parser("route", help="振り先を選ぶ依頼に、選んだ候補を書いて待ち行列に戻す（アプリ側が呼ぶ）")
+    rt = sub.add_parser("route")   # 旧の入口（job report にまとめた）
     common(rt)
     waiting(rt)
     rt.add_argument("--id", required=True, help="依頼 ID")
@@ -4965,7 +5063,7 @@ def build_parser(prog: "str | None" = None) -> argparse.ArgumentParser:
     start.add_argument("--confirm", action="store_true", help="必須ツールの作法フック紐付けを確認する")
     start.set_defaults(func=cmd_start)
 
-    fin = sub.add_parser("finish", help="振られたセッションが、終わったことを記録する")
+    fin = sub.add_parser("finish")   # 旧の入口（job report にまとめた）
     common(fin)
     fin.add_argument("--id", required=True, help="依頼 ID")
     fin.add_argument("--status", required=True, choices=["ok", "failed"], help="結果（ok: できた / failed: できなかった）")
@@ -4985,50 +5083,6 @@ def build_parser(prog: "str | None" = None) -> argparse.ArgumentParser:
     step.add_argument("--python", default="python", help=argparse.SUPPRESS)
     step.set_defaults(func=cmd_step)
 
-    export = sub.add_parser("export-results", help="提出台帳に対応する結果を outbox に出力する")
-    common(export)
-    export.add_argument("--outbox", required=True, help="結果 JSON の出力先")
-    export.add_argument("--ledger", required=True, help="Teams ブリッジの提出台帳")
-    export.add_argument("--export-ledger", help="出力台帳（既定は受け箱の exported-results.json）")
-    export.add_argument("--artifact-root", help="同期 outbox へ運ぶ成果物のルートフォルダ")
-    export.set_defaults(func=cmd_export_results)
-
-    feedback = sub.add_parser("route-feedback", help="完了済み依頼の正しい振り先を学習台帳に記録する")
-    common(feedback)
-    feedback.add_argument("--id", required=True, help="依頼 ID")
-    feedback.add_argument("--to", required=True, help="正しい振り先の名前")
-    feedback.set_defaults(func=cmd_route_feedback)
-
-    sync = sub.add_parser("route-sync", help="振り先とステートマシンの索引を更新する")
-    common(sync)
-    sync.set_defaults(func=cmd_route_sync)
-
-    target = sub.add_parser("target", help="振り先（受け箱の targets.json）を足す・外す・並べる")
-    common(target)
-    target.add_argument("action", choices=["add", "remove", "list"], help="操作（add: 足す / remove: 外す / list: 並べる）")
-    target.add_argument("--to", help="フォルダ（add で必須。remove では --name の代わりに使える）")
-    target.add_argument("--name", help="振り先の名前（add で省くとフォルダ名）")
-    target.add_argument("--description", help="振り先が受け持つこと（--to auto で選ぶときの材料）")
-    target.set_defaults(func=cmd_target)
-
-    status = sub.add_parser("status", help="受け箱の中身を数える")
-    common(status)
-    status.add_argument("--last", type=int, default=5, help="それぞれ新しいほうから何件出すか")
-    status.add_argument("--format", choices=("text", "json", "markdown"), default="text",
-                        help="出力形式（既定: text。json / markdown では本文・ラベル・宛先を省く）")
-    status.set_defaults(func=cmd_status)
-
-    sweep = sub.add_parser("sweep", help="自動生成の未送信の印付け・振り分けを取り下げる（既定は確認のみ）")
-    sweep.add_argument("--dir", required=True, help="ハブのフォルダ")
-    sweep.add_argument("--kind", choices=("auto", "posts-mark", "feed-triage"), default="auto")
-    sweep.add_argument("--confirm", help="確認番号を指定して適用する")
-    sweep.set_defaults(func=cmd_sweep)
-
-    stuck = sub.add_parser("detect-stuck", help="長時間残っている依頼の通知 JSON を同期 outbox に出す")
-    common(stuck)
-    stuck.add_argument("--outbox", required=True, help="同期 outbox")
-    stuck.add_argument("--threshold-sec", type=float, default=3600, help="同じ状態に留まる秒数（既定 3600）")
-    stuck.set_defaults(func=cmd_detect_stuck)
     return parser
 
 
@@ -5036,6 +5090,11 @@ def main(argv: "list[str] | None" = None, *, prog: "str | None" = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
+    argv = sys.argv[1:] if argv is None else list(argv)
+    moved = retired_job_command(argv)
+    if moved:
+        print(f"{prog or 'job'}: {argv[0]} は {moved} に移りました（以前の名前は使えません）", file=sys.stderr)
+        return EXIT_USAGE
     args = build_parser(prog).parse_args(argv)
     try:
         return args.func(args)

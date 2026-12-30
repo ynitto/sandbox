@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-12-28T21:00:00+09:00" agent="Muse" version="24.0.0">
+<mxfile host="app.diagrams.net" modified="2026-12-31T08:00:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="obsidian-wiring" name="Obsidian 周りの配線">
     <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1990" pageHeight="1350" math="0" shadow="0">
       <root>
@@ -52,7 +52,7 @@
         <mxCell id="run" value="&lt;b&gt;run&lt;/b&gt;" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=17;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="600" y="70" width="880" height="60" as="geometry" />
         </mxCell>
-        <mxCell id="system" value="&lt;b&gt;system&lt;/b&gt;&lt;br&gt;照合" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=17;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="system" value="&lt;b&gt;system&lt;/b&gt;&lt;br&gt;照合・保守" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=16;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="505" y="220" width="160" height="125" as="geometry" />
         </mxCell>
         <mxCell id="posts" value="&lt;b&gt;posts&lt;/b&gt;&lt;br&gt;収集&lt;br&gt;振り分け" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=17;spacing=7;" vertex="1" parent="goalie">
@@ -142,10 +142,6 @@
           </mxGeometry>
         </mxCell>
         <mxCell id="run-proposal" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.573864;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="run" target="proposal">
-          <mxGeometry relative="1" x="0" as="geometry">
-          </mxGeometry>
-        </mxCell>
-        <mxCell id="run-job" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#2f5f9e;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=0.903409;exitY=1;entryX=0.5;entryY=0;jumpStyle=arc;" edge="1" parent="1" source="run" target="job">
           <mxGeometry relative="1" x="0" as="geometry">
           </mxGeometry>
         </mxCell>

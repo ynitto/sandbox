@@ -35,7 +35,7 @@ DAG_TEMPLATES = HERE / "dags"
 DAG_TEMPLATE_FILES = ("agent-cycle.example.yaml", "agent-batch.example.yaml")
 GOALIE = HERE / "goalie.py"
 GOALIE_MODULES = (
-    "goalie.py", "system_setup.py", "runner.py", "job_sweep.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
+    "goalie.py", "system_setup.py", "runner.py", "job_sweep.py", "job_unstick.py", "queue_cli.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
     "personal_ops.py", "posts.py", "posts_normalize.py", "posts_mark.py", "feed_events.py",
     "stages.py", "auto_update.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py", "knowledge_digest.py",
@@ -1873,7 +1873,7 @@ class Wizard:
         self.note(f"共通のステートマシン定義フォルダ {store}。")
         self.note(f"Copilot は共通フォルダの親 {store.parent} でフォルダセッションを開き、作業対象を絶対パスで入力に渡します。")
         if self.read_only:
-            self.note("targets.json の不足キーを補い、goalie job route-sync で振り先とマシン索引を更新します。")
+            self.note("targets.json の不足キーを補い、goalie system targets sync で振り先とマシン索引を更新します。")
 
         def sync():
             if file.is_symlink() or (self.box / "routing-index.json").is_symlink():
@@ -1904,7 +1904,7 @@ class Wizard:
         return self.configured("roots", self.roots, ready, sync)
 
     def route_sync(self) -> None:
-        self.goalie("job", "route-sync", "--dir", str(self.hub))
+        self.goalie("system", "targets", "sync", "--dir", str(self.hub))
 
     def select_tools(self) -> None:
         """goalie と change-watch は、いつもルート配下に置く。"""
@@ -2354,17 +2354,17 @@ class Wizard:
             "ローカル Automation を 1 つ作り、カスタム CRON でまず 15 分間隔（*/15 * * * *）を試します。分単位の指定が通るかは実機未確認です。",
             f"15 分間隔では待たない（0 分）、分単位の指定が通らなければ最短の 1 時間間隔で居座り（50 分）にします。今回の設定は {stay} 分です。違う場合はウィザードを再実行し、確認画面の {item('stay')} で間隔に合う待機を選びます。生成された {prompt.as_posix()} の内容をプロンプトに貼り付けます。",
             f"探索ルート {', '.join(self.roots)} 配下の宛先フォルダは、Git 管理外も含めてそれぞれ一度プロジェクトとして開きます。",
-            f"プロンプトを作り直す場合は {self.python.as_posix()} -B {self.goalie_path.as_posix()} job prompt --dir {self.hub.as_posix()} --stay {stay} を実行し、出力で自動実行のプロンプトを置き換えます。",
+            f"プロンプトを作り直す場合は {self.python.as_posix()} -B {self.goalie_path.as_posix()} system prompt --dir {self.hub.as_posix()} --stay {stay} を実行し、出力で自動実行のプロンプトを置き換えます。",
         ))
 
-        # job prompt は受け箱のフォルダを作る。確認では、作ったことのあるハブだけで比べる。
-        content = (self.goalie("job", "prompt", "--dir", str(self.hub), "--stay", str(stay))
+        # system prompt は受け箱のフォルダを作る。確認では、作ったことのあるハブだけで比べる。
+        content = (self.goalie("system", "prompt", "--dir", str(self.hub), "--stay", str(stay))
                    if not self.read_only or prompt.is_file() else None)
         self.prompt_text = content or ""
 
         def create():
             status = self.generated_file(
-                prompt, content or self.goalie("job", "prompt", "--dir", str(self.hub), "--stay", str(stay)))
+                prompt, content or self.goalie("system", "prompt", "--dir", str(self.hub), "--stay", str(stay)))
             self.settings["copilot_stay"] = stay
             return status
 
@@ -2818,7 +2818,7 @@ class Wizard:
         self.note("doctor は同期先の inbox と proposal-inbox にある、画面に見えない指示（非表示の HTML など）も検出します。検出したファイルは出所を確かめ、処理前に隔離または修正します。")
         self.note(f'ローカル合成 E2E は {command} system e2e --dir "{self.hub}" を実行します。専用の一時フォルダで受付・模擬実行・結果回収・フィード・提案・集約マークダウンの読み取り・派生物の出典照合を確認し、終了時に削除します。')
         self.note(f'生成物との差分は {command} system drift --dir "{self.hub}"、設定一式の控えは {command} system backup --dir "{self.hub}" で確認・作成します。')
-        self.note(f'承認待ち・入力待ち・滞留中の依頼は {command} system status-page --dir "{self.hub}" で {(self.box / "status.html").as_posix()} に書き出して確認します。定期的に更新する場合は同じコマンドを Dagu で定期実行します。')
+        self.note(f'承認待ち・入力待ち・滞留中の依頼は {command} system jobs show --dir "{self.hub}" --format html で {(self.box / "status.html").as_posix()} に書き出して確認します。定期的に更新する場合は同じコマンドを Dagu で定期実行します。')
         index_path = self.box / "routing-index.json"
         if self.read_only:
             self.note("route-sync を再実行し、索引の conflicts を確認します。")
@@ -2853,7 +2853,7 @@ class Wizard:
                            and Path(entry["dir"]).is_absolute() and Path(entry["dir"]).is_dir()), None)
             if not target:
                 self.note("利用できる result モードの宛先がないため、ダミー依頼は投入しませんでした。", alert=True)
-                self.note(f'宛先を登録するには {command} job target add --dir "{self.hub}" --to "<既存の宛先フォルダの絶対パス>" --name test-target を実行します。')
+                self.note(f'宛先を登録するには {command} system targets add --dir "{self.hub}" --to "<既存の宛先フォルダの絶対パス>" --name test-target を実行します。')
                 self.note(f'{self.box / "targets.json"} の targets.test-target に "mode": "result" を追加し、ウィザードを再実行して確認画面の {item("test_request")} で「置く」を選びます。')
                 return status
             request_id = "setup-wizard-test"
@@ -3659,8 +3659,13 @@ def legacy_commands(path):
 OLD_COMMANDS = ("intake", "derivatives", "obsidian", "init", "event", "tick", "act", "cycle", "review", "harvest",
                 "status", "proposals", "patterns", "criteria", "approval-report", "hook", "hooks", "policy-ack",
                 "doctor", "e2e", "drift", "backup", "restore", "status-page")
+# 人が使う操作として goalie system の下へ移した job の操作と、goal show と重なっていた system status など。
+OLD_SUBCOMMANDS = (r"job\s+(?:status|sweep|unstick|detect-stuck|export-results|target|route-sync|route-feedback|prompt)",
+                   r"system\s+(?:status|status-page)")
 OLD_GOALIE_CLI = re.compile(
-    r"(?:(?:(?:^|[/\\\s])goalie\.(?:py|cmd)|^(?:\S*[/\\])?goalie)\s+(?:" + "|".join(OLD_COMMANDS) + r")"
+    r"(?:(?:(?:^|[/\\\s])goalie\.(?:py|cmd)|^(?:\S*[/\\])?goalie)\s+(?:" + "|".join(OLD_SUBCOMMANDS) + r")"
+    r"|(?:^|[/\\\s])runner\.py\s+(?:status|sweep|unstick|detect-stuck|export-results|target|route-sync|route-feedback|prompt)"
+    r"|(?:(?:^|[/\\\s])goalie\.(?:py|cmd)|^(?:\S*[/\\])?goalie)\s+(?:" + "|".join(OLD_COMMANDS) + r")"
     r"|(?:^|[/\\\s])goalie\s+(?:intake|derivatives)"
     r"|(?:^|[/\\\s])goalie(?:\.py|\.cmd)?\s+posts\s+migrate"
     r"|(?:^|[/\\\s])(?:posts|posts_mark|knowledge_curate|knowledge_digest|derivatives|feed_events|feed_triage)\.py)(?:\s|$)", re.I)

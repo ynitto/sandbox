@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import route_sync
+import goalie  # noqa: E402
 import runner
 
 
@@ -46,14 +47,14 @@ class RouteSyncTest(unittest.TestCase):
     def sync(self, expected=0):
         output = io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
-            code = runner.main(["route-sync", "--dir", str(self.hub)])
+            code = goalie.main(["system", "targets", "sync", "--dir", str(self.hub)])
         self.assertEqual(code, expected)
         return json.loads(output.getvalue()) if code == 0 else None
 
     def test_no_roots_through_goalie(self):
         result = subprocess.run(
             [sys.executable, str(Path(runner.__file__).with_name("goalie.py")),
-             "job", "route-sync", "--dir", str(self.hub)],
+             "system", "targets", "sync", "--dir", str(self.hub)],
             capture_output=True, text=True, check=True,
         )
         self.assertEqual(json.loads(result.stdout)["added"], 0)

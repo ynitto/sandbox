@@ -157,7 +157,7 @@ class CycleTest(unittest.TestCase):
         self.assertTrue(goalie._tick_work(second, now + 1))
         goalie._act_work(first, now + 1)
         self.assertIn("1 時間に 1 回起きたので", (first / "hub-comment.txt").read_text(encoding="utf-8"))
-        self.assertEqual(self.cli("system", "status"), 0)
+        self.assertEqual(self.cli("goal", "show"), 0)
         self.assertIn("起きた回数: 直近 1 時間 1/1 回、今日 ", self.out.getvalue())
 
     def test_cycle_prioritizes_events_and_runs_act_without_wake(self):

@@ -1,0 +1,40 @@
+# 手動実行。Dagu の実行アカウントから見える Python・goalie.py・ハブの場所に command / args を合わせる。
+# 受け箱は読むだけで、書き込みや外部コネクタは要らない。別の受け箱を使うときは args に --box とそのパスを追加する。
+# 成果物（依頼 ID・処理状況・クレジット消費）は、アクセスを許可した運用者だけが見られる場所に保存する。
+# 仕事の inbox / outbox も状態ページに出すときは、page の args に --workspace とローカルのワークスペースのパスを追加する。
+description: "goalie の受け箱を読み取り専用で集計し、Markdown の一覧と HTML の状態ページを Dagu の成果物にする"
+steps:
+  - name: snapshot
+    action: exec
+    with:
+      command: python
+      args:
+        - "-B"
+        - "C:/tools/goalie/goalie.py"
+        - system
+        - jobs
+        - show
+        - "--dir"
+        - "C:/work/teams-hub"
+        - "--format"
+        - markdown
+        - "--last"
+        - "8"
+    stdout:
+      artifact: goalie-status.md
+  - name: page
+    action: exec
+    with:
+      command: python
+      args:
+        - "-B"
+        - "C:/tools/goalie/goalie.py"
+        - system
+        - jobs
+        - show
+        - "--dir"
+        - "C:/work/teams-hub"
+        - "--format"
+        - html
+        - "--output"
+        - "${context.paths.artifacts_dir}/goalie-status.html"

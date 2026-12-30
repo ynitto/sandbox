@@ -92,8 +92,8 @@ class JobDelegationTests(unittest.TestCase):
         self.assert_ok(result)
         self.assertIn("名前: current-goal", result.stdout)
 
-    def test_job_delegates_status(self):
-        args = ("status", "--dir", str(self.mailbox))
+    def test_job_delegates_next(self):
+        args = ("next", "--dir", str(self.mailbox))
         standalone = self.call(RUNNER, *args)
         delegated = self.call(GOALIE, "job", *args)
         self.assert_ok(standalone)
@@ -103,11 +103,36 @@ class JobDelegationTests(unittest.TestCase):
     def test_job_help_shows_runner_commands(self):
         delegated = self.call(GOALIE, "job", "--help")
         self.assert_ok(delegated)
-        for command in ("run", "next", "finish", "status"):
+        for command in ("run", "next", "step", "report", "start"):
             self.assertIn(command, delegated.stdout)
+        # 旧の入口は動くが一覧には出さない。人の操作は goalie system の下にある。
+        for command in ("finish", "dispatched", "status", "target", "prompt"):
+            self.assertNotIn("{" + command, delegated.stdout)
+            self.assertNotIn(f"    {command} ", delegated.stdout)
+        self.assertIn("goalie system jobs", delegated.stdout)
+
+    def test_retired_job_commands_point_to_the_new_place(self):
+        for old, new in (("status", "system jobs show"), ("unstick", "system jobs close"),
+                         ("sweep", "system jobs withdraw"), ("target", "system targets"),
+                         ("route-sync", "system targets sync"), ("prompt", "system prompt")):
+            result = self.call(GOALIE, "job", old, "--dir", str(self.mailbox))
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn(new, result.stderr)
+
+    def test_system_queue_commands(self):
+        for args in (("system", "jobs", "show"), ("system", "targets", "list"), ("system", "prompt")):
+            self.assert_ok(self.call(GOALIE, *args, "--dir", str(self.mailbox)))
+        # 状態ページだけのオプションを一覧で使うのは引数の誤り。
+        result = self.call(GOALIE, "system", "jobs", "show", "--dir", str(self.mailbox), "--days", "3")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("--format html", result.stderr)
+        for old, new in (("status", "goal show"), ("status-page", "system jobs show --format html")):
+            result = self.call(GOALIE, "system", old, "--dir", str(self.mailbox))
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn(new, result.stderr)
 
     def test_job_delegates_exit_code(self):
-        args = ("status", "--dir", str(self.root / "missing"))
+        args = ("next", "--dir", str(self.root / "missing"))
         standalone = self.call(RUNNER, *args)
         delegated = self.call(GOALIE, "job", *args)
         self.assertEqual(standalone.returncode, 2, standalone.stderr)

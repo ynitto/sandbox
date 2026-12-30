@@ -35,7 +35,7 @@ FAKE_SKILLS = {
 def call(*argv: str) -> "tuple[int, str, str]":
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        code = job.main(list(argv))
+        code = (job.main if argv[0] != "system" else __import__("goalie").main)(list(argv))
     return code, out.getvalue(), err.getvalue()
 
 
@@ -56,7 +56,7 @@ class StepTest(unittest.TestCase):
         self.box = self.hub / job.BOX_NAME
         self.checks = root / "checks"   # 検査のスクリプトは宛先（LLM の作業先）の外に置く
         self.checks.mkdir()
-        self.assertEqual(call("target", "add", "--dir", str(self.hub), "--to", str(self.dest), "--name", "app")[0], 0)
+        self.assertEqual(call("system", "targets", "add", "--dir", str(self.hub), "--to", str(self.dest), "--name", "app")[0], 0)
         self.configure({})
 
     def configure(self, steps, name="app"):

@@ -32,7 +32,7 @@ python3 tools/change-watch/install.py install --agent gitlab-issue-investigate-a
 ```
 
 1. `~/.config/change-watch/gitlab-issue-investigate-agent/gitlab-issue-investigate-agent.env` を編集します。対象の GitLab URL とプロジェクトを設定し、Issue の読み取りとコメント投稿ができる `api` スコープのトークンを入れます。タイトル一致文字列は `ISSUE_INVESTIGATE_TITLE_CONTAINS` で変えられます。
-2. Copilot アプリで `ISSUE_INVESTIGATE_WORK_DIR` の作業フォルダを開きます。アプリから statemachine-use スキルとインストール済みの定義を読めるようにします。`goalie.py job prompt --dir <作業フォルダ>` が出すプロンプトを使い、そのフォルダで受け箱を見る自動実行を設定します。インストールした CLI から goalie.py の相対パスが解決できない場合は、`ISSUE_INVESTIGATE_GOALIE_PY` に goalie.py の絶対パスを設定します。 [goalie の受け箱設定](../../../goalie/README.md)
+2. Copilot アプリで `ISSUE_INVESTIGATE_WORK_DIR` の作業フォルダを開きます。アプリから statemachine-use スキルとインストール済みの定義を読めるようにします。`goalie.py system prompt --dir <作業フォルダ>` が出すプロンプトを使い、そのフォルダで受け箱を見る自動実行を設定します。インストールした CLI から goalie.py の相対パスが解決できない場合は、`ISSUE_INVESTIGATE_GOALIE_PY` に goalie.py の絶対パスを設定します。 [goalie の受け箱設定](../../../goalie/README.md)
 3. `~/.github/connections.yaml` に以下の接続を用意します。既存の `gitlab` がある場合は、使用する `default` の接続を確認します。
 
    ```yaml
