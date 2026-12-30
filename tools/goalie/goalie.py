@@ -57,7 +57,7 @@ import time
 import unicodedata
 import uuid
 from collections import Counter
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from urllib.parse import unquote, urlsplit
 
 PERSONAL_OPS = {"system doctor": "doctor", "system e2e": "e2e", "system drift": "drift",
@@ -4315,10 +4315,34 @@ def find_goal_from(start: Path) -> "Path | None":
     return None
 
 
+def ordinary_windows_path(path: Path) -> Path:
+    """拡張 DOS/UNC 表記は、同じ実体を確認できたときだけ通常の表記へ揃える。"""
+    if not isinstance(path, PureWindowsPath):
+        return path
+    raw = str(path)
+    prefix = "\\\\?\\"
+    if not raw.startswith(prefix):
+        return path
+    plain = raw[len(prefix):]
+    if plain.upper().startswith("UNC\\"):
+        plain = "\\\\" + plain[4:]
+    elif not re.match(r"^[A-Za-z]:\\", plain):
+        return path  # GLOBALROOT、Volume GUID、デバイス名などは変換しない。
+    candidate = type(path)(plain)
+    if not candidate.is_absolute():
+        return path
+    try:
+        # 拡張パスは末尾の点・空白などの解釈も異なる。同じ文字列に
+        # 見えるだけでは許可せず、両方の実体が同一のときだけ置換する。
+        return candidate if os.path.samefile(path, candidate) else path
+    except (OSError, ValueError):
+        return path
+
+
 def find_workspace_from(start: Path) -> "Path | None":
     """start とその親から、ワークスペースを探す。"""
     try:
-        here = start.resolve()
+        here = ordinary_windows_path(start.resolve())
     except (OSError, RuntimeError):
         return None
     return next((folder for folder in (here, *here.parents)
@@ -5265,10 +5289,10 @@ def policy_ack_command(body: str, cwd: Path) -> bool:
 
 def permission_hook(a, payload: dict) -> str:
     """権限の判定だけを行う。失敗は呼び出し側で deny とする。"""
-    cwd = Path(str(payload.get("cwd") or os.getcwd()))
-    start = Path(a.dir) if a.dir else cwd
+    cwd = ordinary_windows_path(Path(str(payload.get("cwd") or os.getcwd())))
+    start = ordinary_windows_path(Path(a.dir)) if a.dir else cwd
     ws = find_workspace_from(start)
-    d = ws or (Path(a.dir) if a.dir else find_goal_from(cwd))
+    d = ws or (start if a.dir else find_goal_from(cwd))
     if d is None:
         return ""                                # 目標のフォルダの外では権限制御しない
     ts = now_ts()
