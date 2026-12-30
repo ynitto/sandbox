@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -114,6 +114,50 @@ class WorkspaceHooksTest(unittest.TestCase):
                             (command + " && git push", "シェル構文")):
             with self.subTest(reason=reason):
                 self.assertIn(reason, self.hook("shell", bad)["permissionDecisionReason"])
+        self.assertTrue((box / "pending" / f"{ident}.md").exists())
+        self.assertFalse((box / "running" / f"{ident}.md").exists())
+
+    def test_extended_windows_spelling_requires_same_file(self):
+        for extended, plain in (
+            (r"\\?\C:\work\hub", r"C:\work\hub"),
+            (r"\\?\UNC\server\share\hub", r"\\server\share\hub"),
+        ):
+            with self.subTest(extended=extended):
+                value, expected = PureWindowsPath(extended), PureWindowsPath(plain)
+                with patch("goalie.os.path.samefile", return_value=True) as same:
+                    self.assertEqual(goalie.ordinary_windows_path(value), expected)
+                    same.assert_called_once_with(value, expected)
+                with patch("goalie.os.path.samefile", return_value=False):
+                    self.assertEqual(goalie.ordinary_windows_path(value), value)
+                with patch("goalie.os.path.samefile", side_effect=OSError):
+                    self.assertEqual(goalie.ordinary_windows_path(value), value)
+        for value in (r"\\?\GLOBALROOT\Device\HarddiskVolume1\hub", r"\\?\Volume{abc}\hub", r"C:\work\hub"):
+            with patch("goalie.os.path.samefile") as same:
+                self.assertEqual(goalie.ordinary_windows_path(PureWindowsPath(value)), PureWindowsPath(value))
+                same.assert_not_called()
+
+    @unittest.skipUnless(os.name == "nt", "Windows extended path")
+    def test_idle_next_extended_copilot_cwd_matches_plain_hub(self):
+        box = self.ws / goalie.JOB_BOX
+        ident = runner.submit(box, "作業")
+        plain = self.ws.resolve()
+        extended = Path("\\\\?\\" + str(plain))
+        self.assertTrue(os.path.samefile(extended, plain))
+        script = Path(runner.__file__).resolve()
+        command = f'python "{script}" next --dir "{plain.as_posix()}" --stay 3000'
+        # Reproduce the Windows environment where resolve() preserves the
+        # extended prefix for the argument supplied in the hook payload.
+        original_resolve = type(plain).resolve
+        def resolve(path, *args, **kwargs):
+            if path == extended:
+                return extended
+            return original_resolve(path, *args, **kwargs)
+        with patch.object(type(plain), "resolve", resolve):
+            self.assertIsNone(self.hook("shell", command, cwd=extended))
+            other = plain.parent / "other"
+            other.mkdir()
+            bad = f'python "{script}" next --dir "{other.as_posix()}" --stay 3000'
+            self.assertIn("--dir がハブのパスと一致しません", self.hook("shell", bad, cwd=extended)["permissionDecisionReason"])
         self.assertTrue((box / "pending" / f"{ident}.md").exists())
         self.assertFalse((box / "running" / f"{ident}.md").exists())
 
