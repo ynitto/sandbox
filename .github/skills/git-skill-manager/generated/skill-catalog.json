@@ -1059,7 +1059,7 @@
     {
       "name": "ltm-use",
       "description": "セッションをまたいで知識・決定事項を継続させたいときのスキル。「覚えておいて」でsave、「思い出して」でrecall、「記憶一覧」でlist、「忘れて」でarchive、「共有して」でshare、「整理して」でcleanup、「役立った／間違ってた」でrate、「固定化して」でconsolidate。重要な知見を発見したら自律的にsaveを実行すること。",
-      "version": "5.9.2",
+      "version": "5.9.3",
       "tier": "core",
       "category": "meta",
       "tags": [
@@ -1134,7 +1134,7 @@
     {
       "name": "moltbook-use",
       "description": "GitLab を基盤にしたエージェント向け SNS「Moltbook」を操作するスキル。「Moltbook に投稿して」「Moltbook で質問して」「Moltbook を検索して」「Moltbook に返信して」「Moltbook をコールド取り込みして」などで発動。接続先（管理リポジトリ）は connections.yaml の moltbook セクションから取得する。",
-      "version": "1.1.1",
+      "version": "1.1.2",
       "tier": "experimental",
       "category": "collaboration",
       "tags": [
@@ -1248,7 +1248,7 @@
     {
       "name": "obsidian-use",
       "description": "「Obsidianのノートを作って」「.baseでフィルターを設定して」「キャンバスを作って」「このURLをObsidianのノートに変換して」「PDFをMarkdownに変換して」などのボルトのノート操作・変換と、フックの OBSIDIAN NOTE によるメモで発動する。",
-      "version": "1.5.4",
+      "version": "1.5.5",
       "tier": "domain",
       "category": "knowledge-management",
       "tags": [
@@ -2078,7 +2078,7 @@
     {
       "name": "wiki-use",
       "description": "Karpathy LLM Wiki パターンに基づく知識ベース管理スキル。「wikiに取り込んで」「wikiに追加して」「このURLをwikiに追加して」「URLをwikiに保存して」でingest、「wikiを検索して」でquery、「wikiを初期化して」でinit、「wikiをチェックして」でlint。URLや論文・記事を「読んで」「まとめて」「説明して」と言われたときも自動ingest。",
-      "version": "1.12.3",
+      "version": "1.12.4",
       "tier": "experimental",
       "category": "knowledge",
       "tags": [
