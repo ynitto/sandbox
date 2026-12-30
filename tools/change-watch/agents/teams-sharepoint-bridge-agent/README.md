@@ -56,7 +56,7 @@ C:\work\ops      ← 宛先 ops
    - `description` は、規則で宛先が決まらない依頼をハブのセッションが選ぶときの材料。`keywords`・`channels` は
      [投稿の中身で宛先を振る](#投稿の中身で宛先を振る) を参照。`default` は、どれにも決まらないときの宛先名。
    - Dagu のワークフロー（`change-watch-teams-bridge.yaml`）の `--targets` を、このファイルのパスにする。
-   - `gitlab_project` も `mode` も無い宛先（Teams を通さずに振るために `target add` で足したもの）は、Teams の振り分けには使わない。
+   - `gitlab_project` も `mode` も無い宛先（Teams を通さずに振るために `goalie system targets add` で足したもの）は、Teams の振り分けには使わない。
 5. ハブを用意する（[goalie](../../../goalie/README.md) の「ほかのフォルダのセッションに振る」）。
    1. ハブのフォルダと、各宛先のフォルダを、Copilot アプリでそれぞれ一度プロジェクトとして開く。
    2. ハブのフォルダに、Copilot アプリの自動実行を 1 つ作る。貼るプロンプトは次のコマンドが出す。ローカル Automation のカスタム CRON でまず 15 分間隔（`*/15 * * * *`）を試す。分単位の指定は実機未確認。通らなければ 1 時間間隔にし、下のコマンドに `--stay 50` を付ける。
