@@ -29,6 +29,7 @@ class AccessTest(unittest.TestCase):
         preview = self.get("--consumer", "flow", "--preview")
         self.assertEqual(preview["state"], "not_fetched")
         self.assertIsNone(preview["counts"])
+        self.assertIsNone(preview["backlog_age_days"])
         self.assertFalse((self.env.tmp / "state" / "state.db").exists())
         self.assertEqual(self.env.api.count(), 0)
 
@@ -38,7 +39,9 @@ class AccessTest(unittest.TestCase):
         before = self.env.api.count()
         preview = self.get("--consumer", "flow", "--preview")
         self.assertEqual((preview["state"], preview["counts"]["total"]), ("initial_pending", 0))
+        self.assertEqual(sum(preview["backlog_age_days"].values()), 0)
         preview = self.get("--consumer", "flow", "--preview", "--initial", "emit")
+        self.assertEqual(preview["backlog_age_days"]["unknown"], 1)
         self.assertEqual((preview["state"], preview["counts"]["appeared"]), ("initial_pending", 1))
         self.assertEqual(self.env.api.count(), before)
         # Preview with baseline neither records initial history nor silently drops items.
@@ -66,6 +69,49 @@ class AccessTest(unittest.TestCase):
         self.env.ok(self, "commit", "--source", "items", "--consumer", "flow", "1", "2", "4")
         self.assertEqual(self.get("--consumer", "flow", "--preview", "--watch", "status")["counts"]["total"], 0)
 
+    def test_preview_backlog_age_uses_baseline_timestamp(self):
+        self.env.api.put(1, status="a")
+        self.get("--consumer", "flow")
+        store = self.env.store()
+        try:
+            updated_at = store.one("SELECT updated_at FROM consumer_records")[0]
+        finally:
+            store.close()
+        self.assertAlmostEqual(updated_at, time.time(), delta=5)
+
+        self.env.api.put(1, status="b")
+        self.get()
+        with patch("changewatch.access.now", return_value=updated_at + 8 * 86400):
+            preview = self.get("--consumer", "flow", "--preview")
+        self.assertEqual(preview["counts"]["changed"], 1)
+        self.assertEqual(preview["backlog_age_days"]["over_7d"], 1)
+
+    def test_preview_backlog_age_boundaries(self):
+        for key in range(1, 5):
+            self.env.api.put(key, status="a")
+        self.get("--consumer", "flow")
+        for key in (1, 2, 3, 5):
+            self.env.api.put(key, status="b")
+        self.env.api.drop(4)
+        self.get()
+        now = 1700000000
+        day = 86400
+        store = self.env.store()
+        try:
+            with store.tx() as db:
+                for key, age in enumerate((day - 1, day, 7 * day, 7 * day - 1), 1):
+                    db.execute("UPDATE consumer_records SET updated_at=? WHERE rkey=?", (now - age, str(key)))
+            query = "SELECT * FROM consumer_records ORDER BY rkey"
+            before = list(store.q(query))
+            with patch("changewatch.access.now", return_value=now):
+                preview = self.get("--consumer", "flow", "--preview")
+            self.assertEqual(list(store.q(query)), before)
+            ages = preview["backlog_age_days"]
+            self.assertEqual(ages, {"under_1d": 1, "1_to_7d": 2, "over_7d": 1, "unknown": 1})
+            self.assertEqual(sum(ages.values()), preview["counts"]["total"])
+        finally:
+            store.close()
+
     def test_preview_changed_config_is_not_empty_queue(self):
         self.env.api.put(1, status="a")
         self.get("--consumer", "flow")
@@ -74,6 +120,7 @@ class AccessTest(unittest.TestCase):
         result = self.get("--consumer", "flow", "--preview")
         self.assertEqual(result["state"], "config_changed")
         self.assertIsNone(result["counts"])
+        self.assertIsNone(result["backlog_age_days"])
         self.assertEqual(self.env.api.count(), before)
 
     def test_preview_does_not_run_gc_or_fetch_after_failed_fetch(self):
@@ -101,8 +148,10 @@ class AccessTest(unittest.TestCase):
 
     def test_preview_rejects_invalid_cache_fields(self):
         self.env.api.put(1, status="a")
-        self.get()
-        for table, field, value in (("fetches", "finished_at", "private"),
+        self.get("--consumer", "flow")
+        for table, field, value in (("consumer_records", "updated_at", "private"),
+                                    ("consumer_records", "updated_at", 1e100),
+                                    ("fetches", "finished_at", "private"),
                                     ("fetches", "finished_at", 1e100),
                                     ("source_records", "data", "private"),
                                     ("source_records", "rkey", b"private"),

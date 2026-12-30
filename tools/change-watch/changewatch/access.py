@@ -160,7 +160,7 @@ def preview_changes(cfg, src: SourceSpec, consumer: str, watch: list[str], initi
         jpath.parse(path)
     fingerprint = src.fingerprint(cfg.resolve_connection(src.connection))
     result = {"source": src.name, "consumer": consumer, "state": "not_fetched",
-              "last_success_at": None, "last_status": None, "counts": None}
+              "last_success_at": None, "last_status": None, "counts": None, "backlog_age_days": None}
     path = cfg.state_dir / "state.db"
     if not path.exists():
         return result
@@ -193,18 +193,34 @@ def preview_changes(cfg, src: SourceSpec, consumer: str, watch: list[str], initi
             if row is not None and not isinstance(row["epoch"], int):
                 raise ValueError("invalid consumer")
             initial_pending = row is None or row["epoch"] != epoch
+            updated_at = {}
             if initial_pending:
                 seen = have if initial == "baseline" else {}
             else:
-                seen = {r["rkey"]: unpack(r["data"]) for r in db.execute(
-                    "SELECT rkey,data FROM consumer_records WHERE consumer=? AND source=?", (consumer, src.name))}
+                seen = {}
+                for r in db.execute("SELECT rkey,data,updated_at FROM consumer_records WHERE consumer=? AND source=?",
+                                    (consumer, src.name)):
+                    stamp = r["updated_at"]
+                    if not isinstance(stamp, (int, float)):
+                        raise ValueError("invalid timestamp")
+                    time.gmtime(stamp)  # 時刻として扱えない値も破損として検出する
+                    updated_at[r["rkey"]] = stamp
+                    seen[r["rkey"]] = unpack(r["data"])
             if any(not isinstance(k, str) for records in (have, seen) for k in records):
                 raise ValueError("invalid record key")
             counts = {"appeared": 0, "changed": 0, "removed": 0}
+            ages = {"under_1d": 0, "1_to_7d": 0, "over_7d": 0, "unknown": 0}
+            current_time = now()
             for change in _diff_records(have, seen, watch):
                 counts[change["kind"]] += 1
+                if initial_pending or change["kind"] == "appeared":
+                    ages["unknown"] += 1
+                else:
+                    age = current_time - updated_at[change["key"]]
+                    bucket = "under_1d" if age < 86400 else "1_to_7d" if age < 7 * 86400 else "over_7d"
+                    ages[bucket] += 1
             return dict(result, state="initial_pending" if initial_pending else "ready",
-                        initial=initial, counts=dict(counts, total=sum(counts.values())))
+                        initial=initial, counts=dict(counts, total=sum(counts.values())), backlog_age_days=ages)
     except (sqlite3.Error, OSError, ValueError, TypeError, OverflowError, IndexError, RecursionError, zlib.error) as exc:
         raise ConfigError("保存済みの状態を読み取れません。通常の status で点検してください") from exc
 
