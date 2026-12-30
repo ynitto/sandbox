@@ -14,7 +14,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 MANUAL_FILL = "#c0392b"
-MODIFIED = "2026-12-27T18:00:00+09:00"
+MODIFIED = "2026-12-31T08:00:00+09:00"
 
 TITLE = "パーソナルエージェント"
 AUTONOMOUS = {"dagu-cycle", "dagu-batch", "copilot"}
@@ -76,7 +76,7 @@ BOXES = {
     "harvest": ("goalie", "候補収集", "posts harvest", 620, 716, "program"),
     "triage": ("goalie", "振り分け→まとめ", "feed_triage\nknowledge digest", 775, 640, "program"),
     "curate": ("goalie", "ナレッジ整理 既定ON", "knowledge curate\naudit 15分ごと\nOFFでも撤回", 910, 640, "program"),
-    "derivatives": ("goalie", "出典照合・毎分継続", "system derivatives", 1350, 597, "program"),
+    "derivatives": ("goalie", "保守・毎分継続", "system derivatives\nsystem jobs・targets", 1350, 597, "program"),
     "kiro": ("local", "Kiro CLI", "設定した工程のみ", 1220, 1120, "program"),
     "work": ("goalie", "work", "継続案件", 1230, 665, "program"),
     "vault-cmd": ("goalie", "vault", "入出力・投影", 660, 865, "program"),
@@ -123,7 +123,6 @@ EDGES = [
     ("e-run-work", "run", "work", "", [(1220,580),(1330,580),(1330,665)], None, False),
     ("e-work-job", "work", "job", "run", [(1430,692),(1490,692),(1490,810),(1560,810),(1560,850)], (1520,786), False),
     ("e-work-proposal", "work", "proposal", "候補・採択", [(1300,719),(1300,750),(1160,750),(1160,865)], (1230,770), True),
-    ("e-run-job", "run", "job", "", [(1220,550),(1580,550),(1580,830),(1630,830),(1630,850)], None, False),
     ("e-raw-marking", "exports", "marking", "", [(425,510),(580,510),(580,675),(620,675)], None, False),
     ("e-md-vault", "exports", "vault-cmd", "", [(425,530),(550,530),(550,850),(700,850),(700,865)], None, False),
     ("e-feed-vault", "feed", "vault-cmd", "", [(445,805),(520,805),(520,877),(660,877)], None, True),
@@ -135,7 +134,7 @@ EDGES = [
     ("e-job-box", "job", "jobs", "", [(1780,892),(1870,892)], None, True),
     ("e-hub-state", "goalie", "config", "", [(1805,662),(1870,662)], None, True),
     ("e-sync-proposals", "sync-data", "goalie", "採否", [(1870,448),(1840,448),(1840,474),(1790,474),(1790,485)], (1840,474), True),
-    ("e-job-sync", "job", "sync-data", "結果", [(1755,850),(1755,520),(2080,520),(2080,459)], (1840,520), False),
+    ("e-system-sync", "derivatives", "sync-data", "結果・滞留", [(1565,640),(1755,640),(1755,520),(2080,520),(2080,459)], (1840,520), False),
     ("e-copilot-job", "copilot", "job", "next / report", [(1160,1220),(1160,965),(1555,965),(1555,934)], (1160,1030), False),
     ("e-copilot-session", "copilot", "session", "", [(1320,1262),(1450,1262)], None, False),
     ("e-session-finish", "session", "job", "start / step / report", [(1500,1220),(1500,985),(1580,985),(1580,934)], (1500,1150), False),
@@ -150,7 +149,7 @@ EDGES = [
 INTERNAL_FLOW = []
 # 配置上どうしても交わる矢印の組（先の矢印が後の矢印を跨ぐ。PNG は跨ぎの弧、draw.io は jumpStyle で描く）。
 # Goalie のまとめから Vault 内の llm-wiki/ へは、集約マークダウンから vault への線を必ず跨ぐ。
-CROSSINGS = [("e-job-kiro", "e-copilot-job"), ("e-run-derivatives", "e-run-work"), ("e-batch-derivatives", "e-cycle-run"), ("e-batch-derivatives", "e-run-job"),
+CROSSINGS = [("e-job-kiro", "e-copilot-job"), ("e-run-derivatives", "e-run-work"), ("e-batch-derivatives", "e-cycle-run"), ("e-system-sync", "e-watch-job"),
              ("e-curate-wiki", "e-md-vault"), ("e-curate-wiki", "e-digest-wiki"),
              ("e-md-triage", "e-batch-harvest"), ("e-digest-wiki", "e-md-vault"), ("e-md-triage", "e-batch-marking"), ("e-md-triage", "e-batch-triage")]
 

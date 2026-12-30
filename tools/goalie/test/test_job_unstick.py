@@ -37,8 +37,10 @@ class UnstickTests(Base):
 
     def cli(self, *args):
         out, err = StringIO(), StringIO()
+        moved = {"unstick": ["system", "jobs", "close"], "status": ["system", "jobs", "show"]}
+        command = [*moved[args[0]], *args[1:]] if args[0] in moved else ["job", *args]
         with redirect_stdout(out), redirect_stderr(err):
-            code = goalie.main(["job", *args, "--dir", str(self.ws)])
+            code = goalie.main([*command, "--dir", str(self.ws)])
         return code, out.getvalue(), err.getvalue()
 
     def token(self):
@@ -55,7 +57,7 @@ class UnstickTests(Base):
         self.assertIn("待ちの理由:", out)
         self.assertIn(self.mark, out)
         self.assertIn("結果不明で保留中", out)
-        self.assertIn("job unstick", out)
+        self.assertIn("system jobs close", out)
         code, out, _ = self.cli("unstick")
         self.assertEqual(code, 0)
         self.assertIn(self.mark, out)
@@ -82,7 +84,7 @@ class UnstickTests(Base):
         self.assertEqual(code, 0)
         self.assertEqual(out.getvalue(), "なし\n")
         self.assertIn(self.mark, err.getvalue())
-        self.assertIn("job unstick", err.getvalue())
+        self.assertIn("system jobs close", err.getvalue())
 
     def test_confirmation_refuses_changed_or_finished_job(self):
         token = self.token()

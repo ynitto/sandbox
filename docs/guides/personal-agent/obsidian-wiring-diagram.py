@@ -12,8 +12,8 @@
 
 goalie の箱の見出しは公開コマンド名、2 行目以降は役割:
 posts=印付け（mark）・候補収集（harvest）・フィードの振り分け、knowledge=まとめ（digest）・整理（curate・audit）、
-system=派生物の出典照合（derivatives）、vault=Obsidian との入出力、proposal・request・work=提案・承認・継続、
-job=実行・結果・ナレッジ検索、policy=制約と検査。run・batch は起動・順序・キューだけ。
+system=派生物の出典照合（derivatives）と受け箱の保守（jobs・targets）、vault=Obsidian との入出力、
+proposal・request・work=提案・承認・継続、job=受け渡し・結果・ナレッジ検索、policy=制約と検査。run・batch は起動・順序・キューだけ。
 """
 from PIL import Image, ImageDraw, ImageFont
 from xml.sax.saxutils import escape
@@ -43,7 +43,7 @@ MANUAL_MARK = "手動"
 LEGEND = "人の設定・操作"
 LEGEND_POS = (40, 135)
 LINE_LEGEND = [("call", "呼び出し", 300), ("file", "読み書き", 480), ("person", "人の操作", 660)]
-MODIFIED = "2026-12-28T21:00:00+09:00"
+MODIFIED = "2026-12-31T08:00:00+09:00"
 
 GROUPS = {
  'local': ('ローカルPC', (20, 185, 1950, 1145), '#f7fbf8', '#7ac79a'),
@@ -61,7 +61,7 @@ BOXES = {
  'dagu-cycle': ('local', 'Dagu', 'agent-cycle', (965, 225, 270, 85), 'program'),
  'batch': ('goalie', 'batch', '', (90, 430, 540, 60), 'program'),
  'run': ('goalie', 'run', '', (660, 430, 880, 60), 'program'),
- 'system': ('goalie', 'system', '照合', (565, 580, 160, 125), 'program'),
+ 'system': ('goalie', 'system', '照合・保守', (565, 580, 160, 125), 'program'),
  'posts': ('goalie', 'posts', '収集\n振り分け', (90, 580, 190, 125), 'program'),
  'knowledge': ('goalie', 'knowledge', 'まとめ\n整理', (320, 580, 210, 125), 'program'),
  'vault-cmd': ('goalie', 'vault', '入出力', (770, 580, 190, 125), 'program'),
@@ -90,7 +90,6 @@ EDGES = [
  ('batch-knowledge','batch','knowledge','call','',[(425,490),(425,580)],None,False),
  ('run-vault','run','vault-cmd','call','',[(865,490),(865,580)],None,False),
  ('run-proposal','run','proposal','call','',[(1165,490),(1165,580)],None,False),
- ('run-job','run','job','call','',[(1455,490),(1455,580)],None,False),
  ('vault-proposal','vault-cmd','proposal','call','採否',[(960,642),(1080,642)],(1014,642),False),
  ('proposal-job','proposal','job','call','承認',[(1250,642),(1370,642)],(1304,642),False),
  ('job-policy','job','policy','call','検査',[(1455,705),(1455,775)],(1455,734),False),

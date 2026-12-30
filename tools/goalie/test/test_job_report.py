@@ -31,7 +31,7 @@ TICKET = re.compile(r"--ticket (t[0-9a-f]{16})")
 def call(*argv: str) -> "tuple[int, str, str]":
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        code = job.main(list(argv))
+        code = (job.main if argv[0] != "system" else __import__("goalie").main)(list(argv))
     return code, out.getvalue(), err.getvalue()
 
 
@@ -44,7 +44,7 @@ class ReportTest(unittest.TestCase):
         for folder in (self.hub, self.dest):
             folder.mkdir()
         self.box = self.hub / job.BOX_NAME
-        self.assertEqual(call("target", "add", "--dir", str(self.hub), "--to", str(self.dest), "--name", "app")[0], 0)
+        self.assertEqual(call("system", "targets", "add", "--dir", str(self.hub), "--to", str(self.dest), "--name", "app")[0], 0)
         self.one_message()   # 1 通で渡す形の報告（1 手ずつの報告は test_job_step）
 
     def one_message(self, name="app"):
@@ -276,7 +276,7 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(self.report(dispatch)[0], 0)
         other = self.hub / "other"
         other.mkdir()
-        self.assertEqual(call("target", "add", "--dir", str(self.hub), "--to", str(other), "--name", "other")[0], 0)
+        self.assertEqual(call("system", "targets", "add", "--dir", str(self.hub), "--to", str(other), "--name", "other")[0], 0)
         second = job.submit(self.box, "別の依頼", to=str(other))
         tickets_before = sorted((self.box / report_ticket.DIR).glob("t*.json"))
         code, out, err = self.report(dispatch, "--until", "100", "--chunk", "0", "--stale", "60")

@@ -434,7 +434,7 @@ class CliTest(unittest.TestCase):
     def run_cli(self, *argv: str) -> "tuple[int, str, str]":
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = job.main(list(argv))
+            code = (job.main if argv[0] != "system" else __import__("goalie").main)(list(argv))
         return code, out.getvalue(), err.getvalue()
 
     def test_next_says_nashi_when_empty(self):
@@ -635,7 +635,7 @@ class CliTest(unittest.TestCase):
 
     def test_app_side_commands_reject_a_missing_dir_without_creating_it(self):
         missing = self.work / "nope"
-        for argv in (["prompt"], ["next"], ["status"], ["done", "--id", "x", "--status", "ok"]):
+        for argv in (["system", "prompt"], ["next"], ["system", "jobs", "show"], ["done", "--id", "x", "--status", "ok"]):
             code, out, err = self.run_cli(*argv, "--dir", str(missing))
             self.assertEqual((code, out), (job.EXIT_USAGE, ""), argv)
             self.assertIn("nope", err)
@@ -678,7 +678,7 @@ class CliTest(unittest.TestCase):
 
     def test_status_counts(self):
         self.run_cli("run", "--dir", str(self.work), "--prompt", "x", "--no-wait")
-        code, out, _ = self.run_cli("status", "--dir", str(self.work))
+        code, out, _ = self.run_cli("system", "jobs", "show", "--dir", str(self.work))
         self.assertEqual(code, job.EXIT_OK)
         self.assertIn("pending: 1", out)
         self.assertIn("results: 0", out)
@@ -706,7 +706,7 @@ class ExportResultsTest(unittest.TestCase):
     def run_export(self, *options):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = job.main(["export-results", "--dir", str(self.hub), "--outbox", str(self.outbox),
+            code = __import__("goalie").main(["system", "jobs", "export", "--dir", str(self.hub), "--outbox", str(self.outbox),
                              "--ledger", str(self.ledger), *options])
         return code, json.loads(out.getvalue()), err.getvalue()
 
@@ -850,7 +850,7 @@ class ExportResultsTest(unittest.TestCase):
         self.write_result()
         with job.result_export_lock(self.box / "tmp" / "export-results.lock"):
             result = subprocess.run(
-                [sys.executable, str(SCRIPT.with_name("goalie.py")), "job", "export-results",
+                [sys.executable, str(SCRIPT.with_name("goalie.py")), "system", "jobs", "export",
                  "--dir", str(self.hub), "--outbox", str(self.outbox), "--ledger", str(self.ledger)],
                 capture_output=True, text=True, encoding="utf-8", check=False,
             )
@@ -891,7 +891,7 @@ class ExportArtifactsTest(unittest.TestCase):
     def export(self, expected, *root_args):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = job.main(["export-results", "--dir", str(self.hub), "--outbox", str(self.outbox),
+            code = __import__("goalie").main(["system", "jobs", "export", "--dir", str(self.hub), "--outbox", str(self.outbox),
                              "--ledger", str(self.ledger), *root_args])
         summary = json.loads(out.getvalue())
         self.assertEqual(code, {"exported": 0, "skipped": 0, "conflicts": 1}.get(expected, 2), err.getvalue())

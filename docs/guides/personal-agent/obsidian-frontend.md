@@ -496,7 +496,7 @@ Phase 1 の受け入れ条件には、§11 の事前検証を実装後にも再�
 - **一覧**は `threads.base`（未読 = `replied_at` が `seen_at` より新しい、動いているもの、すべて）。フィードの一覧にも「スレッド」として並ぶ。
 - **Teams 通知**は返信の追記と `確認待ち` のときに出し、§7.4 と同じ `note`（`obsidian://` の URI とパス）を付ける。
 
-**流れ**: Dagu が毎分起動する `goalie vault import` が `agent/threads/` のノートを直接読む → goalie が `submit: true` のノートを読み、未処理の `### 人` ブロックを今回の発言とする（番号とハッシュをハブの `.goalie/threads/<thread_id>.json` に記録し、提出の ID を `<thread_id>-t<往復番号>` に決めうちして二重処理を防ぐ）→ ツール指示を検証して（§13）受け箱に job を出す（スレッドの**写し**を添える）→ フォルダセッションが写しを読み、返信を `job finish` の報告として返す → goalie が返信ブロックを末尾に追記し、`status: 完了` に戻す → Teams 通知（任意）。
+**流れ**: Dagu が毎分起動する `goalie vault import` が `agent/threads/` のノートを直接読む → goalie が `submit: true` のノートを読み、未処理の `### 人` ブロックを今回の発言とする（番号とハッシュをハブの `.goalie/threads/<thread_id>.json` に記録し、提出の ID を `<thread_id>-t<往復番号>` に決めうちして二重処理を防ぐ）→ ツール指示を検証して（§13）受け箱に job を出す（スレッドの**写し**を添える）→ フォルダセッションが写しを読み、返信を終わりの `job report` として返す → goalie が返信ブロックを末尾に追記し、`status: 完了` に戻す → Teams 通知（任意）。
 
 - フォルダセッションは Vault に直接書かない。書くのは goalie だけにする（goalie のフックの書き込み範囲を Vault に広げないため。追記の位置と楽観的な書き込みを 1 か所で守るため）。
 - goalie は人の発言を書き換えない。送った後に書き換えられた発言は再送せず、次の返信の経過で知らせる。
@@ -524,7 +524,7 @@ Phase 1 の受け入れ条件には、§11 の事前検証を実装後にも再�
 |---|---|
 | (a) 受け取り方 | スレッドの発言・依頼の本文・Teams の依頼で、行頭の `use: <名前>`（必須）/ `prefer: <名前>`（合えば使う）を読む。引用とコードブロックの中は読まない。自然文の「〇〇を使って」「〇〇を回して」も、目録の名前・別名と一致すればトークンを使わずに拾う。goalie が job の項目 `tool_directives` に構造化し、受け付けた解釈を `progress` や `## 経過` に書いて人に見せる。目録に無い・複数に当たるときは**実行前に `確認待ち`** にし、代わりのものを勝手に使わない |
 | (b) 実行の強制 | 作法フックの開始時注入（2KB 以内）と依頼文の先頭に、指示されたツールと使い方の参照を入れる。マシンの指示は既存の `--machine` に写して S2・E3・E4 を効かせる。スキル・CLI には規則 T1（使う前の書き込みを止める）・T2（証拠の無い `finish --status ok` を止める）を足す（quiet で開始）。証拠（コマンドと終了コード・出力の先頭と末尾、マシンの通ったステート、生成物の SHA-256、差分）を `.copilot-jobs/evidence/<job_id>/` に残す。証拠が無ければ完了にせず、1 回だけ再試行し、だめなら人に返す |
-| (c) ツール目録 | ハブの `.copilot-jobs/tool-catalog.json` を `job route-sync` が既存の登録簿から生成する（マシン = ルーティング索引と業務係の `.statemachine/`、スキル = `skill-registry.json` と `routines.skills_dirs`、CLI = `policy.json` の `commands`）。別名・トリガー語句は人の持ち分の `tool-catalog.local.json` に置く。新しい登録簿や許可は作らない |
+| (c) ツール目録 | ハブの `.copilot-jobs/tool-catalog.json` を `system targets sync` が既存の登録簿から生成する（マシン = ルーティング索引と業務係の `.statemachine/`、スキル = `skill-registry.json` と `routines.skills_dirs`、CLI = `policy.json` の `commands`）。別名・トリガー語句は人の持ち分の `tool-catalog.local.json` に置く。新しい登録簿や許可は作らない |
 | (d) 学習ループ | 指示ごとの成否をハブの `.goalie/tool-directives.jsonl`（正本）に記録し、使い方の知見はナレッジ（`put` / `search`）に、繰り返しの観察は `meta/log.md` に残して `distill` の入力にする。Discovery が別名・トリガー・ルーチン化・改善を提案として `agent/ideas/` に出し、人が承認したものだけを反映する（昇格は人の確認つき）。次の依頼では「前回は〇〇で成功（3/3）」を 1 行だけ示し、指示に自動で格上げしない |
 | (e) 安全側 | 指示は権限を増やさない。許可レベルは既存の `commands.level`・`routines.write_skills`・業務係の承認から来て、目録の上書きは厳しくする向きだけ。`ask` のツールは既存の承認の経路に乗せ、「`use:` と書いた」ことを承認とみなさない。goalie のフックの許可リストと fail-closed はそのまま。`（試運転）` 指定はマシンの試運転モードか登録済みのドライラン引数でだけ動かし、手段が無ければ `確認待ち` にする |
 

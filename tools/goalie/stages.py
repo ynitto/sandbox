@@ -143,14 +143,14 @@ def stage_table(hub: Path, args, g, config=None) -> list[tuple[str, list[list[st
             proposals.append(["proposal", "import-decisions", "--dir", d, "--inbox", args.proposal_inbox])
         if args.outbox:
             proposals.append(["proposal", "export", "--dir", d, "--outbox", args.outbox])
-    jobs = [["job", "route-sync", "--dir", d]]
+    jobs = [["system", "targets", "sync", "--dir", d]]
     if args.outbox and args.ledger:
-        export = ["job", "export-results", "--dir", d, "--outbox", args.outbox, "--ledger", args.ledger]
+        export = ["system", "jobs", "export", "--dir", d, "--outbox", args.outbox, "--ledger", args.ledger]
         if args.artifact_root:
             export += ["--artifact-root", args.artifact_root]
         jobs.append(export)
     if args.outbox:
-        jobs.append(["job", "detect-stuck", "--dir", d, "--outbox", args.outbox,
+        jobs.append(["system", "jobs", "notify-stuck", "--dir", d, "--outbox", args.outbox,
                      "--threshold-sec", str(args.stuck_threshold_sec)])
     table = [
         ("vault-import", [["vault", "import", "--dir", d, *settle]] if vault else None,

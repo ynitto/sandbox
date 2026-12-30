@@ -6,16 +6,34 @@
 
 | 名前 | 扱う対象 |
 |---|---|
-| `posts` | 集約マークダウンの投稿・出来事（`event`、`harvest`、`list`、`check`、印付けの `mark preview` / `mark run`、計測の `stats`） |
+| `posts` | 集約マークダウンの投稿・出来事（`event`、`harvest`、`list`、`check`、印付けの `mark preview` / `mark run`、計測の `stats`、`format`、`normalize`） |
 | `knowledge` | ナレッジの整理とまとめ（`curate`、`digest`、`audit`、`undo`、`selfcheck`） |
-| `proposal` | 採否前の提案（`list`、`show`、`approve`、`reject`、`check-source`） |
+| `proposal` | 採否前の提案（`list`、`show`、`approve`、`reject`、`check-source`、`export`、`import-decisions`） |
 | `request` | 受付後の依頼（`list`、`show`、`cancel`、`done`） |
-| `goal` | 目標・ワークスペース（`init`、`show`、定期実行が呼ぶ `tick`・`act`・`review`） |
+| `goal` | 目標・ワークスペース（`init`、いまの状態を出す `show`、定期実行が呼ぶ `tick`・`act`・`review`） |
 | `work` | 作業の実行・管理。パターンの改訂・再判定は `work pattern` |
-| `policy` | 判定方針と、判断基準（`criteria`） |
-| `job` | Copilot などと依頼・結果をやり取りする受け箱 |
-| `system` | 診断・疎通・設定の保全。派生物の出典の棚卸しは `system derivatives`（`run`、`status`） |
-| `vault today` | 候補と依頼をまとめたホームの表示診断。内部の同期は `vault today-sync` |
+| `policy` | 判定方針と、判断基準（`criteria`）。Copilot のフックが呼ぶ `hook` もここ |
+| `system` | 初期設定（`setup`）、診断（`doctor`、`drift`、`e2e`）、設定の控え（`backup`、`restore`）、フックを置く `hooks`、派生物の出典の棚卸し `derivatives`（`run`、`status`） |
+| `system jobs` | 受け箱の依頼を人が見る・片付ける（`show`、`close`、`withdraw`。`goalie run` が呼ぶ `notify-stuck`・`export`） |
+| `system targets` | 振り先を見る・直す（`add`、`remove`、`list`、`sync`、`correct`） |
+| `system prompt` | Copilot アプリの自動実行に貼るプロンプト |
+| `vault` | Vault の表示・同期。候補と依頼をまとめたホームの表示診断は `vault today`、内部の同期は `vault today-sync` |
+| `job` | Copilot・Luna・外のツールが受け箱とやり取りする機械用の入口（`next`、`step`、`report`、`start`、`run`） |
+| `run`・`batch` | Dagu の agent-cycle・agent-batch が毎分呼ぶ |
+
+人が受け箱を見る・片付けるときは `system jobs`、機械が受け渡すときは `job`、と分けています。
+2026-12-31 の整理で、次の名前を移しました。以前の名前は別名として残さず、打つと移り先を案内して止まります
+（[設計](../../docs/plans/2026-12-31-goalie-subcommand-tidy-design.md)）。
+
+| 以前 | いま |
+|---|---|
+| `job status`・`system status-page` | `system jobs show`（状態ページは `--format html`） |
+| `job unstick` | `system jobs close` |
+| `job sweep` | `system jobs withdraw` |
+| `job detect-stuck`・`job export-results` | `system jobs notify-stuck`・`system jobs export` |
+| `job target add/remove/list`・`job route-sync`・`job route-feedback` | `system targets add/remove/list`・`system targets sync`・`system targets correct` |
+| `job prompt` | `system prompt` |
+| `system status` | `goal show`（同じ表示の別名だった） |
 
 引数の書き方と結果は、どのコマンドでもそろえています。`--dir` は操作の前後どちらにも書けます。失敗の理由は標準エラーに、コマンド名を頭に付けて出します（`knowledge digest: …`）。
 終了コードは次のとおりです。`job` だけは受け渡しの結果を表すので、[別の表](#依頼を出す)に従います。
@@ -29,7 +47,7 @@
 
 以前の入口（`goalie intake`・`goalie derivatives`・`goalie e2e` などのトップレベルのコマンドと、`posts_mark.py`・`knowledge_curate.py`・`feed_events.py` などの直接実行）は使えません（互換の入口はありません）。上の表のコマンドを使います。例: `goalie posts …`・`goalie system derivatives …`・`goalie system e2e`・`goalie posts mark …`・`goalie knowledge curate`。
 
-CLI 更新時は、更新したリポジトリで `python tools/goalie/install.py` を実行し、DAG・設定・Copilot プロンプトを更新する。手編集のあるファイルは上書きせず、`.new` の差分を確認して必要な変更を取り込む。Dagu は `run`・`batch`、Copilot 自動実行は既存の `job` を使用する。受け箱の作業記録と、利用者が承認・取り消しする対象は別に扱う。
+CLI 更新時は、更新したリポジトリで `python tools/goalie/install.py` を実行し、DAG・設定・Copilot プロンプトを更新する。手編集のあるファイルは上書きせず、`.new` の差分を確認して必要な変更を取り込む。Dagu は `run`・`batch`、Copilot 自動実行は `job` を使用する。以前の名前を呼ぶ DAG は `system doctor` と `system drift` が知らせる。受け箱の作業記録と、利用者が承認・取り消しする対象は別に扱う。
 
 上層の `goalie.py` は目標・出来事・提案を管理します。下層の runner は受け箱を通して GitHub Copilot の
 デスクトップアプリに依頼を渡し、結果を受け取ります。下層は `goalie.py job` または `runner.py` で使えます。
@@ -119,7 +137,7 @@ Obsidian の vault は必ず使います。アプリ設定から自動検出し�
 
 走査の上限は各フォルダ 500 項目、各ファイルの先頭 256 KiB、全体で検出 50 件です。上限で走査を打ち切った場合も異常として報告します。診断は読み取り専用です。検出したファイルの出所を確認し、不審な指示は処理前に手動で隔離または修正してください。
 
-運用中は `goalie.py system drift --dir <ハブ>` でウィザード生成物との違いを確認し（読み取りのみ）、`goalie.py system backup` / `restore` で設定一式を控えて戻し、`goalie.py system status-page` で待ち行列・直近の実行・クレジット消費を 1 枚の HTML に書き出せます。[設定のずれ](../../docs/guides/personal-agent/README.md#設定のずれを確かめる) · [控えと復元](../../docs/guides/personal-agent/README.md#設定の控えと復元) · [状態ページ](../../docs/guides/personal-agent/README.md#状態ページ)
+運用中は `goalie.py system drift --dir <ハブ>` でウィザード生成物との違いを確認し（読み取りのみ）、`goalie.py system backup` / `restore` で設定一式を控えて戻し、`goalie.py system jobs show --format html` で待ち行列・直近の実行・クレジット消費を 1 枚の HTML に書き出せます。[設定のずれ](../../docs/guides/personal-agent/README.md#設定のずれを確かめる) · [控えと復元](../../docs/guides/personal-agent/README.md#設定の控えと復元) · [状態ページ](../../docs/guides/personal-agent/README.md#状態ページ)
 
 単独の目標を運用する場合は、[gitlab-issue-hub-agent](../change-watch/agents/gitlab-issue-hub-agent/README.md) を入れて、
 ハブの issue を決めます（その README の「入れ方」の 1〜5）。ハブの issue の通知をオンにしておくと、報告と質問がメールで届きます。
@@ -147,11 +165,11 @@ Obsidian の vault は必ず使います。アプリ設定から自動検出し�
 
 ワークスペース内の仕事は、Copilot の自動実行、Dagu の巡回、runner の受け箱、共通の `policy.json` を共有します。
 各仕事の状態は `.goalie/works/<id>/` に保存します。Copilot アプリでワークスペースをプロジェクトとして開き、
-`job prompt` が出すプロンプトで自動実行を 1 つ作ります。
+`system prompt` が出すプロンプトで自動実行を 1 つ作ります。
 
 ```powershell
 python goalie.py goal init --workspace --dir C:/work/estimate --name 見積り
-python goalie.py job prompt --dir C:/work/estimate
+python goalie.py system prompt --dir C:/work/estimate
 python goalie.py system hooks --dir C:/work/estimate
 ```
 
@@ -185,7 +203,7 @@ python goalie.py system hooks --dir C:/work/estimate
 python goalie.py work add --dir C:/work/estimate "見積りの前提を整理してください"
 python goalie.py work add --dir C:/work/estimate "見積書を作ってください" --done "金額・内訳・前提が揃っている"
 python goalie.py work list --dir C:/work/estimate
-python goalie.py system status --dir C:/work/estimate
+python goalie.py goal show --dir C:/work/estimate
 ```
 
 通常の 1 行登録では、初回の起床で依頼・前提・完了条件を整理した受け付け確認（`intake`）の質問を 1 件作ります。
@@ -201,12 +219,12 @@ python goalie.py system status --dir C:/work/estimate
 ```powershell
 python goalie.py work add --dir C:/work/estimate "見積書を作ってください" --done "見積書が揃っている" --check "内訳と合計が一致する" --check "見積りの前提が書かれている"
 python goalie.py work check --dir C:/work/estimate --id w1 c1 --result pass --note "内訳を再計算した"
-python goalie.py system status --dir C:/work/estimate
+python goalie.py goal show --dir C:/work/estimate
 ```
 
 初期状態は未判定です。`work check` で `pass`（合格）、`fail`（不合格）、`na`（対象外）を記録します。
 再判定すると最新の判定で上書きされ、履歴は `journal.jsonl` に残ります。`--note` を省略すると補足は空になります。
-`system status` には全項目に対する合格数と、未判定・不合格・対象外の件数が表示されます。
+`goal show` には全項目に対する合格数と、未判定・不合格・対象外の件数が表示されます。
 仕事のプロンプトには未判定・不合格の項目だけが載り、完了報告前の自己確認を促します。
 チェックリストは判定の記録と可視化に使い、仕事の完了可否には影響しません。
 
@@ -350,10 +368,10 @@ python3 tools/goalie/goalie.py work pattern rejudge --dir ./workspace w1 <ケー
 
 2. `goal.md` に、目標と**完了の条件**を書きます。
 3. Copilot アプリで、このフォルダをプロジェクトとして開き、自動実行を 1 つ作ります。貼るプロンプトは
-   `goalie.py job prompt` が出します。ローカル Automation のカスタム CRON で、まず 15 分間隔（`*/15 * * * *`）を試します。分単位の指定が通るかは実機未確認です。
+   `goalie.py system prompt` が出します。ローカル Automation のカスタム CRON で、まず 15 分間隔（`*/15 * * * *`）を試します。分単位の指定が通るかは実機未確認です。
 
    ```powershell
-   python C:\tools\goalie\goalie.py job prompt --dir C:\work\goals\estimate
+   python C:\tools\goalie\goalie.py system prompt --dir C:\work\goals\estimate
    ```
 
 4. ツールを止めるフックを置きます（下の「ツールを止める」）。
@@ -462,7 +480,7 @@ python3 tools/goalie/goalie.py work pattern rejudge --dir ./workspace w1 <ケー
 - `wake_per_hour`：直近 1 時間に起きてよい回数（既定 6、0 なら上限なし）。相手の自動返信とのやりとりが止まらなくなったとき、
   1 日の回数を使い切る前に止めます。届いた用件は残り、上限が明けた後の回で続きから進みます。
   どちらの上限でも、待っている用件があるときは止めたことを 1 度だけコメントで知らせます。
-  いまの回数は `goalie.py system status` に出ます。
+  いまの回数は `goalie.py goal show` に出ます。
 - `delegation.ask_auto_follow_hours`：未回答の質問を推奨で進めるまでの時間（既定の 0 は無効）。
   `auto_follow: false` の質問や、受け付け確認・パターン登録・返信送信の確認は対象外です。
   自動追従の後も、同じ質問番号への返信で回答を上書きできます。
@@ -1218,7 +1236,7 @@ Templater のファイル作成時の自動実行は有効化しません。プ�
 
 ```text
 python tools/goalie/goalie.py vault setup --dir C:/work/hub --vault C:/work/Vault
-python tools/goalie/goalie.py job route-sync --dir C:/work/hub
+python tools/goalie/goalie.py system targets sync --dir C:/work/hub
 python tools/goalie/goalie.py vault sync --dir C:/work/hub
 ```
 
@@ -1251,7 +1269,7 @@ python tools/goalie/goalie.py vault sync --dir C:/work/hub
   人の追記は同階層の `tool-catalog.local.json` の `items` 配列です。未登録・曖昧な指示は確認待ちになります。
   必須の指示は goalie の作法フックの観測と報告の「ツール: 名前」の両方が必要です。未観測なら一度再試行し、失敗は
   `.copilot-jobs/escalations/` に残します。試運転用 CLI 引数は policy の `dry_run_args` に配列で設定します。
-- `job route-sync` はスキルの説明（なければ見出し・冒頭文）、業務のタイトルと説明、CLI の名前と説明から
+- `system targets sync` はスキルの説明（なければ見出し・冒頭文）、業務のタイトルと説明、CLI の名前と説明から
   `derived_keywords` を最大 12 語抽出します。手登録の `triggers` に一致する候補がなければ、
   異なる 2 語以上で「候補 use:」を 1 行表示します。承認や実行の条件は変わりません。
   `tool-catalog.local.json` の `items` に `{"name":"monthly-report","derived_keywords":[]}` を入れると
@@ -1280,7 +1298,7 @@ goalie の権限判定フックは、作業フォルダの
 |---|---|---|
 | ファイルを読む | 目標のフォルダの中 | `tools.read_allow` にフォルダを足す |
 | ファイルを書く | 目標のフォルダの中。ただし `policy.json`・`state.json`・`journal.jsonl`・`.goalie/`・`.github/`・受け箱は変えられない（受け箱の `tmp/` に報告を書くのは通す） | 足せない |
-| コマンド | 受け箱とのやりとり（`goalie.py job next` / `done`）だけ。`;`・`&&`・パイプ・リダイレクトなどでつないだものは止める | `tools.shell_allow` に正規表現を足す。`tools.shell` を `allow` にすると通常のコマンド検査を省き、`deny` にすると止める |
+| コマンド | 受け箱とのやりとり（`goalie.py job next` / `report` など）だけ。`;`・`&&`・パイプ・リダイレクトなどでつないだものは止める | `tools.shell_allow` に正規表現を足す。`tools.shell` を `allow` にすると通常のコマンド検査を省き、`deny` にすると止める |
 | Git の送信先 | `tools.git_push_hosts` が未設定なら無検査。設定すると `git push` と remote の追加・URL 変更の送信先を `tools.shell: "allow"` でも先に検査する | `tools.git_push_hosts` にホスト名を足す（サブドメインも許可、`*` で全ホストを許可、空配列で全送信先を拒否） |
 | Web | なし | `tools.web_allow` にホスト名を足す（`*` で全部） |
 | そのほか（MCP のツールなど） | なし | `tools.allow` にツールの名前を足す。`tools.deny` に書いたツールは必ず止める |
@@ -1456,7 +1474,7 @@ python C:\tools\goalie\goalie.py goal init --dir C:\work\goals\work --name 業�
 python goalie.py goal review --dir C:/work/goals/estimate
 ```
 
-業務が有効な目標で、台帳と実行記録を決定的な条件で検査します。定期実行には週 1 回の [Dagu の例](dags/goalie-review.example.yaml) を使えます。最新の報告は `.goalie/routines-review.json` にあり、`system status` で日時と要見直しの件数を確認できます。
+業務が有効な目標で、台帳と実行記録を決定的な条件で検査します。定期実行には週 1 回の [Dagu の例](dags/goalie-review.example.yaml) を使えます。最新の報告は `.goalie/routines-review.json` にあり、`goal show` で日時と要見直しの件数を確認できます。
 
 | 検査 | 処置 |
 |---|---|
@@ -1465,14 +1483,14 @@ python goalie.py goal review --dir C:/work/goals/estimate
 | `contradiction` | 同じ入力で成功と失敗が混じる回を要見直しにする |
 | `orphan_run` | 台帳にも一覧にも無い業務の記録を要見直しにする |
 | `stale_draft` | 試運転中・承認待ちで、関連する回の終了から 7 日以上たった下書きを要見直しにする。回がなければ下書きの `workflow.yaml` の更新日時を使う |
-| `steady` | 実行が 10 回以上あり、直近 10 回がすべて成功したら、失敗集計を消して `status` に「安定」を表示。その後失敗すると外れる |
+| `steady` | 実行が 10 回以上あり、直近 10 回がすべて成功したら、失敗集計を消して `goal show` に「安定」を表示。その後失敗すると外れる |
 
 「要見直し」は、報告書の該当する回や下書きを人が確認する項目です。原因の記録や下書きが変わるまで毎回の見直しで出続け、同じ項目は初出の日時（`first_seen`）で見分けられます。改善の予定は通常の業務の流れで扱い、版の差し替えには承認が要ります。
 
 ## 様子を見る
 
 ```powershell
-python C:\tools\goalie\goalie.py system status --dir C:\work\goals\estimate
+python C:\tools\goalie\goalie.py goal show --dir C:\work\goals\estimate
 ```
 
 やったこと・捨てた提案・起きた理由は `journal.jsonl` に 1 行ずつ残ります。
@@ -1571,7 +1589,8 @@ reducer が先頭から順に再生して現在の状態を組み立てます。
 
 ## 下層の runner を使う
 
-`goalie.py job --help` でコマンド一覧を表示します。runner 単体では `python runner.py <コマンド>` と実行できます。
+`goalie.py job --help` で、Copilot・Luna・外のツールが打つ受け渡しのコマンド（`next`・`step`・`report`・`start`・`run`）を表示します。runner 単体では `python runner.py <コマンド>` と実行できます。
+受け箱を人が見る・片付ける操作は `goalie system jobs`、振り先は `goalie system targets`、自動実行に貼るプロンプトは `goalie system prompt` です。
 
 Dagu などの外のワークフローから、GitHub Copilot のデスクトップアプリに作業を頼み、結果を受け取る
 ための小さな道具です。GitHub のリポジトリが無いローカルのフォルダでも使えます。Copilot の CLI と
@@ -1599,7 +1618,7 @@ Copilot のデスクトップアプリ（作業フォルダをプロジェクト
 3. 自動実行に貼るプロンプトを出します。受け箱もこのとき作られます。
 
    ```powershell
-   python C:\tools\goalie\goalie.py job prompt --dir C:\work\my-folder
+   python C:\tools\goalie\goalie.py system prompt --dir C:\work\my-folder
    ```
 
 4. アプリで新しい自動実行を作ります。プロジェクトは 2 のフォルダ、実行する場所はローカル、
@@ -1630,7 +1649,7 @@ python C:\tools\goalie\goalie.py job run --dir C:\work\my-folder --prompt "docs 
 | 4 | 取りかかったが時間内に終わらなかった。依頼は残っている | しない（二重になる） |
 
 待つ時間は `--timeout <秒>`（既定 3600）です。**自動実行の間隔 + 作業にかかる時間**より長くします。
-置くだけで待たないときは `--no-wait`、受け箱の様子は `job status --dir <フォルダ>` で見られます。
+置くだけで待たないときは `--no-wait`、受け箱の様子は `system jobs show --dir <フォルダ>` で見られます。
 
 Dagu から呼ぶ例は [`dags/goalie-job.example.yaml`](./dags/goalie-job.example.yaml) にあります。
 
@@ -1670,7 +1689,7 @@ python goalie.py job run --dir C:/work/hub --stage investigation --stage-approve
 Kiro への入力を確認した提出者が `--stage-approved` を指定します。本文には失敗ログの抜粋や候補の要約など、
 その判断に必要な情報を記載します。`route_ambiguous` は `--to auto` と組み合わせ、Kiro には登録済み候補の名前と説明を渡します。
 この工程が選んだ宛先には、既存の受け箱経由で Copilot が依頼を引き継ぎます。承認や入力を待つ依頼は
-`job status` で確認できます。保留を解消するときは、信頼された受け箱の管理者が保留中の依頼を更新します。
+`system jobs show` で確認できます。保留を解消するときは、信頼された受け箱の管理者が保留中の依頼を更新します。
 
 Kiro は一時フォルダに生成したツール権限なしのエージェントで headless 起動します。
 `kiro.command` と `kiro.usage_command` は、必要に応じて実行ファイルと引数の配列で指定できます。
@@ -1757,13 +1776,13 @@ python nightly_menu.py submit --menu docs-followup --param target_dir=src --dir 
 ## 空振りを小さくする
 
 ローカル Automation のカスタム CRON は、まず 15 分間隔（`*/15 * * * *`）を試し、空振りの回数と
-依頼を置いてから拾われるまでの時間を見て調整します。短い間隔では `job prompt` に `--stay` を付けません。
+依頼を置いてから拾われるまでの時間を見て調整します。短い間隔では `system prompt` に `--stay` を付けません。
 ウィザードも既定では待ちません（「自動実行／Copilotの待ち時間」で変えられます）。
 
 空振り 1 回のトークン消費は、セッション開始時の指示ファイルと拡張一覧の読み込み、コマンド 1 回、
 短い応答が中心です。実際の消費量は実機未確認です。
 
-- `job prompt` の短いプロンプトをそのまま使います。起動直後に `job next` を 1 回実行し、「なし」なら
+- `system prompt` の短いプロンプトをそのまま使います。起動直後に `job next` を 1 回実行し、「なし」なら
   その一言で終了します。作業手順は依頼があるときだけコマンドの出力で渡ります。
 - 依頼があれば、取り出せる依頼がなくなるまで同じ起動で処理します。異なる宛先フォルダは並列、
   同じ宛先は順番に処理します。
@@ -1774,7 +1793,7 @@ python nightly_menu.py submit --menu docs-followup --param target_dir=src --dir 
 次の出力でプロンプトを置き換えてセッションに居座らせます。
 
 ```powershell
-python C:\tools\goalie\goalie.py job prompt --dir C:\work\my-folder --stay 50
+python C:\tools\goalie\goalie.py system prompt --dir C:\work\my-folder --stay 50
 ```
 
 `--stay 50` では起動から 50 分まで、コマンドが次の依頼や宛先の空きを待ちます。待機中はモデルは動きません。
@@ -1836,8 +1855,8 @@ sandbox フォルダのセッション
    登録は受け箱の `targets.json` に書かれます。
 
    ```powershell
-   python C:\tools\goalie\goalie.py job target add --dir C:\work\my-folder --to C:\work\sandbox --name sandbox --description "アプリのコード"
-   python C:\tools\goalie\goalie.py job target add --dir C:\work\my-folder --to C:\work\docs --name docs --description "手順書"
+   python C:\tools\goalie\goalie.py system targets add --dir C:\work\my-folder --to C:\work\sandbox --name sandbox --description "アプリのコード"
+   python C:\tools\goalie\goalie.py system targets add --dir C:\work\my-folder --to C:\work\docs --name docs --description "手順書"
    ```
 
 2. 依頼に、結果をどこに書くかを書いて置きます。`--to` には振り先の名前か、登録したフォルダを書きます。
@@ -1846,17 +1865,17 @@ sandbox フォルダのセッション
    python C:\tools\goalie\goalie.py job run --dir C:\work\my-folder --to sandbox --no-wait --prompt "README の誤字を直して MR を出してください"
    ```
 
-自動実行に貼るプロンプトは、`prompt` が出すものです。設定済みの自動実行も作り直したプロンプトで置き換えてください。
+自動実行に貼るプロンプトは、`system prompt` が出すものです。設定済みの自動実行も作り直したプロンプトで置き換えてください。
 `--to auto` の候補は従来どおり明示した候補だけです。自動振り分けでハブも候補にする場合は、ハブを名前付きで登録して候補へ追加します。
 
 | コマンド | 呼ぶもの | すること |
 |---|---|---|
-| `target add --to <フォルダ> --name <名前>` / `remove --name <名前>` / `list` | 人 | 振り先を足す・外す・並べる（受け箱の `targets.json`） |
+| `system targets add --to <フォルダ> --name <名前>` / `remove --name <名前>` / `list` | 人 | 振り先を足す・外す・並べる（受け箱の `targets.json`。`goalie system targets` の操作） |
 | `report --ticket <目印>` | 自動実行・振られたセッション | 報告する。目印が種類（振った・振り先を選んだ・終わった）を決める。コマンドは `next` の出力にあるものをそのまま使う |
 | `start --id <ID>` | ハブ作業セッション | 作業開始の確認・同一フォルダの別セッションを識別 |
 | `step --id <ID> --at <手>` | 振られたセッション | 1 手ずつ渡す振り先で、終えた手（1 手目の検索）を記録して次の手を出す。違う手の番号なら今の手を出し直す |
 | `step --id <ID> --part <番号>` | 振られたセッション | 長い依頼文の続きを読む（どの渡し方の依頼でも使える。状態は変えない） |
-| `dispatched`・`route`・`finish`・`done` | （旧） | 以前の報告のコマンド。今の出力では使わない。ウィザードで新しいプロンプトとフックに切り替えたら使わなくなる |
+| `dispatched`・`route`・`finish`・`done` | （旧） | 以前の報告のコマンド。今の出力では使わず、ヘルプにも出さない。以前の形で渡した依頼を終えられるよう、動くまま残している |
 
 ### 報告の目印（job report）
 
@@ -2263,7 +2282,7 @@ python C:/tools/goalie/goalie.py job run --dir C:/work/hub --to auto --no-wait -
 - **候補の見方**　`--to auto` でハブ設定を使うと、`description` と `routing_hint` から抽出した語を依頼文と照合し、一致語数（`score`）の多い順に一致語（`kw`）を添えて提示する。同点は設定順。先頭でも自動確定しない。明示した振り先と `--choices-file` は対象外。
 - **振り分けの学習**　`shadow` は学習点、`shadow_basis` は特徴・件数・寄与の組で、いずれも観測専用。順位や権限は変わらない。学習台帳には依頼本文を入れず、一致語と依頼の形のハッシュで選択と作業成否を記録する。`learning: false` で記録と学習点の計算を止められる。
 - **名前で指定したとき**　`job run --to <登録名>` や依頼ノート・スレッドの `target` に、`routing.targets` にある名前を書いて送ると、その振り先を本人の選択として学習台帳に一度だけ残す（同じノートの続きは数え直さない）。追加の操作は不要で、依頼本文は残さない。フォルダパスでの指定・既定の振り先・`routing.targets` に無い名前は残さない。
-- **訂正**　完了後に `python goalie.py job route-feedback --dir <ハブ> --id <依頼ID> --to <正しい登録名>` で、元の候補のうち現在も登録されている別の振り先を一度だけ記録できる。同じ訂正を再送しても重複せず、作業は再実行されない。
+- **訂正**　完了後に `python goalie.py system targets correct --dir <ハブ> --id <依頼ID> --to <正しい登録名>` で、元の候補のうち現在も登録されている別の振り先を一度だけ記録できる。同じ訂正を再送しても重複せず、作業は再実行されない。
 - **渡す設定**: 選ばれた宛先の `handoff_prompt` だけを、元の依頼と分けて渡す。ハブが選ぶときに他の宛先の実行指示は見せない。元の依頼は残し、宛先側からは `finish --note` でローカル成果物の場所も返せる。GitLab は不要。
 - **該当なし**: `routing.default` を候補名で指定すれば未該当時の振り先になる。省略時はハブが `route --reject` で止め、理由を結果に残す。設定を信頼できる管理者だけが変更できるようにすること。判断補助はアクセス制御ではない。
 - **適用範囲**: 設定は `--to auto` かつ `--choices-file` なしの依頼に適用。投入時の候補と指示を使い、選択時に登録先を再確認する。固定の `--to 名前` や下記の明示的な候補ファイルは従来どおり。既存の Teams ブリッジは従来どおり独自の依頼文と候補を作るので、この設定だけでは挙動を変更しない。
@@ -2295,7 +2314,7 @@ python C:\tools\goalie\goalie.py job run --dir C:\work\my-folder --to auto --cho
 ### 振り先とマシン索引を自動更新する
 
 ```powershell
-python goalie.py job route-sync --dir C:/work/hub
+python goalie.py system targets sync --dir C:/work/hub
 ```
 
 ハブの `.copilot-jobs/targets.json` に設定した `auto_routing.roots` を探索し、振り先と `routing-index.json` を更新する。マシンは `auto_routing.statemachines` で指定した業務係ワークスペース直下の共通フォルダ `.statemachine/` から索引化する。定型業務を実行するときは共通フォルダの親でフォルダセッションを開き、作業対象のフォルダは絶対パスで `inputs` の該当する引数に渡す。探索ルートが空のときもマシン索引を更新できる。両方とも未指定で索引も無ければ、ファイルを作らず成功する。探索の深さは `max_depth`（既定 3、最大 10）で調整できる。`mode: "result"` を設定すると自動登録先が Teams の結果返却モードでも使える。マシン定義の索引化には PyYAML を使う。
@@ -2312,12 +2331,12 @@ python goalie.py job route-sync --dir C:/work/hub
 |---|---|
 | `pending` | 置いた依頼。ファイルの本文がそのままプロンプトになる |
 | `running` | アプリが取りかかった依頼 |
-| `dispatched` | ほかのフォルダのセッションに振った依頼（そのセッションが `finish` するまで） |
+| `dispatched` | ほかのフォルダのセッションに振った依頼（そのセッションが終わりを `report` するまで） |
 | `done` | 済んだ依頼 |
 | `results` | 結果。1 行目が `status: ok` か `status: failed`、3 行目から報告 |
 | `steps` | 1 手ずつ渡す依頼の現在の手と記録 |
 | `attention` | 人の確認が必要な依頼（記録が壊れて止まったもの）。確かめて直したら消す |
-| `targets.json` | 振り先の表（名前ごとの `dir`・`description`）。`target add` が書く。Teams のブリッジも同じファイルを読み、宛先ごとの項目を足して使う |
+| `targets.json` | 振り先の表（名前ごとの `dir`・`description`）。`system targets add` が書く。Teams のブリッジも同じファイルを読み、宛先ごとの項目を足して使う |
 
 ### 自動生成の未送信バッチだけを取り下げる
 
@@ -2325,9 +2344,9 @@ python goalie.py job route-sync --dir C:/work/hub
 Dagu の agent-cycle/agent-batch と Copilot の自動実行を一時停止し、次を実行します。
 
 ```powershell
-goalie job sweep --dir C:/work/hub
-goalie job sweep --dir C:/work/hub --confirm <確認番号>
-goalie job status --dir C:/work/hub
+goalie system jobs withdraw --dir C:/work/hub
+goalie system jobs withdraw --dir C:/work/hub --confirm <確認番号>
+goalie system jobs show --dir C:/work/hub
 ```
 
 既定では印付けとトリアージの台帳が指す未送信依頼だけを候補にします。`--kind posts-mark` または
@@ -2342,12 +2361,12 @@ pending 全部を手で削除したり、台帳をリセットしたりする必
 作業セッションが落ちた依頼が `running` や `dispatched` に残ると、同じフォルダ宛ての `pending` は順番を待ち続けます。
 ふつうの依頼は 2 時間たつと先にやり直されますが、印付け・振り分けなど集約投稿に由来する依頼は、二重に送らないよう
 自動ではやり直さず「結果不明」として保留にするので、人が確かめて閉じるまで後ろの依頼が流れません。
-待っている理由は `goalie job status` の末尾と、`next` の標準エラー出力（アプリへの指示には混ぜません）に出ます。
+待っている理由は `goalie system jobs show` の末尾と、`next` の標準エラー出力（アプリへの指示には混ぜません）に出ます。
 
 ```powershell
-goalie job unstick --dir C:/work/hub
-goalie job unstick --dir C:/work/hub --id <ID>
-goalie job unstick --dir C:/work/hub --id <ID> --confirm <確認番号>
+goalie system jobs close --dir C:/work/hub
+goalie system jobs close --dir C:/work/hub --id <ID>
+goalie system jobs close --dir C:/work/hub --id <ID> --confirm <確認番号>
 ```
 
 1 行目は結果の無い取りかかり中・振った後の依頼を、経過時間・結果不明の保留かどうか・後ろで待つ件数とともに一覧します（変更しません）。
@@ -2362,14 +2381,14 @@ git で管理しているなら、`.copilot-jobs/` を無視の対象に入れ�
 
 ## Dagu で受け箱を見る
 
-受け箱への書き込みや外部コネクタは不要です。[goalie-job-status.example.yaml](dags/goalie-job-status.example.yaml)
+受け箱への書き込みや外部コネクタは不要です。[goalie-jobs-show.example.yaml](dags/goalie-jobs-show.example.yaml)
 の Python・スクリプト・ハブのフォルダを合わせて Dagu に追加し、一度実行します。
-`stdout.artifact` 対応版では実行結果の **Artifacts → goalie-status.md** から確認できます。
+`stdout.artifact` 対応版では実行結果の **Artifacts → goalie-status.md**（一覧）と **goalie-status.html**（状態ページ）から確認できます。
 未対応版では例の `stdout` ブロックを外し、ステップの stdout ログを確認します。
 
 ```powershell
-python C:/tools/goalie/goalie.py job status --dir C:/work/teams-hub --format markdown --last 8
-python C:/tools/goalie/goalie.py job status --dir C:/work/teams-hub --format json --last 0
+python C:/tools/goalie/goalie.py system jobs show --dir C:/work/teams-hub --format markdown --last 8
+python C:/tools/goalie/goalie.py system jobs show --dir C:/work/teams-hub --format json --last 0
 ```
 
 - `--box` を使っている場合は同じパスを指定します。レポートは受け箱を変更しません。
@@ -2438,7 +2457,7 @@ python C:/tools/goalie/goalie.py job status --dir C:/work/teams-hub --format jso
    `op` が `"snapshot"`、`state` が上で編集した `state.json` の内容全体の JSON オブジェクトです。
    状態イベントの再生結果が優先されるため、この行で仕事用の項目を再生結果にも反映します。
 7. `goalie.py work add --dir "<フォルダ>" "移行の確認"` で 1 件登録します。その際、索引に無い仕事フォルダから仕事を復元します。
-   `goalie.py system status --dir "<フォルダ>"` で引き継いだ `w1` と確認用の仕事が見え、質問や出来事の件数が合うことを確認します。
+   `goalie.py goal show --dir "<フォルダ>"` で引き継いだ `w1` と確認用の仕事が見え、質問や出来事の件数が合うことを確認します。
    確認用の仕事が不要なら、完了後に `goalie.py work archive --dir "<フォルダ>" --id w2` で保管できます（ID は登録時の出力を使います）。
 8. `goalie.py system hooks --dir "<フォルダ>"` を実行して Copilot のフック設定を更新し、Dagu と Copilot 自動実行を
    ワークスペース単位の `work cycle` に切り替えます。[cycle の DAG 例](./dags/goalie-cycle.example.yaml) を参照してください。
@@ -2459,10 +2478,10 @@ python -m unittest discover -s tools/goalie/test
 ## Teams の結果を outbox に書き出す
 
 ```powershell
-python goalie.py job export-results --dir C:/work/hub --ledger C:/TeamsBridge/state/submitted.json --artifact-root C:/work/artifacts --outbox "C:/Users/you/Example Org/Muse/outbox"
+python goalie.py system jobs export --dir C:/work/hub --ledger C:/TeamsBridge/state/submitted.json --artifact-root C:/work/artifacts --outbox "C:/Users/you/Example Org/Muse/outbox"
 ```
 
-`runner.py export-results` でも同じ引数を使えます。`--box` の既定は
+`--box` の既定は
 `<hub>/.copilot-jobs`、`--export-ledger` の既定は受け箱の `exported-results.json` です。
 `--ledger` は Teams ブリッジの提出台帳（依頼 ID をキーに `job` や `dir` を持つ JSON）です。
 初回の空台帳は `{}` で用意します。`dir` が指定ハブと異なる依頼はスキップし、`dir` を省略した依頼は対象にします。

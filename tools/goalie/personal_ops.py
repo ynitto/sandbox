@@ -787,7 +787,7 @@ def doctor(args):
     def prompt_check():
         prompt = path(args.prompt, "copilot", hub / "copilot-automation-prompt.txt")
         require(prompt.read_text(encoding="utf-8-sig") == expected_prompt(hub, settings, args.stay),
-                f"現在の job prompt 出力と差分があります ({prompt})")
+                f"現在の system prompt 出力と差分があります ({prompt})")
 
     dagu_source = "brew install dagu" if sys.platform == "darwin" else "https://github.com/dagu-org/dagu/releases"
     check("Dagu", f"Dagu を入れて PATH に通してください（{dagu_source}）。新しい端末で dagu version を確かめます。",
@@ -802,12 +802,12 @@ def doctor(args):
           lambda: outbox_secret_check(sync))
     # Teams is in use once a real sync folder is set or a target carries Teams fields (mode / gitlab_project).
     teams_used = bool(args.sync_dir or settings.get("sync") or teams_targets(box))
-    check("targets.json", "job route-sync または宛先表の編集で振り先と既定値を修正してください。",
+    check("targets.json", "goalie system targets sync または宛先表の編集で振り先と既定値を修正してください。",
           lambda: targets_check(box, hub, teams_used))
     if not teams_used:
         print("未使用 Teams 宛先 — 同期先が仮の場所で、Teams 用の宛先もないため点検しません")
     check("Copilot プロンプト鮮度",
-          "記録した待機時間（または --stay の指定）で job prompt を再生成し、ファイルとアプリの自動実行を更新してください。",
+          "記録した待機時間（または --stay の指定）で goalie system prompt を再生成し、ファイルとアプリの自動実行を更新してください。",
           prompt_check)
     check("作法フック", "表示された設定・パスを確認し、配置の異常は goalie system setup で修復してください。",
           lambda: discipline_check(box))
@@ -1269,14 +1269,16 @@ def e2e(args):
             run(job, "finish", "--dir", hub, "--id", job_id, "--status", "ok", "--note", report, "--artifact", artifact)
 
             phase = "結果と成果物の回収"
-            export = ["export-results", "--dir", hub, "--ledger", ledger, "--outbox", outbox, "--artifact-root", artifacts]
-            require(json.loads(run(job, *export))["exported"] == [request_id], "結果が出力されませんでした")
+            export = ["system", "jobs", "export", "--dir", hub, "--ledger", ledger, "--outbox", outbox,
+                      "--artifact-root", artifacts]
+            goalie_cli = [*python, str(args.goalie)]
+            require(json.loads(run(goalie_cli, *export))["exported"] == [request_id], "結果が出力されませんでした")
             result = runner.read_export_json(outbox / f"{request_id}.result.json")
             require((result["request_id"], result["job_id"], result["status"], result["report"])
                     == (request_id, job_id, "ok", report), "出力された結果が模擬実行と一致しません")
             require((outbox / result["artifacts"][0]["path"]).read_text(encoding="utf-8-sig") == report,
                     "回収した成果物が模擬実行と一致しません")
-            require(json.loads(run(job, *export))["skipped"] == [request_id], "結果の再出力抑止が機能していません")
+            require(json.loads(run(goalie_cli, *export))["skipped"] == [request_id], "結果の再出力抑止が機能していません")
 
             def stage(name):
                 nonlocal phase
@@ -1608,7 +1610,7 @@ def trace_test_event(args):
         except (OSError, ValueError, TypeError):
             fresh = True  # 待機時間の記録が不正なときは向き先の確認だけで判断する
         if not fresh:
-            return "異常", f"{prompt}（更新 {stamp(prompt)}）: {aim}。現在の job prompt 出力と差分があります"
+            return "異常", f"{prompt}（更新 {stamp(prompt)}）: {aim}。現在の system prompt 出力と差分があります"
         return "正常", f"{prompt}（更新 {stamp(prompt)}）: {aim}"
 
     copilot_state = prompt_state()
@@ -1664,7 +1666,7 @@ def trace_test_event(args):
             causes = []
         hold = next((cause for cause in causes if cause != "Copilot 自動実行の停止または取得待ち"), None)
         if hold:
-            blocker = f"依頼が保留されています: {hold}。job status で状態を確かめます。"
+            blocker = f"依頼が保留されています: {hold}。goalie system jobs show で状態を確かめます。"
         elif copilot_state[0] == "異常":
             blocker = f"Copilot 自動実行のプロンプトを直す: {copilot_state[1]}。直したらアプリの自動実行にも貼り直します。"
         else:
@@ -1677,7 +1679,7 @@ def trace_test_event(args):
     elif state == "done":
         stop = "3 done → results（完了済みだが結果ファイルがない）"
         blocker = (f"{job_box / 'results' / found['done'].name} がありません。結果を書く前に中断したか、results から"
-                   "消された可能性があります。job status で状態を確かめ、ダミー依頼を置き直します。")
+                   "消された可能性があります。goalie system jobs show で状態を確かめ、ダミー依頼を置き直します。")
     else:
         stop = "3 results → 4（結果が outbox に書き出されていない）"
         blocker = (dag_fix or
@@ -1731,7 +1733,7 @@ def stuck_causes(box, hub, state, path, meta, busy):
     if runner.engine_choice(box, meta)[2] in ("engine_config_invalid", "ambiguous_target_config"):
         causes.append("エンジンまたは振り先の設定不備")
     if isinstance(meta.get("engine_run"), dict) and meta["engine_run"].get("reason"):
-        causes.append("実行先切替が発生。job status または Dagu の履歴を確認")
+        causes.append("実行先切替が発生。goalie system jobs show または Dagu の履歴を確認")
     return causes
 
 

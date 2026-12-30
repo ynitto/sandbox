@@ -1,4 +1,4 @@
-"""人が明示的に行う、動いていない依頼の片付け（job unstick）。
+"""人が明示的に行う、動いていない依頼の片付け（goalie system jobs close）。
 
 取りかかり中（running）や振った後（dispatched）の依頼が、作業セッションが落ちたまま残ると、
 同じ振り先の pending は順番を待ち続ける。印付けなど集約投稿に由来する依頼は、二重に送らないよう
@@ -21,7 +21,7 @@ import layout
 import runner
 
 MIN_AGE = 600   # 取りかかってから 10 分たっていない依頼は、動いている途中かもしれないので閉じない
-REPORT = "人が goalie job unstick で閉じました（作業セッションが動いていないことを確かめたうえでの手動の失敗）。"
+REPORT = "人が goalie system jobs close で閉じました（作業セッションが動いていないことを確かめたうえでの手動の失敗）。"
 
 
 def _rows(box: Path, hub: Path, now: float) -> list[dict]:
@@ -132,5 +132,5 @@ def command(args) -> int:
     try:
         return run(Path(args.dir), args.id, args.confirm)
     except (OSError, ValueError, runner.ClaimLockBusy, runner.FinishLockError, TimeoutError, layout.Migrating) as error:
-        print(f"job unstick: {error}", file=sys.stderr)
+        print(f"system jobs close: {error}", file=sys.stderr)
         return runner.EXIT_FAILED

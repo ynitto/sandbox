@@ -112,7 +112,9 @@ class DomainCliTests(unittest.TestCase):
         import domain_cli
         import goalie
         from unittest.mock import patch
-        nested = {"posts mark": ("preview", "run"), "system derivatives": ("run", "status"), **domain_cli.GROUPS}
+        import queue_cli
+        nested = {"posts mark": ("preview", "run"), "system derivatives": ("run", "status"),
+                  "system jobs": queue_cli.JOBS, "system targets": queue_cli.TARGETS, **domain_cli.GROUPS}
         commands = [f"{group} {action}" for group, actions in domain_cli.ACTIONS.items() for action in actions]
         commands = [f"{name} {last}" for name in commands for last in nested.get(name, ("",))]
         commands += [f"proposal {name}" for name in ("list", "show", "approve", "reject", "export", "import-decisions")]

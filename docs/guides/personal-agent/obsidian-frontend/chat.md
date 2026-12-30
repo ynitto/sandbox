@@ -126,7 +126,7 @@ sequenceDiagram
 
 1. **検知**: change-watch が `agent/threads/` を folder ソース（`hash: true`、`settle_sec`）として見張り、goalie に渡す。change-watch を置かない構成では、goalie が毎分更新時刻で絞って走査する（本体 §5.2 の 1 と同じ）。
 2. **ジョブ化**: goalie が [§2.3](#23-新しい発言の特定二重処理の防止) で今回の発言を特定し、受け箱に job を出す（依頼ノートの提出と同じ `goalie job run` 相当）。job の本文は、スレッドの**写し**（送った時点の全文を受け箱に固めたファイル）と、今回の発言の番号、ツール指示（あれば）である。
-3. **実行**: 通常レーンは Copilot アプリの自動実行（CRON）が拾い、振り先のフォルダセッションが写しを読んで返信を作る。返信は `job finish --report-file` の報告として返す。
+3. **実行**: 通常レーンは Copilot アプリの自動実行（CRON）が拾い、振り先のフォルダセッションが写しを読んで返信を作る。返信は終わりの `job report`（報告のファイルに書いた本文）として返す。
 4. **追記**: goalie が 終わりの `job report` の結果を読み、スレッドノートの末尾に返信ブロックを追記し、`status: 完了`、`turn`、`replied_at`、`updated_at` を書く。書き込みは本体 §4.1 の楽観的な書き込みに従う（人が次の発言を書いている途中なら、その回は書かずに次の分に回す）。
 5. **通知**: 設定で有効なら、同期 outbox に通知 JSON を出し、Power Automate が Teams に送る。JSON には本体 §7.4 と同じ `note`（`obsidian://open?vault=…&file=agent/threads/…`）を入れる。
 

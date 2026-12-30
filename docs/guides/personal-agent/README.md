@@ -65,7 +65,7 @@ goalie と change-watch は、基準フォルダの配下（`tools/goalie/`、`t
 旧版から更新する場合は、`install.py` の前に、リポジトリの `python tools/goalie/goalie.py system setup` を開いて **7** で点検します。最初は読み取りだけです。`doctor` と `drift` の「旧経路点検」行は区分別の件数だけを表示します。詳細画面と控えには実パスや個人設定が含まれるので共有しないでください。
 
 1. 現行の DAG は `agent-cycle.yaml` と `agent-batch.yaml` です。`dagu config` の登録先と記録した配置先、Python・スクリプトの参照先を照合します。稼働し得る旧経路と、未反映の案など残っているだけのものを区別します。旧版の既定のまま今も実行時刻を決めている設定（整理 03:30、候補収集 08:00）は「現行設定として使用中」として表示だけします。前の版のウィザードが書いたままの候補収集（08:00・猶予 6 時間）は、通常設定を再実行すると新しい既定（6・13・20 時）に戻ります。登録先不明、読取不可、リンク、解析できない実行形式は判定不能です。DAG の解析には PyYAML が必要です。
-2. アプリに貼った Copilot 自動実行の登録はファイルだけでは確認できません。アプリで実際のコマンドを最新の `job prompt` と照合し、旧プラグインはアプリからアンインストールします。現行 DAG・プロンプト本体の別パス参照は手で直してください。自動診断では登録を取得できない限り判定不能が残ります。稼働し得る経路か判定不能が残る間は更新未完了です。
+2. アプリに貼った Copilot 自動実行の登録はファイルだけでは確認できません。アプリで実際のコマンドを最新の `system prompt` と照合し、旧プラグインはアプリからアンインストールします。現行 DAG・プロンプト本体の別パス参照は手で直してください。自動診断では登録を取得できない限り判定不能が残ります。稼働し得る経路か判定不能が残る間は更新未完了です。
 3. 種別、場所、手編集の有無、影響を見て番号を選びます。Enter は削除なしです。Dagu と Copilot を止め、両方の停止を確認してから `y` を入力します。手編集も選択できます。提示後に変わった対象は保持します。
 4. `.goalie/backups/legacy-*.zip` の保存と検証後、選択したものを削除して再診断します。戻す場合は停止中に zip 内の `paths.json` を見て該当ファイルを元の場所へ手動で戻します。設定の控えは全文なので、その後の変更があれば必要なキーだけを戻します。通常の復元メニュー用の zip とは形式が異なります。
 
@@ -158,7 +158,7 @@ Git 非共有は `Obsidian Sync` や他のクラウド同期からの除外を�
 ハブがワークスペースの場合は、既存のハブのポリシーに業務係の参照先が未設定なら補います。
 既存の振り先の手動設定を保持し、生成したファイルは、手編集がなければ再実行時に新しい内容へ更新します。手編集があるファイルと、ウィザードの記録がないファイルは残し、差分を `agent-cycle.yaml.new` などの別ファイルへ保存します。
 同じハブを指定して再実行すると `.copilot-jobs/setup-state.json` から再開でき、チェックリストは `setup-report.md` に残ります。
-生成物と手元のファイルの違いは `goalie.py system drift`、設定一式の控えと復元は `goalie.py system backup` と `goalie.py system restore`、待ち行列と対応が必要な依頼は `goalie.py system status-page` で扱います（[設定のずれを確かめる](#設定のずれを確かめる)、[設定の控えと復元](#設定の控えと復元)、[状態ページ](#状態ページ)）。
+生成物と手元のファイルの違いは `goalie.py system drift`、設定一式の控えと復元は `goalie.py system backup` と `goalie.py system restore`、待ち行列と対応が必要な依頼は `goalie.py system jobs show --format html` で扱います（[設定のずれを確かめる](#設定のずれを確かめる)、[設定の控えと復元](#設定の控えと復元)、[状態ページ](#状態ページ)）。
 
 SharePoint ライブラリの作成と OneDrive 同期、Dagu への登録、Copilot 自動実行への貼り付け、
 Power Automate のフロー作成と許可リスト、Discovery の権限と収集元は、表示される手順に沿って設定します。
@@ -381,19 +381,19 @@ C:/Users/you/Example Org/Muse/
 ハブで受け箱を共有する。ウィザードで同期先を選択済みなら `target: "hub"` の依頼はハブ自身に振れる。別の作業先を追加する場合は宛先を登録する。
 
 ```powershell
-python goalie.py job target add --dir C:/work/hub --to C:/work/docs --name docs --description "手順書"
-python goalie.py job prompt --dir C:/work/hub
+python goalie.py system targets add --dir C:/work/hub --to C:/work/docs --name docs --description "手順書"
+python goalie.py system prompt --dir C:/work/hub
 ```
 
 `targets.json` の `targets.docs` に `"mode": "result"` を足す。結果 JSON を返すこのモードは `gitlab_project` を省略できる。タグや設定で宛先が選ばれない場合の振り先はトップレベルの `"default": "docs"` で指定する。
 
-Copilot で宛先フォルダを一度プロジェクトとして開く。Git 管理外のフォルダも登録して使える。ハブを開き、上の `job prompt` の出力を自動実行 1 つに貼る。ローカル Automation のカスタム CRON で、まず 15 分間隔（`*/15 * * * *`）を試す。分単位の指定が通るかは実機未確認。短い間隔では `--stay` を付けない。ウィザードの既定（「自動実行／Copilotの待ち時間」）も待たない設定。
+Copilot で宛先フォルダを一度プロジェクトとして開く。Git 管理外のフォルダも登録して使える。ハブを開き、上の `system prompt` の出力を自動実行 1 つに貼る。ローカル Automation のカスタム CRON で、まず 15 分間隔（`*/15 * * * *`）を試す。分単位の指定が通るかは実機未確認。短い間隔では `--stay` を付けない。ウィザードの既定（「自動実行／Copilotの待ち時間」）も待たない設定。
 
 起動直後に `job next` を 1 回実行し、`なし` なら即終了する。依頼があれば出力に従って振り先の別セッションを起動する。ハブ自体への依頼も同様であり、定期実行側は依頼を実行せず、ナレッジ系スキル等も使わない。
 
 宛先を自動選択する依頼は、選んだ宛先をファイルに書いて `job report` を呼び、待ち行列に戻す。ハブは空いている宛先のフォルダセッションを起動し、`job report` で引き渡しを記録して、完了を待たずに次の宛先へ進む。異なる宛先は並列で動き、同じ宛先の依頼は前の依頼の終わりが報告されてから順番に進む。`job report` のコマンドは `job next` の出力に、報告の目印と書くファイルを埋めた形で出る。モデルは報告の種類を選ばない。ハブの作業セッションは `job start` で開始を確認するため、同じフォルダの定期実行セッションと作法の台帳を取り違えない。Copilot が安定したセッション ID を提供しない場合、必須ツールの作法確認を必要とする依頼は開始できない。
 
-分単位の指定が通らない場合は、1 時間間隔に戻し、`job prompt` に `--stay 50` を付けてプロンプトを作り直す。起動から 50 分まで、次の依頼の到着や宛先が空くのを待つ設定。期限後も取得できる依頼は続けて処理する。実行できる依頼がなくなり `なし` が出たら終了し、宛先の完了や承認などを待っている依頼は次回に持ち越す。作業を終えた宛先セッションは、渡された依頼に書かれたファイルに結果を書き（1 行目 `OK` か `FAILED`、2 行目から報告）、書かれたコマンドをそのまま実行する。
+分単位の指定が通らない場合は、1 時間間隔に戻し、`system prompt` に `--stay 50` を付けてプロンプトを作り直す。起動から 50 分まで、次の依頼の到着や宛先が空くのを待つ設定。期限後も取得できる依頼は続けて処理する。実行できる依頼がなくなり `なし` が出たら終了し、宛先の完了や承認などを待っている依頼は次回に持ち越す。作業を終えた宛先セッションは、渡された依頼に書かれたファイルに結果を書き（1 行目 `OK` か `FAILED`、2 行目から報告）、書かれたコマンドをそのまま実行する。
 
 ```powershell
 python goalie.py job report --dir C:/work/hub --ticket <目印>
@@ -401,7 +401,7 @@ python goalie.py job report --dir C:/work/hub --ticket <目印>
 
 同じ目印の送り直しは前の受領を返し、古い目印や違う内容の報告は受け付けない。結果はハブの `.copilot-jobs/results/<job_id>.md` に残る。フォルダセッションは作業前にナレッジを検索し、再利用できる知見を記録してから報告する。GitLab Issue が必要なら既存の [gitlab-idd Skill](../../../.github/skills/gitlab-idd/SKILL.md) などを使う。本文に `request_id` または `work_id` を記録し、同じ識別子の Issue を検索してあれば更新する。トークンは環境変数や資格情報から取得する。
 
-ワークスペースを使う場合は `python goalie.py goal init --dir C:/work/hub --name Muse --workspace` で初期化する。`policy.json` の `actions` と `commands` で許可する操作、承認の要否、タイムアウトを決める。`quiet_hours` と `wake_per_day` は起動頻度、`done_check` は完了検査に使う。`done_check` と `commands` の `run` は、作業フォルダの外の専用のフォルダに置いたスクリプトか専用の実行ファイルを指し、ウィザードの 6 で明示登録したものだけが動く（作業フォルダの中を指す形は登録できない。[設定コマンドの明示登録](../../../tools/goalie/README.md#設定コマンドの明示登録)・[実行経路の棚卸し](../../../tools/goalie/README.md#実行経路の棚卸し)）。`work add` は継続管理する仕事を登録し、`cycle` が評価・巡回する。Teams の提出台帳と結び付いた受け箱の結果は `job export-results` が扱う。
+ワークスペースを使う場合は `python goalie.py goal init --dir C:/work/hub --name Muse --workspace` で初期化する。`policy.json` の `actions` と `commands` で許可する操作、承認の要否、タイムアウトを決める。`quiet_hours` と `wake_per_day` は起動頻度、`done_check` は完了検査に使う。`done_check` と `commands` の `run` は、作業フォルダの外の専用のフォルダに置いたスクリプトか専用の実行ファイルを指し、ウィザードの 6 で明示登録したものだけが動く（作業フォルダの中を指す形は登録できない。[設定コマンドの明示登録](../../../tools/goalie/README.md#設定コマンドの明示登録)・[実行経路の棚卸し](../../../tools/goalie/README.md#実行経路の棚卸し)）。`work add` は継続管理する仕事を登録し、`cycle` が評価・巡回する。Teams の提出台帳と結び付いた受け箱の結果は `system jobs export` が扱う。
 
 DAG 例は毎分の受付・回収を意図し、`run` のタイムアウトは 600 秒。cycle の段が長引くと次の分の受付は遅れないが、結果の回収は次の `run` まで待つ。
 
@@ -433,7 +433,7 @@ Kiro を選んだ場合、goalie がモデル起動前の zero-token ゲート�
 }
 ```
 
-`goalie.py job route-sync --dir C:/work/hub` は、`.goalie/state.json`、`.statemachine/*/workflow.yaml`、`goal.md` のいずれかがあるフォルダを振り先に登録する。ハブ自身は振り先から除く。深さの既定は 3、上限は 10。設定したルートは実パスに正規化し、重複を除く。ルート配下ではシンボリックリンク、隠しフォルダ、`node_modules`、`venv`、`dist`、`build` などを探索しない。`.statemachine` の定義と標準の `.github/skills` は参照する。`workflow.yaml` と見出し用 Markdown は各 1 MiB まで読み取り、上限超過は索引の `conflicts` に記録する。探索が 10,000 件の上限で打ち切られた回は、見つからなかった自動登録先を維持する。
+`goalie.py system targets sync --dir C:/work/hub` は、`.goalie/state.json`、`.statemachine/*/workflow.yaml`、`goal.md` のいずれかがあるフォルダを振り先に登録する。ハブ自身は振り先から除く。深さの既定は 3、上限は 10。設定したルートは実パスに正規化し、重複を除く。ルート配下ではシンボリックリンク、隠しフォルダ、`node_modules`、`venv`、`dist`、`build` などを探索しない。`.statemachine` の定義と標準の `.github/skills` は参照する。`workflow.yaml` と見出し用 Markdown は各 1 MiB まで読み取り、上限超過は索引の `conflicts` に記録する。探索が 10,000 件の上限で打ち切られた回は、見つからなかった自動登録先を維持する。
 
 手動エントリが同じフォルダを指す場合は手動を優先する。自動登録した振り先の説明は `goal.md` または `README.md` の最初の見出しから更新し、見出しがない場合はマシン名を使う。フォルダや目印が消えた自動登録先は削除する。追加設定のあるエントリの削除は索引の `conflicts` に確認事項として出す。手動の `routing` と `default` は維持する。`routing.auto: true` にすると振り先候補一覧の同期を有効にできる。
 
@@ -441,7 +441,7 @@ Kiro を選んだ場合、goalie がモデル起動前の zero-token ゲート�
 
 `routines.sources` / `routines.skills_dirs` は、必要に応じて人が索引から `policy.json` に写す。ルーティングの同期が更新する設定と索引は、ハブの振り先表とルーティング索引に限る。権限、スキルの書き込み先、承認・自動実行・公開設定、許可リスト、トークン、hooks、Discovery collectors、Dagu 引数や backend 設定は人が管理する。
 
-[毎分の Dagu 例](../../../tools/goalie/dags/agent-cycle.example.yaml) では `goalie run` の jobs の段が `job route-sync` を実行する。同期が失敗した回も、受付の `commit` と結果回収は進む。同期の失敗は Dagu のログの `run: jobs 失敗` で確認できる。
+[毎分の Dagu 例](../../../tools/goalie/dags/agent-cycle.example.yaml) では `goalie run` の jobs の段が `system targets sync` を実行する。同期が失敗した回も、受付の `commit` と結果回収は進む。同期の失敗は Dagu のログの `run: jobs 失敗` で確認できる。
 
 ## 自律的な発見・提案と成果物
 
@@ -463,7 +463,7 @@ Kiro を選んだ場合、goalie がモデル起動前の zero-token ゲート�
 
 成果物フォルダ（例 `C:/work/artifacts`）を事前に作成する。フォルダセッションはその配下に資料・レポートを作り、終わりの報告のファイルに 1 件 1 行 `成果物: <絶対パス>` と書いて宣言する。成果物が無い場合は書かない。
 
-Dagu が毎分起動する `goalie job export-results` が、宣言されたファイルを同期 outbox の `<request_id>.artifacts/` 配下にコピーする。コピーがすべて完了してから結果 JSON を書き出す。結果 JSON の `artifacts[].path` は outbox からの相対パスで、Power Automate は各パスから SharePoint ファイルを取得してリンクを Teams の元投稿への返信に付ける。
+Dagu が毎分起動する `goalie system jobs export` が、宣言されたファイルを同期 outbox の `<request_id>.artifacts/` 配下にコピーする。コピーがすべて完了してから結果 JSON を書き出す。結果 JSON の `artifacts[].path` は outbox からの相対パスで、Power Automate は各パスから SharePoint ファイルを取得してリンクを Teams の元投稿への返信に付ける。
 
 成果物ファイルの同期処理は実装済み。実環境の Copilot、Teams、SharePoint、Power Automate、Dagu、Windows を通した一連の動作と、Power Automate による Teams 返信へのリンク追加は未検証。
 
@@ -561,17 +561,17 @@ Copilot アプリの自動実行の登録・有効化・実行履歴、Dagu の�
 
 ### 詰まり検知の運用通知
 
-毎分の `goalie run` の jobs の段が `job detect-stuck` で、`pending`、`running`、`dispatched` に同じ状態で 1 時間以上残る依頼を点検する。時間の起点はキューファイルの更新時刻。しきい値は `.goalie/config/goalie.json` の `run.stuck_threshold_sec` で変更できる。
+毎分の `goalie run` の jobs の段が `system jobs notify-stuck` で、`pending`、`running`、`dispatched` に同じ状態で 1 時間以上残る依頼を点検する。時間の起点はキューファイルの更新時刻。しきい値は `.goalie/config/goalie.json` の `run.stuck_threshold_sec` で変更できる。
 
 ```sh
-python -B tools/goalie/goalie.py job detect-stuck --dir "<ハブ>" --outbox "<同期先>/outbox" --threshold-sec 3600
+python -B tools/goalie/goalie.py system jobs notify-stuck --dir "<ハブ>" --outbox "<同期先>/outbox" --threshold-sec 3600
 ```
 
 同期 outbox に `<notification_id>.stuck.json` を出力する。通知 JSON は `type: goalie-queue-stuck`、`version: 1`、`notification_id`、ラベルを除いた `job_ref`（旧形式の依頼では null）、`state`、`since`、`detected_at`、`elapsed_sec`、`threshold_sec`、`possible_causes` に加え、出力元のハブを区別する `source` を含む。同じ状態のまま続く詰まりは一度だけ出力する。依頼が進む・完了するなどで詰まりが解消すると、そのハブが出した通知ファイルを outbox から削除し、のちに再び詰まった場合は新しい `notification_id` で出力する。
 
 Power Automate では同期 outbox のファイル作成をトリガーに、末尾が `.stuck.json` で種別と版が一致するファイルを処理する。`notification_id` を一意キーに投稿済みを管理し、指定の運用チャンネルへ `job_ref`、滞留状態・時間、原因候補を投稿する。
 
-通知を受けて作業セッションが動いていないと確かめた依頼は、`goalie job unstick --dir "<ハブ>"` で一覧し、`--id` と確認番号を付けて「失敗」として閉じる。印付けなど集約投稿に由来する依頼は自動ではやり直さないので、この手順で閉じるまで同じフォルダ宛ての依頼が流れない。手順は [goalie の README](../../../tools/goalie/README.md#動いていない依頼を片付ける) を参照。
+通知を受けて作業セッションが動いていないと確かめた依頼は、`goalie system jobs close --dir "<ハブ>"` で一覧し、`--id` と確認番号を付けて「失敗」として閉じる。印付けなど集約投稿に由来する依頼は自動ではやり直さないので、この手順で閉じるまで同じフォルダ宛ての依頼が流れない。手順は [goalie の README](../../../tools/goalie/README.md#動いていない依頼を片付ける) を参照。
 
 ### 設定のずれを確かめる
 
@@ -619,7 +619,7 @@ python -B tools/goalie/goalie.py system restore --dir "<ハブ>" --input "<zip>"
 待ち行列、直近の実行結果、Kiro のクレジット消費を 1 枚の HTML に書き出す。既定の出力先は `<ハブ>/.copilot-jobs/status.html`。ローカルのファイルを読むだけで、外部へは送信しない。ページはスクリプトや外部の読み込みを持たない。
 
 ```sh
-python -B tools/goalie/goalie.py system status-page --dir "<ハブ>"
+python -B tools/goalie/goalie.py system jobs show --format html --dir "<ハブ>"
 ```
 
 依頼本文、ラベル、振り先、完了報告は載せない。依頼はラベルを除いた ID で表示する。`--threshold-sec`（既定 3600）以上待っている依頼を目立たせる。直近の実行の件数は `--last`（既定 10）、クレジット消費の日数は `--days`（既定 7）で変えられる。クレジットは日次上限と同じ UTC の日で区切り、各日の始まりをローカル時刻で表示する（日本時間なら 9:00〜）。クレジットの上限は `targets.json` の `engine_switch.kiro.daily_credit_limit` を使う。
@@ -628,9 +628,9 @@ python -B tools/goalie/goalie.py system status-page --dir "<ハブ>"
 
 このコマンドで作ったものではないファイルは上書きしない。定期的に更新するには、Dagu などで同じコマンドを定期実行する。
 
-**Dagu の実行履歴から見る:** [goalie-status-page.example.yaml](../../../tools/goalie/dags/goalie-status-page.example.yaml) の Python・`goalie.py`・ハブのパスを合わせて登録し、手動で実行する。`${context.paths.artifacts_dir}` に対応した Dagu では、実行履歴の **Artifacts → goalie-status.html** からダウンロードして開ける。HTML は実行時点のスナップショットで、更新するときは再実行する。既存の巡回 DAG や受け箱は変更しない。
+**Dagu の実行履歴から見る:** [goalie-jobs-show.example.yaml](../../../tools/goalie/dags/goalie-jobs-show.example.yaml) の Python・`goalie.py`・ハブのパスを合わせて登録し、手動で実行する。`${context.paths.artifacts_dir}` に対応した Dagu では、実行履歴の **Artifacts → goalie-status.html** からダウンロードして開ける。HTML は実行時点のスナップショットで、更新するときは再実行する。既存の巡回 DAG や受け箱は変更しない。
 
-成果物には依頼 ID、処理状況、クレジット消費が含まれる。運用者だけがアクセスできる Dagu で使い、成果物置き場を共有・同期しない。軽い受け箱一覧だけなら [Markdown の例](../../../tools/goalie/dags/goalie-job-status.example.yaml) を使う。
+成果物には依頼 ID、処理状況、クレジット消費が含まれる。運用者だけがアクセスできる Dagu で使い、成果物置き場を共有・同期しない。同じ例の `snapshot` のステップは、本文を出さない軽い Markdown の一覧を `goalie-status.md` に出す。
 
 **仕事側の inbox/outbox も見る:** 状態ページに `--workspace "<goalie ワークスペース>"` を足す。Dagu の例では `args` に `--workspace` とパスを別々の行で追加する。未アーカイブの `.goalie/works/wN/` にある `inbox` と `outbox` の直下の JSON 件数と、最も古いファイルの更新からの経過をそれぞれ集計する。本文、ファイル名、仕事の名前は出さない。読めないフォルダがある場合は 0 件でなく「未確認」と表示する。Teams/SharePoint の同期 inbox/outbox やアーカイブは対象外。
 
@@ -638,10 +638,10 @@ python -B tools/goalie/goalie.py system status-page --dir "<ハブ>"
 
 1. ダミーの依頼 JSON を同期 inbox に 1 件置き、ファイルが落ち着いてから Dagu を 1 回実行する。`submitted.json` とハブの `.copilot-jobs/pending/` を確認する。
 2. Copilot 自動実行を起動して宛先セッションで作業し、終わりの `job report` の後の `.copilot-jobs/results/<job_id>.md` を確認する。
-3. 次の Dagu 実行または手動の `job export-results` で、stdout の `exported` に依頼 ID が入り、同期 outbox に `<request_id>.result.json` ができることを確認する。再実行時は、不足していた成果物コピーを補修した場合は `exported`、結果 JSON と成果物コピーがすべて揃って一致している場合は `skipped` となる。
+3. 次の Dagu 実行または手動の `system jobs export` で、stdout の `exported` に依頼 ID が入り、同期 outbox に `<request_id>.result.json` ができることを確認する。再実行時は、不足していた成果物コピーを補修した場合は `exported`、結果 JSON と成果物コピーがすべて揃って一致している場合は `skipped` となる。
 4. 実際の Teams 投稿で往路から通し、SharePoint outbox への同期、元スレッドへの返信、同じ結果での二重返信防止を確認する。
 
-stdout の `conflicts` に依頼 ID が出た場合は、同期 outbox の `<request_id>.result.json` と、提出台帳の job ID に対応する `.copilot-jobs/results/<job_id>.md` の内容を確認する。成果物がある場合はマニフェスト、`--artifact-root`、`<request_id>.artifacts/` のコピー先も照合する。再出力する結果が正しいことを確認したら、衝突ファイルを同期 outbox の外へ退避するか削除し、同じ設定で `job export-results` を再実行する。依頼 ID が `exported` に入り、生成された JSON の依頼 ID・job ID・状態・報告が提出台帳と受け箱の結果に一致することを確認する。
+stdout の `conflicts` に依頼 ID が出た場合は、同期 outbox の `<request_id>.result.json` と、提出台帳の job ID に対応する `.copilot-jobs/results/<job_id>.md` の内容を確認する。成果物がある場合はマニフェスト、`--artifact-root`、`<request_id>.artifacts/` のコピー先も照合する。再出力する結果が正しいことを確認したら、衝突ファイルを同期 outbox の外へ退避するか削除し、同じ設定で `system jobs export` を再実行する。依頼 ID が `exported` に入り、生成された JSON の依頼 ID・job ID・状態・報告が提出台帳と受け箱の結果に一致することを確認する。
 
 実 Teams・SharePoint・Power Automate・Copilot・Dagu・GitLab と Windows 上での通し動作は未検証。
 

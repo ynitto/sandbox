@@ -130,5 +130,5 @@ def command(args) -> int:
     try:
         return run(Path(args.dir), args.kind, args.confirm)
     except (OSError, ValueError, posts_mark.Locked, layout.Migrating) as error:
-        print(f"job sweep: {error}", file=sys.stderr)
+        print(f"system jobs withdraw: {error}", file=sys.stderr)
         return runner.EXIT_FAILED
