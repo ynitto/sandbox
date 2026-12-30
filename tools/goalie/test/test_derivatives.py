@@ -17,7 +17,7 @@ import goalie
 import posts
 import knowledge_digest
 import runner
-import setup_wizard
+import system_setup
 import stages
 from posts_fixtures import configure, post_file
 
@@ -196,7 +196,7 @@ class RegistryTests(Base):
                     self.assertEqual(extract(record), [identity])
 
     def test_module_is_shipped_to_the_hub(self):
-        self.assertIn("derivatives.py", setup_wizard.GOALIE_MODULES)
+        self.assertIn("derivatives.py", system_setup.GOALIE_MODULES)
 
     def test_normalize_and_stamp(self):
         self.assertEqual(derivatives.normalize_ids(["b", "a", "b"]), ["a", "b"])

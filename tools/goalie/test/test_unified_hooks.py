@@ -144,9 +144,24 @@ class UnifiedHooks(unittest.TestCase):
                 self.assertIsNotNone(g0("bash", command=f"echo x > .goalie/config/{name}"))
                 self.assertIsNotNone(g0("bash", command=f"cd .goalie/config && echo x > {name}"))
                 self.assertIsNone(g0("view", path=f".goalie/config/{name}"))
-        self.assertIsNotNone(g0("bash", command="python tools/goalie/setup_wizard.py --yes"))
-        self.assertIsNotNone(g0("bash", command="cd tools/goalie && python setup_wizard.py"))
-        self.assertIsNone(g0("bash", command="cat tools/goalie/setup_wizard.py"))
+        for command in (
+            "python tools/goalie/setup_wizard.py --yes", "cd tools/goalie && python setup_wizard.py",
+            "python tools/goalie/goalie.py system setup", "cd tools/goalie && python -B goalie.py system setup",
+            'python "C:\\work\\tools\\goalie\\goalie.py" "system" "setup"', "goalie system setup",
+            "python -m goalie system setup", "cd tools/goalie; python -B -m system_setup",
+            'python -c "import system_setup; system_setup.main([])"',
+            """bash -c 'cd tools/goalie && python goalie.py system setup'""",
+        ):
+            with self.subTest(denied=command):
+                self.assertIn("人が実行", g0("bash", command=command) or "")
+        for command in (
+            "cat tools/goalie/setup_wizard.py", "python tools/goalie/goalie.py system doctor --dir hub",
+            'python tools/goalie/goalie.py work add --dir hub "system setup を見直す"',
+            'git commit -m "goalie system setup"', "python -m unittest test_setup_wizard",
+            "python tools/change-watch/install.py agents",
+        ):
+            with self.subTest(allowed=command):
+                self.assertIsNone(g0("bash", command=command))
         self.assertIsNone(g0("edit", path="docs/goalie.json"))
         self.assertIsNone(g0("bash", command="cat goalie.json"))
 

@@ -12,7 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import posts
 import posts_normalize
-import setup_wizard
+import system_setup
 
 BOM = b"\xef\xbb\xbf"
 DATA = '''---
@@ -46,14 +46,14 @@ class PostsNormalizeTest(unittest.TestCase):
                                "--dir", str(self.root), *args], capture_output=True, text=True, encoding="utf-8")
 
     def run_wizard(self, *answers):
-        menu = str(next(i for i, (mode, _) in enumerate(setup_wizard.MODES, 1)
+        menu = str(next(i for i, (mode, _) in enumerate(system_setup.MODES, 1)
                         if mode == "posts-normalize"))
         screen = io.StringIO()
         with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)), \
                 patch("builtins.input", side_effect=[menu, *answers]) as prompt, \
-                patch.object(setup_wizard.Wizard, "run", side_effect=AssertionError("not setup")), \
+                patch.object(system_setup.Wizard, "run", side_effect=AssertionError("not setup")), \
                 redirect_stdout(screen), redirect_stderr(screen):
-            code = setup_wizard.main([])
+            code = system_setup.main([])
         self.assertEqual(prompt.call_count, len(answers) + 1)
         return code, screen.getvalue()
 
@@ -209,8 +209,8 @@ class PostsNormalizeTest(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), BOM + DATA + b"changed")
 
     def test_legacy_converter_is_not_installed_and_is_detected(self):
-        self.assertNotIn("posts_migrate.py", setup_wizard.GOALIE_MODULES)
-        self.assertIn("posts_normalize.py", setup_wizard.GOALIE_MODULES)
-        self.assertIn("posts_migrate", setup_wizard.OLD_MODULES)
-        self.assertTrue(setup_wizard.old_cli_invocation("python", ["goalie.py", "posts", "migrate", "--apply"]))
-        self.assertFalse(setup_wizard.old_cli_invocation("python", ["goalie.py", "posts", "normalize", "--apply"]))
+        self.assertNotIn("posts_migrate.py", system_setup.GOALIE_MODULES)
+        self.assertIn("posts_normalize.py", system_setup.GOALIE_MODULES)
+        self.assertIn("posts_migrate", system_setup.OLD_MODULES)
+        self.assertTrue(system_setup.old_cli_invocation("python", ["goalie.py", "posts", "migrate", "--apply"]))
+        self.assertFalse(system_setup.old_cli_invocation("python", ["goalie.py", "posts", "normalize", "--apply"]))

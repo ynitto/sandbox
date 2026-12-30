@@ -2946,7 +2946,7 @@ def handle(d: Path, state: dict, policy: dict, prop: dict, ts: float, comments: 
             # 動かさず、完了も認めない（通過にしない）。旧版の state の done_check_pin は使わない（自動固定しない）
             status, code, out = run_registered(root / JOB_BOX, check_gate.done_check_key(root), reload)
             if status == "not_run":
-                comments.append("完了と報告しましたが、完了の検査を実行しませんでした（setup_wizard.py の"
+                comments.append("完了と報告しましたが、完了の検査を実行しませんでした（goalie system setup の"
                                 f"「検査・設定コマンドを承認・登録する」で登録するか、policy.json の done_check を直してください）: {out}。続けます。")
                 return {"result": "denied", "why": "完了の検査を実行しない形", "check": out}
             if code != 0:

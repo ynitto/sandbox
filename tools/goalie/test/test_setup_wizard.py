@@ -18,19 +18,19 @@ from unittest.mock import patch
 import yaml
 
 
-WIZARD = Path(__file__).resolve().parents[1] / "setup_wizard.py"
-# setup_wizard.py はオプションを取らないため、テストは初期値を渡す補助から動かす。
+WIZARD = Path(__file__).resolve().parents[1] / "system_setup.py"
+# system_setup.py はオプションを取らないため、テストは初期値を渡す補助から動かす。
 WIZARD_CLI = Path(__file__).resolve().with_name("wizard_options.py")
 sys.path.insert(0, str(WIZARD.parent))
 
-import setup_wizard  # noqa: E402
+import system_setup  # noqa: E402
 import runner  # noqa: E402
 import wizard_options  # noqa: E402
 import posts_fixtures as fixtures  # noqa: E402
 
 
 def edit(key, *answers):
-    for number, (_, keys) in enumerate(setup_wizard.GROUPS, 1):
+    for number, (_, keys) in enumerate(system_setup.GROUPS, 1):
         if key in keys:
             return [str(number), str(keys.index(key) + 1), *answers, ""]
     raise ValueError(key)
@@ -48,7 +48,7 @@ class RenderGoalieConfigTests(unittest.TestCase):
             path.write_text(json.dumps(dict(kept, schedule={"intake": {"every_min": 9}, "extra": 2},
                                             run={"stuck_threshold_sec": 77, "extra": 3, "outbox": "old"})))
             for feed in ("off", "on"):
-                data = json.loads(setup_wizard.render_goalie_config(hub, hub, hub, feed=feed))
+                data = json.loads(system_setup.render_goalie_config(hub, hub, hub, feed=feed))
                 for key in kept.keys() - {"feed_triage"}:
                     self.assertEqual(data[key], kept[key])
                 self.assertFalse(data["feed_triage"]["learning"])
@@ -66,14 +66,14 @@ class RenderGoalieConfigTests(unittest.TestCase):
                 expected = next(text for _, dest, text in personal_ops.expected_files(hub, settings) if dest == path)
                 self.assertEqual(json.loads(expected), data)
             path.write_text("{")
-            self.assertEqual(json.loads(setup_wizard.render_goalie_config(hub, hub, hub))["version"], 1)
+            self.assertEqual(json.loads(system_setup.render_goalie_config(hub, hub, hub))["version"], 1)
 
 
     def test_render_never_adds_source_ceilings(self):
         # 未設定・設定不正のときに teams/mail の共有の上限を自動で足さない（足すと権限が広がる）。
         with tempfile.TemporaryDirectory() as root:
             hub = Path(root)
-            path = hub / setup_wizard.GOALIE_CONFIG
+            path = hub / system_setup.GOALIE_CONFIG
             path.parent.mkdir(parents=True)
             cases = {
                 "unset": ({"posts": {"public": ["x"]}}, None),
@@ -91,7 +91,7 @@ class RenderGoalieConfigTests(unittest.TestCase):
                     path.unlink(missing_ok=True)
                     if saved is not None:
                         path.write_text(saved if isinstance(saved, str) else json.dumps(saved), encoding="utf-8")
-                    data = json.loads(setup_wizard.render_goalie_config(
+                    data = json.loads(system_setup.render_goalie_config(
                         hub, hub, hub, posts_public=[hub / "pub"], posts_private=[hub / "priv"]))
                     # 型が不正な明示の値はそのまま残す（読む側が設定エラーとして全体を保留し、緩まない）。
                     self.assertEqual(data["posts"].get("sources"), expected)
@@ -109,10 +109,10 @@ class SetupWizardTests(unittest.TestCase):
                 self.assertEqual(wizard.posts_changes, {"sources": {"teams": "public"}})
 
     def test_groups_and_feature_choices(self):
-        self.assertEqual(len(setup_wizard.GROUPS), 9)
-        self.assertCountEqual(setup_wizard.ITEMS, setup_wizard.FIELDS.keys())
-        self.assertEqual(setup_wizard.item("today"), "6「Obsidianに出す機能」の3")
-        self.assertEqual(setup_wizard.item("update_source"), "1「保存場所」の5")
+        self.assertEqual(len(system_setup.GROUPS), 9)
+        self.assertCountEqual(system_setup.ITEMS, system_setup.FIELDS.keys())
+        self.assertEqual(system_setup.item("today"), "6「Obsidianに出す機能」の3")
+        self.assertEqual(system_setup.item("update_source"), "1「保存場所」の5")
         options = ("--sync-dir", str(self.sync))
         answers = (edit("posts_sources", "my_DM=public") + edit("posts_sources", "teams=public, mail=private")
                    + edit("posts_copilot", "1") + edit("digest", "2") + [""])
@@ -120,23 +120,23 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("非共有に固定", screen)
         self.assertIn("teams=共有可、mail=非共有", screen)
-        path = self.hub / setup_wizard.GOALIE_CONFIG
-        self.assertEqual(setup_wizard.read_object(path)["posts"]["sources"], {"teams": "public", "mail": "private"})
+        path = self.hub / system_setup.GOALIE_CONFIG
+        self.assertEqual(system_setup.read_object(path)["posts"]["sources"], {"teams": "public", "mail": "private"})
         self.converse([""], *options)   # 選び直さない再実行では登録を変えない
-        data = setup_wizard.read_object(path)
+        data = system_setup.read_object(path)
         self.assertEqual(data["posts"]["sources"], {"teams": "public", "mail": "private"})
         data["feed_triage"]["watch_keywords"] = ["保持"]
         path.write_text(json.dumps(data), encoding="utf-8")
         self.converse(edit("feed", "0") + edit("posts_sources", "0") + [""], *options)
         self.converse([""], *options)
-        data = setup_wizard.read_object(path)
+        data = system_setup.read_object(path)
         self.assertEqual(data["posts"]["sources"], {})
         self.assertIs(data["posts"]["allow_private_copilot"], True)
         self.assertIs(data["knowledge_digest"]["enabled"], True)
         self.assertIs(data["feed_triage"]["enabled"], False)
         self.assertEqual(data["feed_triage"]["watch_keywords"], ["保持"])
         self.converse(edit("digest", "1") + edit("posts_copilot", "0") + [""], *options)
-        data = setup_wizard.read_object(path)
+        data = system_setup.read_object(path)
         self.assertNotIn("enabled", data["knowledge_digest"])
         self.assertIs(data["posts"]["allow_private_copilot"], False)
 
@@ -145,7 +145,7 @@ class SetupWizardTests(unittest.TestCase):
         (clone / ".git").mkdir(parents=True)
         goalie = clone / "tools/goalie"
         goalie.mkdir(parents=True)
-        (goalie / "setup_wizard.py").write_text("#\n", encoding="utf-8")
+        (goalie / "system_setup.py").write_text("#\n", encoding="utf-8")
         (goalie / "auto_update.py").write_text("#\n", encoding="utf-8")
         return clone
 
@@ -153,7 +153,7 @@ class SetupWizardTests(unittest.TestCase):
         clone = self.fake_clone()
         options = ("--sync-dir", str(self.sync))
         _, screen, _ = self.confirm_screen(*options)
-        self.assertIn(f"更新元 {setup_wizard.REPO.as_posix()}", screen)
+        self.assertIn(f"更新元 {system_setup.REPO.as_posix()}", screen)
         self.assertNotIn("update_source", screen)
 
         code, screen, _ = self.converse(edit("update_source", str(clone)) + [""], *options)
@@ -179,10 +179,10 @@ class SetupWizardTests(unittest.TestCase):
 
     def test_update_source_is_required_only_when_auto_update_is_on(self):
         options = ("--sync-dir", str(self.sync))
-        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path = self.hub / system_setup.GOALIE_CONFIG
         path.parent.mkdir(parents=True, exist_ok=True)
         # Git の clone ではない配布物（ZIP など）から起動した
-        with patch.object(setup_wizard, "usable_update_source", return_value=False):
+        with patch.object(system_setup, "usable_update_source", return_value=False):
             for config in ({}, {"auto_update": {"enabled": False}}, {"auto_update": "on"}):
                 with self.subTest(config=config):
                     path.write_text(json.dumps(config), encoding="utf-8")
@@ -205,7 +205,7 @@ class SetupWizardTests(unittest.TestCase):
         return confirmed, screen.getvalue(), wizard
 
     def write_intake(self, posts):
-        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path = self.hub / system_setup.GOALIE_CONFIG
         path.parent.mkdir(parents=True, exist_ok=True)
         data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
         data["posts"] = posts
@@ -233,7 +233,7 @@ class SetupWizardTests(unittest.TestCase):
     def test_saving_records_empty_sources_only_after_interactive_confirm(self):
         options = ("--sync-dir", str(self.sync))
         self.invoke("--yes", *options)
-        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path = self.hub / system_setup.GOALIE_CONFIG
         posts = json.loads(path.read_text(encoding="utf-8")).get("posts") or {}
         self.assertNotIn("sources", posts)
         before = path.read_bytes()
@@ -251,7 +251,7 @@ class SetupWizardTests(unittest.TestCase):
     def test_confirm_does_not_overwrite_registered_or_invalid_sources(self):
         options = ("--sync-dir", str(self.sync))
         self.invoke("--yes", *options)
-        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path = self.hub / system_setup.GOALIE_CONFIG
         for sources in ({"mail": "private"}, ["teams"], "teams"):
             with self.subTest(sources=sources):
                 self.write_intake({"sources": sources})
@@ -285,15 +285,15 @@ class SetupWizardTests(unittest.TestCase):
         policy = self.make_workspace_hub()
         options = ("--sync-dir", str(self.sync), "--posts-me", "山田")
         self.invoke("--yes", *options)
-        obsidian = setup_wizard.layout.place(self.hub, "obsidian.json")
+        obsidian = system_setup.layout.place(self.hub, "obsidian.json")
         for path, section, key in ((policy, "discovery", "enabled"), (obsidian, "feed", "events")):
-            data = setup_wizard.read_object(path)
+            data = system_setup.read_object(path)
             data[section][key] = False
             path.write_text(json.dumps(data), encoding="utf-8")
         self.invoke("--yes", *options)
-        self.assertIs(setup_wizard.read_object(policy)["discovery"]["enabled"], False)
-        self.assertIs(setup_wizard.read_object(obsidian)["feed"]["events"], False)
-        config = setup_wizard.read_object(self.hub / setup_wizard.GOALIE_CONFIG)
+        self.assertIs(system_setup.read_object(policy)["discovery"]["enabled"], False)
+        self.assertIs(system_setup.read_object(obsidian)["feed"]["events"], False)
+        config = system_setup.read_object(self.hub / system_setup.GOALIE_CONFIG)
         self.assertIs(config["feed_triage"]["enabled"], False)
         self.assertNotIn("sources", config["posts"])
         self.assertNotIn("allow_private_copilot", config["posts"])
@@ -347,6 +347,52 @@ class SetupWizardTests(unittest.TestCase):
         missing = object()
         return {path: data for path, data in self.files().items() if self.baseline.get(path, missing) != data}
 
+    def run_deployed(self, *options, check=True):
+        """配置したコピーの側からウィザードを動かす。"""
+        cli = self.root / "tools/goalie/test/wizard_options.py"
+        cli.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(WIZARD_CLI, cli)
+        return subprocess.run(
+            [sys.executable, "-B", str(cli), "--root-dir", str(self.root), "--hub", str(self.hub), *options],
+            stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", check=check,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+
+    def test_deployed_copy_changes_settings_without_touching_installed_files(self):
+        self.run_wizard("--sync-dir", str(self.sync))
+        installed = self.root / "tools/goalie"
+        for name in system_setup.DAG_TEMPLATE_FILES:
+            self.assertEqual((installed / "dags" / name).read_bytes(), (WIZARD.parent / "dags" / name).read_bytes())
+        before = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
+        # clone には無い手元の変更。配置した側からは、スキルを書き換えない。
+        skill = self.home / ".copilot/skills/ltm-use/SKILL.md"
+        skill.write_text("手元の変更\n", encoding="utf-8")
+        moved = self.root / "別の成果物"
+        result = self.run_deployed("--yes", "--artifact-dir", str(moved))
+        self.assertIn("設定だけを行います", result.stdout)
+        self.assertNotIn("見つかりません（", result.stdout)
+        self.assertIn("- [x] 12. スキルの設定", result.stdout)
+        self.assertEqual(skill.read_text(encoding="utf-8"), "手元の変更\n")
+        self.assertFalse((self.home / ".copilot/skill-backups").exists())
+        after = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
+        self.assertEqual(after, {**before, "artifacts": str(moved)})
+        # 配置した側の雛形だけで、生成物との差分を調べられる。
+        drift = subprocess.run([sys.executable, "-B", str(installed / "goalie.py"), "system", "drift", "--dir", str(self.hub)],
+                               capture_output=True, encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+        self.assertIn("一致 Dagu YAML（依頼の巡回）", drift.stdout, drift.stderr)
+
+    def test_deployed_copy_points_to_the_clone_when_files_are_missing(self):
+        self.run_wizard()
+        shutil.rmtree(self.home / ".copilot/skills/ltm-use")
+        result = self.run_deployed("--yes", check=False)
+        self.assertIn("スキルが入っていません", result.stdout)
+        self.assertIn("リポジトリの clone で python tools/goalie/goalie.py system setup", result.stdout)
+
+    def test_deployed_copy_does_not_offer_skill_choices(self):
+        with patch.object(system_setup, "deployed_copy", return_value=True):
+            _, screen, wizard = self.converse(["8", "9", "q"])
+        self.assertEqual(screen.count("スキルを追加・更新するときは"), 2)
+        self.assertEqual((wizard.external_skills, wizard.local_skills), ([], []))
+
     def test_failed_copy_can_be_retried(self):
         source = self.root / "source"
         destination = self.root / "destination"
@@ -356,10 +402,10 @@ class SetupWizardTests(unittest.TestCase):
             output.write(b"partial")
             raise OSError("write failed")
 
-        with patch.object(setup_wizard.shutil, "copyfileobj", side_effect=interrupted):
+        with patch.object(system_setup.shutil, "copyfileobj", side_effect=interrupted):
             with self.assertRaises(OSError):
-                setup_wizard.copy_missing(source, destination)
-        self.assertTrue(setup_wizard.copy_missing(source, destination))
+                system_setup.copy_missing(source, destination)
+        self.assertTrue(system_setup.copy_missing(source, destination))
         self.assertEqual(destination.read_bytes(), b"complete")
 
     def test_failed_dag_write_can_be_retried_at_the_same_path(self):
@@ -387,18 +433,18 @@ class SetupWizardTests(unittest.TestCase):
 
         with patch.object(Path, "open", interrupted):
             with self.assertRaisesRegex(OSError, "write failed"):
-                setup_wizard.write_generated(destination, content)
-        self.assertEqual(setup_wizard.write_generated(destination, content), destination)
+                system_setup.write_generated(destination, content)
+        self.assertEqual(system_setup.write_generated(destination, content), destination)
         self.assertEqual(destination.read_text(encoding="utf-8"), content)
         self.assertFalse(destination.with_name(destination.name + ".new").exists())
 
     def test_windows_recommendation_and_pyz_dag(self):
-        self.assertEqual(setup_wizard.recommended_root(True).as_posix(), "C:/work")
-        self.assertEqual(setup_wizard.recommended_root(False), Path.home() / "work")
+        self.assertEqual(system_setup.recommended_root(True).as_posix(), "C:/work")
+        self.assertEqual(system_setup.recommended_root(False), Path.home() / "work")
         pyz = self.root / "tools/change-watch/change-watch.pyz"
         python = self.root / "Python with space/python.exe"
         goalie = self.root / "tools/goalie/goalie.py"
-        template = setup_wizard.render_dag(self.hub, self.sync, self.root, self.root, pyz, goalie, python)
+        template = system_setup.render_dag(self.hub, self.sync, self.root, self.root, pyz, goalie, python)
         dag = yaml.safe_load(template)
         steps = {step["name"]: step["with"] for step in dag["steps"]}
         for name in ("get", "check", "submit", "record-invalid", "commit"):
@@ -407,7 +453,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(steps["run"]["command"], python.as_posix())
         self.assertNotIn("worker", steps)
         self.assertEqual(dag["env"][0]["TEAMS_BRIDGE_GOALIE_JOB"], goalie.as_posix())
-        batch = yaml.safe_load(setup_wizard.render_batch_dag(self.hub, goalie, python))
+        batch = yaml.safe_load(system_setup.render_batch_dag(self.hub, goalie, python))
         self.assertEqual(batch["steps"][0]["with"]["command"], python.as_posix())
         self.assertEqual(batch["steps"][0]["with"]["args"], ["${TEAMS_BRIDGE_GOALIE_JOB}", "batch", "--dir",
                                                               self.hub.as_posix()])
@@ -435,14 +481,14 @@ class SetupWizardTests(unittest.TestCase):
         self.assertTrue((root / "artifacts").is_dir())
         self.assertTrue((root / "routines/.statemachine").is_dir())
         self.assertFalse((root / "routines/.goalie").exists())
-        for folder in setup_wizard.SYNC_DIRS:
+        for folder in system_setup.SYNC_DIRS:
             self.assertTrue((root / "sync" / folder).is_dir())
             self.assertIn((root / "sync" / folder).as_posix(), report)
         box = root / "hub/.copilot-jobs"
         routing = json.loads((box / "targets.json").read_text(encoding="utf-8"))["auto_routing"]
         self.assertEqual(routing["roots"], [str(root)])
         self.assertEqual(routing["statemachines"], str(root / "routines/.statemachine"))
-        for module in setup_wizard.GOALIE_MODULES:
+        for module in system_setup.GOALIE_MODULES:
             self.assertTrue((root / "tools/goalie" / module).is_file())
         installed = root / "tools/goalie"
         spec = WIZARD.parent / "setup_assets/posts-format.md"
@@ -537,22 +583,22 @@ class SetupWizardTests(unittest.TestCase):
 
     def register_sources(self, sources=None):
         """本人が goalie.json の posts.sources に共有の上限を書いたことを模す（ウィザードは書かない）。"""
-        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path = self.hub / system_setup.GOALIE_CONFIG
         data = json.loads(path.read_text(encoding="utf-8"))
         data.setdefault("posts", {})["sources"] = dict(fixtures.SHARED_SOURCES if sources is None else sources)
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     def today_config(self):
-        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path = self.hub / system_setup.GOALIE_CONFIG
         return path, json.loads(path.read_text(encoding="utf-8")).get("today_pilot")
 
     def test_today_switch_rejects_linked_config_directory(self):
-        wizard = setup_wizard.Wizard()
+        wizard = system_setup.Wizard()
         wizard.hub = self.hub
         wizard.generated = {}
         wizard.sources["today"] = "指定"
         wizard.today_block = {"today_pilot": {"enabled": False}}
-        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path = self.hub / system_setup.GOALIE_CONFIG
         path.parent.parent.mkdir(parents=True)
         try:
             path.parent.symlink_to(self.vault, target_is_directory=True)
@@ -564,19 +610,19 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(path.read_text(encoding="utf-8"), "{}")
 
     def test_today_explicit_on_replaces_numeric_flag(self):
-        wizard = setup_wizard.Wizard(setup_wizard.Options(today="on"))
+        wizard = system_setup.Wizard(system_setup.Options(today="on"))
         wizard.hub = self.hub
         wizard.generated = {}
-        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path = self.hub / system_setup.GOALIE_CONFIG
         path.parent.mkdir(parents=True)
-        path.write_text(json.dumps({"today_pilot": {**setup_wizard.TODAY_DEFAULTS, "enabled": 1}}),
+        path.write_text(json.dumps({"today_pilot": {**system_setup.TODAY_DEFAULTS, "enabled": 1}}),
                         encoding="utf-8")
         wizard.today, wizard.today_block = wizard.resolve_today()
         wizard.apply_today()
         self.assertIs(self.today_config()[1]["enabled"], True)
 
     def test_regression_malformed_saved_today_mode(self):
-        wizard = setup_wizard.Wizard()
+        wizard = system_setup.Wizard()
         wizard.hub = self.hub
         wizard.settings = {"today_pilot": []}
         self.assertEqual(wizard.resolve_today()[0], "off")
@@ -594,7 +640,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("today_pilot.enabled を false", output)
         self.assertNotIn("既存フック ", output)
         # ウィザードはソースの共有の上限を書かない（未登録は非共有）。共有にするのは本人の明示の登録だけ。
-        self.assertNotIn("sources", json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))["posts"])
+        self.assertNotIn("sources", json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8"))["posts"])
         self.register_sources()
         # 集約マークダウンの投稿が、書いた設定のまま候補の材料になる。
         fixtures.post_file(aggregated, "mail/inbox/m1.md", id="m1", source="mail", scope="inbox", title="見積りの件",
@@ -634,7 +680,7 @@ class SetupWizardTests(unittest.TestCase):
         path, _ = self.today_config()
         config = json.loads(path.read_text(encoding="utf-8"))
         del config["today_pilot"]
-        path.write_text(setup_wizard.json_text(config), encoding="utf-8")
+        path.write_text(system_setup.json_text(config), encoding="utf-8")
         self.invoke("--yes")
         self.assertIsNone(self.today_config()[1])
 
@@ -708,10 +754,10 @@ class SetupWizardTests(unittest.TestCase):
         import stages
         options = ("--sync-dir", str(self.sync))
         self.converse([""], *options)
-        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path = self.hub / system_setup.GOALIE_CONFIG
         for disabled in (False, True):
             with self.subTest(triage_disabled=disabled):
-                data = setup_wizard.read_object(path)
+                data = system_setup.read_object(path)
                 if disabled:
                     data["feed_triage"]["enabled"] = False   # 一覧は使うが、振り分けだけ手で止めた
                 path.write_text(json.dumps(data), encoding="utf-8")
@@ -799,7 +845,7 @@ class SetupWizardTests(unittest.TestCase):
         for key in ("goalie_path_mode", "change_watch_path_mode", "workspace"):
             self.assertNotIn(key, settings)
         # 以前の「ワークスペースにしない」も使わない。
-        self.assertTrue(setup_wizard.is_workspace(self.hub))
+        self.assertTrue(system_setup.is_workspace(self.hub))
         dag = yaml.safe_load(self.dag.read_text(encoding="utf-8"))
         self.assertEqual(dag["env"][0]["TEAMS_BRIDGE_GOALIE_JOB"], goalie.as_posix())
 
@@ -808,7 +854,7 @@ class SetupWizardTests(unittest.TestCase):
         crlf = self.dag.read_text(encoding="utf-8").replace("\n", "\r\n")
         self.dag.write_bytes(crlf.encode("utf-8"))
         self.assertIn("Dagu 設定（済）", self.invoke("--check"))
-        self.assertEqual(setup_wizard.write_generated(self.dag, crlf), self.dag)
+        self.assertEqual(system_setup.write_generated(self.dag, crlf), self.dag)
         self.assertIn("Dagu 設定（済）", self.invoke("--yes"))
         self.assertEqual(self.dag.read_bytes(), crlf.encode("utf-8"))
         self.assertFalse(self.dag.with_name("agent-cycle.yaml.new").exists())
@@ -831,10 +877,10 @@ class SetupWizardTests(unittest.TestCase):
                 if is_workspace:
                     workspace.touch()
                 # DAG はハブの種類によらず同じ。どの段を動かすかは goalie run がハブと設定を見て決める。
-                dag = setup_wizard.render_dag(self.hub, self.sync, self.root, self.root, self.root)
+                dag = system_setup.render_dag(self.hub, self.sync, self.root, self.root, self.root)
                 names = [step["name"] for step in yaml.safe_load(dag)["steps"]]
                 self.assertEqual(names[-1], "run")
-                config = json.loads(setup_wizard.render_goalie_config(self.hub, self.sync, self.root))
+                config = json.loads(system_setup.render_goalie_config(self.hub, self.sync, self.root))
                 self.assertEqual("harvest" in config, proposals)
                 self.assertEqual(config["run"]["outbox"], (self.sync / "outbox").as_posix())
                 self.assertEqual(config["run"]["proposal_inbox"], (self.sync / "proposal-inbox").as_posix())
@@ -855,7 +901,7 @@ class SetupWizardTests(unittest.TestCase):
         edited.write_text("y: 1\n", encoding="utf-8")
         state = json.loads(self.state.read_text(encoding="utf-8"))
         for path in [old, *extra]:
-            state["generated"][str(path)] = setup_wizard.content_digest("x: 1\n")
+            state["generated"][str(path)] = system_setup.content_digest("x: 1\n")
         self.state.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
         output = self.invoke("--check")
         self.assertIn("旧設定・旧経路の点検と削除", output)
@@ -868,22 +914,22 @@ class SetupWizardTests(unittest.TestCase):
     def test_dag_rejects_templates_without_their_steps(self):
         for name, step, render in (
                 ("agent-cycle.example.yaml", "run",
-                 lambda: setup_wizard.render_dag(self.hub, self.sync, self.root, self.root, self.root)),
-                ("agent-batch.example.yaml", "batch", lambda: setup_wizard.render_batch_dag(self.hub))):
+                 lambda: system_setup.render_dag(self.hub, self.sync, self.root, self.root, self.root)),
+                ("agent-batch.example.yaml", "batch", lambda: system_setup.render_batch_dag(self.hub))):
             with self.subTest(name=name):
-                template = (setup_wizard.DAG_TEMPLATES / name).read_text(encoding="utf-8")
+                template = (system_setup.DAG_TEMPLATES / name).read_text(encoding="utf-8")
                 (self.root / name).write_text(template.replace(f"  - name: {step}\n", "  - name: other\n"),
                                               encoding="utf-8")
-                with patch.object(setup_wizard, "DAG_TEMPLATES", self.root):
+                with patch.object(system_setup, "DAG_TEMPLATES", self.root):
                     with self.assertRaisesRegex(ValueError, f"{step} ステップがありません"):
                         render()
 
     def test_dag_template_lives_in_goalie_folder(self):
-        template = setup_wizard.DAG_TEMPLATES / "agent-cycle.example.yaml"
+        template = system_setup.DAG_TEMPLATES / "agent-cycle.example.yaml"
         self.assertTrue(template.is_file())
         self.assertTrue(template.resolve().is_relative_to(WIZARD.parent))
         # ウィザードは goalie フォルダ内の雛形だけを読む（docs への参照が無いことは別のテストで確かめる）。
-        rendered = setup_wizard.render_dag(
+        rendered = system_setup.render_dag(
             self.hub, self.sync, self.root / "artifacts", self.root / "change-watch.yaml",
             self.root / "change-watch", python=Path(sys.executable),
         )
@@ -911,16 +957,16 @@ class SetupWizardTests(unittest.TestCase):
     def make_wizard(self, *options):
         # 初期値を組み立ててウィザードを作る（起動直後のメニューは test_start_menu_* で確かめる）。
         # 端末の有無は呼び出し側で差し替える。
-        return setup_wizard.Wizard(wizard_options.parse(options))
+        return system_setup.Wizard(wizard_options.parse(options))
 
     def converse(self, answers, *options, libraries=(), dagu=None, clipboard=True):
         # 端末での対話を再現し、(終了コード, 画面, ウィザード) を返す。
         screen = io.StringIO()
         with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)), \
                 patch("builtins.input", side_effect=answers) as prompt, \
-                patch.object(setup_wizard, "detect_sync_folders", return_value=list(libraries)), \
-                patch.object(setup_wizard, "detect_dagu_dags", return_value=dagu), \
-                patch.object(setup_wizard, "copy_to_clipboard", return_value=clipboard), redirect_stdout(screen):
+                patch.object(system_setup, "detect_sync_folders", return_value=list(libraries)), \
+                patch.object(system_setup, "detect_dagu_dags", return_value=dagu), \
+                patch.object(system_setup, "copy_to_clipboard", return_value=clipboard), redirect_stdout(screen):
             wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub, *options)
             code = wizard.run()
         self.assertEqual(prompt.call_count, len(answers))
@@ -951,10 +997,10 @@ class SetupWizardTests(unittest.TestCase):
     def test_quit_and_invalid_answers_change_nothing(self):
         library = self.library()
         before = self.snapshot()
-        code, screen, _ = self.converse([str(len(setup_wizard.GROUPS) + 1), "6", "1", "5", "", "2", "1", "7", "q"], libraries=[library],
+        code, screen, _ = self.converse([str(len(system_setup.GROUPS) + 1), "6", "1", "5", "", "2", "1", "7", "q"], libraries=[library],
                                         dagu=self.root / "live")
         self.assertEqual(code, 130)
-        self.assertIn(f"1 から {len(setup_wizard.GROUPS)} の番号", screen)
+        self.assertIn(f"1 から {len(system_setup.GROUPS)} の番号", screen)
         self.assertIn("1 か 0 を入力してください", screen)
         self.assertIn("表示された番号かパス", screen)
         self.assertEqual(self.snapshot(), before)
@@ -1046,7 +1092,7 @@ class SetupWizardTests(unittest.TestCase):
 
     def test_picked_root_moves_the_default_hub(self):
         other = self.root / "other root"
-        with patch.object(setup_wizard, "recommended_root", return_value=self.root / "default"):
+        with patch.object(system_setup, "recommended_root", return_value=self.root / "default"):
             screen = io.StringIO()
             with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)), redirect_stdout(screen), \
                     patch("builtins.input", side_effect=edit("root_dir", f'"{other}"') + [""]):
@@ -1062,8 +1108,8 @@ class SetupWizardTests(unittest.TestCase):
             screen = io.StringIO()
             with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: False)), redirect_stdout(screen), \
                     patch("builtins.input", side_effect=AssertionError("待ってはいけない")), \
-                    patch.object(setup_wizard, "detect_sync_folders", return_value=[library]), \
-                    patch.object(setup_wizard, "detect_dagu_dags", return_value=dags):
+                    patch.object(system_setup, "detect_sync_folders", return_value=[library]), \
+                    patch.object(system_setup, "detect_dagu_dags", return_value=dags):
                 wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub, *options)
                 self.assertEqual(wizard.run(), 0)
             self.assertFalse(dags.exists())
@@ -1071,18 +1117,18 @@ class SetupWizardTests(unittest.TestCase):
 
     def test_sync_detection_prefers_a_single_prepared_library(self):
         ready, plain = self.library(), self.library("Plain", False)
-        self.assertEqual(setup_wizard.default_sync_folder([plain, ready]), ready)
-        self.assertEqual(setup_wizard.default_sync_folder([plain]), plain)
-        self.assertIsNone(setup_wizard.default_sync_folder([]))
-        self.assertIsNone(setup_wizard.default_sync_folder([ready, self.library("Second")]))
+        self.assertEqual(system_setup.default_sync_folder([plain, ready]), ready)
+        self.assertEqual(system_setup.default_sync_folder([plain]), plain)
+        self.assertIsNone(system_setup.default_sync_folder([]))
+        self.assertIsNone(system_setup.default_sync_folder([ready, self.library("Second")]))
         shared = self.home / "Library/CloudStorage/OneDrive-SharedLibraries-Example/Muse"
         shared.mkdir(parents=True)
         (shared.parent / ".hidden").mkdir()
         (shared.parents[1] / "OneDrive-Personal/Documents").mkdir(parents=True)
         with patch.object(sys, "platform", "darwin"):
-            self.assertEqual(setup_wizard.detect_sync_folders(self.home), [shared])
+            self.assertEqual(system_setup.detect_sync_folders(self.home), [shared])
         with patch.object(sys, "platform", "linux"):
-            self.assertEqual(setup_wizard.detect_sync_folders(self.home), [])
+            self.assertEqual(system_setup.detect_sync_folders(self.home), [])
 
     def test_windows_libraries_skip_personal_onedrive(self):
         entries = {
@@ -1111,9 +1157,9 @@ class SetupWizardTests(unittest.TestCase):
             QueryInfoKey=lambda _: (len(entries), 0, 0), EnumKey=lambda _, index: list(entries)[index],
         )
         with patch.dict(sys.modules, {"winreg": registry}):
-            self.assertEqual(setup_wizard.onedrive_libraries(), ["C:/Users/you/Example Org/Muse"])
+            self.assertEqual(system_setup.onedrive_libraries(), ["C:/Users/you/Example Org/Muse"])
             registry.OpenKey = lambda *_: (_ for _ in ()).throw(FileNotFoundError())
-            self.assertEqual(setup_wizard.onedrive_libraries(), [])
+            self.assertEqual(system_setup.onedrive_libraries(), [])
 
     def test_dagu_reports_its_own_dag_folder(self):
         dags = self.root / "my dags"
@@ -1121,12 +1167,12 @@ class SetupWizardTests(unittest.TestCase):
         for code, text, expected in ((0, output, dags), (1, output, None), (0, "unknown", None),
                                      (0, "DAGs directory:   relative\n", None)):
             with self.subTest(code=code, text=text), \
-                    patch.object(setup_wizard.shutil, "which", return_value="dagu"), \
-                    patch.object(setup_wizard.subprocess, "run",
+                    patch.object(system_setup.shutil, "which", return_value="dagu"), \
+                    patch.object(system_setup.subprocess, "run",
                                  return_value=SimpleNamespace(returncode=code, stdout=text)):
-                self.assertEqual(setup_wizard.detect_dagu_dags(), expected)
-        with patch.object(setup_wizard.shutil, "which", return_value=None):
-            self.assertIsNone(setup_wizard.detect_dagu_dags())
+                self.assertEqual(system_setup.detect_dagu_dags(), expected)
+        with patch.object(system_setup.shutil, "which", return_value=None):
+            self.assertIsNone(system_setup.detect_dagu_dags())
 
     def test_diagnosis_shows_only_problems(self):
         wizard = self.make_wizard("--yes")
@@ -1148,15 +1194,15 @@ class SetupWizardTests(unittest.TestCase):
     def test_missing_tool_sources_are_reported_with_guidance(self):
         missing = self.root / "missing/install.py"
         with self.assertRaisesRegex(ValueError, "change-watch のインストーラーが見つかりません") as caught:
-            setup_wizard.require_sources(
+            system_setup.require_sources(
                 "change-watch のインストーラー", (missing,), "--change-watch-path で指定してください。")
         self.assertIn(missing.as_posix(), str(caught.exception))
         self.assertIn("--change-watch-path", str(caught.exception))
-        setup_wizard.require_sources("ある", (WIZARD,), "")
+        system_setup.require_sources("ある", (WIZARD,), "")
         wizard = self.make_wizard("--yes")
         wizard.root = self.root
         bridge = self.root / "missing/teams_bridge.py"
-        with patch.object(setup_wizard, "BRIDGE", bridge), redirect_stdout(io.StringIO()):
+        with patch.object(system_setup, "BRIDGE", bridge), redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(ValueError, "プラグイン（Teams 依頼の受付）が見つかりません"):
                 wizard.watch_config_setup()
         self.assertFalse((self.root / "change-watch").exists())
@@ -1164,8 +1210,8 @@ class SetupWizardTests(unittest.TestCase):
     def test_prerequisites_report_missing_modules(self):
         names = ("job_token.py", "route_sync.py", "discovery.py", "routines.py")
         (self.root / "runner.py").touch()
-        wizard = setup_wizard.Wizard(SimpleNamespace(check=True))
-        with patch.object(setup_wizard, "HERE", self.root), patch.object(wizard, "note") as note:
+        wizard = system_setup.Wizard(SimpleNamespace(check=True))
+        with patch.object(system_setup, "HERE", self.root), patch.object(wizard, "note") as note:
             self.assertEqual(wizard.prerequisites(), "要確認")
         self.assertTrue(wizard.failed)
         for name in names:
@@ -1180,7 +1226,7 @@ class SetupWizardTests(unittest.TestCase):
             "machines": [{"path": str(store / "legacy-machine")}],
         }
         (self.box / "routing-index.json").write_text(json.dumps(index), encoding="utf-8")
-        wizard = setup_wizard.Wizard(SimpleNamespace(check=True))
+        wizard = system_setup.Wizard(SimpleNamespace(check=True))
         wizard.box = self.box
         wizard.root = self.root
         policy = wizard.routine_policy(self.root / "routines")
@@ -1191,11 +1237,11 @@ class SetupWizardTests(unittest.TestCase):
     def test_skill_defaults_include_kiro_when_present_and_keep_existing_configuration(self):
         custom = self.root / "Kiro home"
         with patch.object(shutil, "which", return_value=None):
-            self.assertEqual(setup_wizard.skill_homes(self.home), {"copilot": self.home / ".copilot"})
+            self.assertEqual(system_setup.skill_homes(self.home), {"copilot": self.home / ".copilot"})
         with patch.object(shutil, "which", side_effect=lambda name: name if name == "kiro-cli" else None):
-            self.assertEqual(setup_wizard.skill_homes(self.home)["kiro"], self.home / ".kiro")
+            self.assertEqual(system_setup.skill_homes(self.home)["kiro"], self.home / ".kiro")
         with patch.dict(os.environ, {"KIRO_HOME": str(custom)}):
-            wizard = setup_wizard.Wizard(setup_wizard.Options(root_dir=str(self.root), hub=str(self.hub)))
+            wizard = system_setup.Wizard(system_setup.Options(root_dir=str(self.root), hub=str(self.hub)))
         wizard.resolve_settings()
         wizard.runner = runner
         self.assertEqual(wizard.install_skills(), "済")
@@ -1205,7 +1251,7 @@ class SetupWizardTests(unittest.TestCase):
         official = {"obsidian-markdown", "obsidian-bases", "json-canvas", "obsidian-cli",
                     "obsidian-headless", "defuddle", "knap"}
         self.assertTrue(official.issubset(wizard.external_skills))
-        self.assertNotIn("local_obsidian", setup_wizard.FIELDS)
+        self.assertNotIn("local_obsidian", system_setup.FIELDS)
         self.assertIn("graphify", wizard.external_skills)
         self.assertIn("playwright-cli", wizard.external_skills)
         for name, module, function in (("git-skill-manager", "registry", "_agent_home"),
@@ -1224,7 +1270,7 @@ class SetupWizardTests(unittest.TestCase):
             self.assertIn("obsidian-use", local)
             self.assertTrue(official.isdisjoint(local))
             registry = home / "skill-registry.json"
-            data = setup_wizard.read_object(registry)
+            data = system_setup.read_object(registry)
             data["skill_configs"]["persona-use"]["persona_home"] = "my-custom-location"
             data["extra"] = 123
             original = json.dumps(data).encode()
@@ -1262,8 +1308,8 @@ for name in sys.argv[5:]:
         group, drawio, _ = edit("drawio")
         choices = ", ".join(edit(key)[1] for key in ("drawio", "yomiyasu", "obsidian-bases", "drawio"))
         answers = [group, f"{drawio},99", choices, edit("graphify")[1], edit("graphify")[1], ""]
-        with patch.object(setup_wizard, "SKILL_INSTALLER", installer), \
-                patch.object(setup_wizard, "skill_homes", return_value={"copilot": self.home / ".copilot"}):
+        with patch.object(system_setup, "SKILL_INSTALLER", installer), \
+                patch.object(system_setup, "skill_homes", return_value={"copilot": self.home / ".copilot"}):
             code, screen, wizard = self.converse(answers + [""])
         self.assertEqual(code, 0, screen)
         self.assertIn("表示された番号を入力してください", screen)
@@ -1277,13 +1323,13 @@ for name in sys.argv[5:]:
         with patch.object(subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
             self.assertEqual(wizard.install_external_skills(), "済")
             run.assert_called_once()
-        self.assertNotIn("rtk", setup_wizard.EXTERNAL_SKILLS)
-        self.assertNotIn("ponytail", setup_wizard.EXTERNAL_SKILLS)
+        self.assertNotIn("rtk", system_setup.EXTERNAL_SKILLS)
+        self.assertNotIn("ponytail", system_setup.EXTERNAL_SKILLS)
 
     def test_external_skills_preview_and_cancel_do_not_run_installer(self):
         answers = edit("drawio")
         before = self.snapshot()
-        with patch.object(setup_wizard, "SKILL_INSTALLER", self.root / "missing.py"):
+        with patch.object(system_setup, "SKILL_INSTALLER", self.root / "missing.py"):
             code, _, _ = self.converse(answers + ["q"])
             self.assertEqual(code, 130)
             _, screen, _ = self.converse(answers + [""], "--check")
@@ -1291,7 +1337,7 @@ for name in sys.argv[5:]:
         self.assertEqual(self.snapshot(), before)
 
     def test_external_skills_can_be_disabled_for_offline_setup(self):
-        wizard = setup_wizard.Wizard(setup_wizard.Options(root_dir=str(self.root), hub=str(self.hub)))
+        wizard = system_setup.Wizard(system_setup.Options(root_dir=str(self.root), hub=str(self.hub)))
         before = self.snapshot()
         screen = io.StringIO()
         with patch("builtins.input", side_effect=["8", "0", "", ""]), redirect_stdout(screen):
@@ -1360,8 +1406,8 @@ for name in sys.argv[5:]:
             (source / "SKILL.md").write_bytes(version)
             git("add", ".")
             git("commit", "-m", "version")
-        wizard = setup_wizard.Wizard()
-        with patch.object(setup_wizard, "skill_history", wraps=setup_wizard.skill_history) as history:
+        wizard = system_setup.Wizard()
+        with patch.object(system_setup, "skill_history", wraps=system_setup.skill_history) as history:
             for ending in (b"\n", b"\r\n", b"\r"):
                 (target / "SKILL.md").write_bytes(b"old\ntext\n".replace(b"\n", ending))
                 self.assertFalse(wizard.copy_skill(source, target))
@@ -1379,7 +1425,7 @@ for name in sys.argv[5:]:
         (source / "scripts/run.py").write_bytes(b"new")
         edited = target / "scripts/run.py"
         edited.write_bytes(b"edited\r\n")
-        wizard = setup_wizard.Wizard()
+        wizard = system_setup.Wizard()
         wizard.read_only = True
         with patch.object(subprocess, "run") as run:
             self.assertFalse(wizard.copy_skill(source, target))
@@ -1387,7 +1433,7 @@ for name in sys.argv[5:]:
         self.assertFalse(backups.exists())
         self.assertEqual(edited.read_bytes(), b"edited\r\n")
         wizard.read_only = False
-        replace = setup_wizard.replace_copy
+        replace = system_setup.replace_copy
 
         def check_backup(item, path):
             saved, = (backups / "sample/scripts").glob("run.py.*.bak")
@@ -1395,7 +1441,7 @@ for name in sys.argv[5:]:
             replace(item, path)
 
         with patch.object(subprocess, "run", side_effect=FileNotFoundError), \
-                patch.object(setup_wizard, "replace_copy", side_effect=check_backup):
+                patch.object(system_setup, "replace_copy", side_effect=check_backup):
             for _ in range(2):
                 edited.write_bytes(b"edited\r\n")
                 wizard.copy_skill(source, target)
@@ -1414,7 +1460,7 @@ for name in sys.argv[5:]:
         backups = agent / "skill-backups"
         backups.write_bytes(b"blocked")
         screen = io.StringIO()
-        with patch.object(setup_wizard, "skill_history", return_value=set()), redirect_stdout(screen):
+        with patch.object(system_setup, "skill_history", return_value=set()), redirect_stdout(screen):
             self.assertEqual(wizard.install_skills(), "要確認")
             self.assertEqual(manifest.read_bytes(), b"edited")
             self.assertTrue((folder / "scripts/registry.py").is_file())
@@ -1443,7 +1489,7 @@ for name in sys.argv[5:]:
         self.assertEqual(self.snapshot(), before)
         wizard.read_only = False
         self.assertEqual(wizard.install_skills(), "済")
-        self.assertEqual(setup_wizard.read_object(lock), {"obsidian-bases": {}, "drawio": {}})
+        self.assertEqual(system_setup.read_object(lock), {"obsidian-bases": {}, "drawio": {}})
         skills = self.home / ".copilot/skills"
         for name in ("git-skill-manager", "skill-selector", "agentic-search", "grill-with-docs", "obsidian-use"):
             self.assertTrue((skills / name / "SKILL.md").is_file(), name)
@@ -1481,7 +1527,7 @@ for name in sys.argv[5:]:
         self.assertIn("スキルのインストール・更新（済）", report)
         self.assertFalse((knowledge / "persona").exists())
         self.assertTrue((self.vault / "llm-wiki/private/persona").is_dir())
-        for name in setup_wizard.WIKI_DIRS:
+        for name in system_setup.WIKI_DIRS:
             self.assertTrue((self.vault / "llm-wiki" / name).is_dir())
         for agent in (".copilot", ".kiro"):
             with self.subTest(agent=agent):
@@ -1494,7 +1540,7 @@ for name in sys.argv[5:]:
                                   "commit-pr-writer", "doc-drift-detector", "codd-gate", "tacit-knowledge"}
                 self.assertEqual({path.name for path in skills.iterdir()}, expected_names)
                 for name in expected_names:
-                    original = setup_wizard.REPO / ".github/skills" / name
+                    original = system_setup.REPO / ".github/skills" / name
                     self.assertEqual((skills / name / "SKILL.md").read_bytes(), (original / "SKILL.md").read_bytes())
                 for name in ("ltm-use", "wiki-use"):
                     self.assertTrue((skills / name / "scripts/knowledge_store.py").is_file())
@@ -1533,7 +1579,7 @@ for name in sys.argv[5:]:
             registries.append((registry, registry.stat().st_mtime_ns))
             for relative in ("persona-use/SKILL.md", "ltm-use/scripts/recall_memory.py"):
                 self.assertEqual((agent_home / "skills" / relative).read_bytes(),
-                                 (setup_wizard.REPO / ".github/skills" / relative).read_bytes())
+                                 (system_setup.REPO / ".github/skills" / relative).read_bytes())
             self.assertEqual((agent_home / "skills/persona-use/settings.json").read_bytes(), b"custom settings")
             self.assertTrue((agent_home / "skills/wiki-use/scripts/knowledge_store.py").is_file())
         self.invoke("--yes")
@@ -1629,7 +1675,7 @@ for name in sys.argv[5:]:
         self.assertEqual(self.snapshot(), snapshot)
 
         self.invoke("--yes", "--sync-dir", str(self.sync))
-        data = setup_wizard.read_object(self.targets)
+        data = system_setup.read_object(self.targets)
         self.assertEqual(runner.norm(data["targets"]["hub"]["dir"]), runner.norm(self.hub))
         self.assertEqual(data["targets"]["hub"]["mode"], "result")
         self.assertEqual(data["default"], "hub")
@@ -1653,7 +1699,7 @@ for name in sys.argv[5:]:
         manual = {"dir": str(other), "mode": "result", "description": "本人の宛先"}
         self.targets.write_text(json.dumps({"targets": {"other": manual}, "default": "other"}), encoding="utf-8")
         self.invoke("--yes", "--sync-dir", str(self.sync))
-        data = setup_wizard.read_object(self.targets)
+        data = system_setup.read_object(self.targets)
         self.assertEqual(data["targets"]["other"], manual)
         self.assertEqual(data["default"], "other")
         self.assertEqual(data["targets"]["hub"]["mode"], "result")
@@ -1661,11 +1707,11 @@ for name in sys.argv[5:]:
         data["targets"]["hub"] = manual
         self.targets.write_text(json.dumps(data), encoding="utf-8")
         self.invoke("--yes", "--sync-dir", str(self.sync))
-        self.assertEqual(setup_wizard.read_object(self.targets)["targets"]["hub"], manual)
+        self.assertEqual(system_setup.read_object(self.targets)["targets"]["hub"], manual)
 
     def test_no_sync_does_not_enable_teams_target(self):
         self.invoke("--yes")
-        data = setup_wizard.read_object(self.targets)
+        data = system_setup.read_object(self.targets)
         self.assertNotIn("hub", data["targets"])
 
     def test_yes_creates_local_files_and_keeps_manual_targets_on_replay(self):
@@ -1712,7 +1758,7 @@ for name in sys.argv[5:]:
         state = self.home / ("AppData/Local/goalie" if os.name == "nt" else ".local/state/goalie")
         install = self.root / "tools/goalie"
         for relative in ("discipline.py", "setup_assets/discipline/discipline.rules.json", "setup_assets/discipline/discipline.pack.json"):
-            self.assertEqual((install / relative).read_bytes(), (setup_wizard.HERE / relative).read_bytes())
+            self.assertEqual((install / relative).read_bytes(), (system_setup.HERE / relative).read_bytes())
         self.assertFalse((self.root / "tools/hookpack").exists())
         profile = json.loads((state / "profile.json").read_text(encoding="utf-8"))
         self.assertEqual(profile["packs"]["discipline"], {"enabled": True, "mode": "quiet"})
@@ -1884,7 +1930,7 @@ for name in sys.argv[5:]:
         self.assertEqual(self.targets.read_bytes(), before)
 
     def test_intake_places_are_recorded_and_the_markdown_is_not_touched(self):
-        config_path = self.hub / setup_wizard.GOALIE_CONFIG
+        config_path = self.hub / system_setup.GOALIE_CONFIG
         public, private = self.root / "aggregated", self.root / "aggregated-private"
         public.mkdir()
         private.mkdir()
@@ -1993,7 +2039,7 @@ for name in sys.argv[5:]:
         wizard.resolve_settings()
         self.assertEqual(wizard.posts_places, {"posts_public": [], "posts_private": []})
         self.invoke("--feed", "off")
-        self.assertNotIn("posts", json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8")))
+        self.assertNotIn("posts", json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8")))
 
     def make_workspace_hub(self):
         subprocess.run(
@@ -2006,7 +2052,7 @@ for name in sys.argv[5:]:
     def test_goalie_config_follows_the_new_harvest_default(self):
         hub = self.root / "ハブ"
         (hub / ".goalie/config").mkdir(parents=True)
-        path = hub / setup_wizard.GOALIE_CONFIG
+        path = hub / system_setup.GOALIE_CONFIG
         new = {"at": ["06:00", "13:00", "20:00"], "grace_hours": 6}
         # 前の版のウィザードが書いた既定値はそのまま新しい既定へ置き換える。本人が変えた値は残す。
         for saved, expected in (({"at": "08:00", "grace_hours": 6}, new),
@@ -2016,17 +2062,17 @@ for name in sys.argv[5:]:
                                 ({"grace_hours": 2}, dict(new, grace_hours=2))):
             with self.subTest(saved=saved):
                 path.write_text(json.dumps({"schedule": {"harvest": saved}}), encoding="utf-8")
-                config = json.loads(setup_wizard.render_goalie_config(hub, self.sync, self.root / "artifacts"))
+                config = json.loads(system_setup.render_goalie_config(hub, self.sync, self.root / "artifacts"))
                 self.assertEqual(config["schedule"]["harvest"], expected)
 
     def test_goalie_config_never_mixes_every_min_and_at(self):
         hub = self.root / "ハブ"
         (hub / ".goalie/config").mkdir(parents=True)
-        path = hub / setup_wizard.GOALIE_CONFIG
+        path = hub / system_setup.GOALIE_CONFIG
         # 保存済みが時刻なら既定の every_min を足さず、分ごとなら既定の at・grace_hours を足さない。
         path.write_text(json.dumps({"schedule": {"marking": {"at": "09:00"}, "feed_triage": {"at": ["07:00"]},
                                                  "harvest": {"every_min": 30}}}), encoding="utf-8")
-        schedule = json.loads(setup_wizard.render_goalie_config(hub, self.sync, self.root / "artifacts"))["schedule"]
+        schedule = json.loads(system_setup.render_goalie_config(hub, self.sync, self.root / "artifacts"))["schedule"]
         self.assertEqual(schedule["marking"], {"at": "09:00"})
         self.assertEqual(schedule["feed_triage"], {"at": ["07:00"]})
         self.assertEqual(schedule["harvest"], {"every_min": 30})
@@ -2039,7 +2085,7 @@ for name in sys.argv[5:]:
         hub.mkdir()
         (hub / "state.json").write_text("{}", encoding="utf-8")
         public, private = self.root / "aggregated", self.root / "aggregated-private"
-        config = json.loads(setup_wizard.render_goalie_config(
+        config = json.loads(system_setup.render_goalie_config(
             hub, self.sync, self.root / "artifacts", posts_public=[public], posts_private=[private],
             names=["山田 太郎", "@yamada"]))
         self.assertEqual(config["posts"], {
@@ -2052,22 +2098,22 @@ for name in sys.argv[5:]:
             self.assertNotIn(old, config)
         # 目標形式でないハブでは、呼び名があっても印付けはしない。
         (hub / "state.json").unlink()
-        config = json.loads(setup_wizard.render_goalie_config(hub, self.sync, self.root, names=["山田"]))
+        config = json.loads(system_setup.render_goalie_config(hub, self.sync, self.root, names=["山田"]))
         self.assertNotIn("posts", config)
         self.assertNotIn("harvest", config)
-        self.assertEqual(setup_wizard.split_names(["山田, @yamada、山田", " "]), ["山田", "@yamada"])
+        self.assertEqual(system_setup.split_names(["山田, @yamada、山田", " "]), ["山田", "@yamada"])
         for invalid in ("${HOME}", "a\nb"):
             with self.subTest(name=invalid), self.assertRaises(ValueError):
-                setup_wizard.split_names(invalid)
+                system_setup.split_names(invalid)
 
     def test_intake_preserves_manual_sources_and_private_copilot(self):
-        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path = self.hub / system_setup.GOALIE_CONFIG
         path.parent.mkdir(parents=True, exist_ok=True)
         for sources in ({}, {"teams": "private"}, {"mail": "public"}):
             with self.subTest(sources=sources):
                 kept = {"sources": sources, "allow_private_copilot": True}
                 path.write_text(json.dumps({"posts": kept}), encoding="utf-8")
-                config = json.loads(setup_wizard.render_goalie_config(
+                config = json.loads(system_setup.render_goalie_config(
                     self.hub, self.sync, self.root, posts_public=[self.root / "aggregated"]))
                 self.assertEqual(config["posts"]["sources"], sources)
                 self.assertIs(config["posts"]["allow_private_copilot"], True)
@@ -2076,11 +2122,11 @@ for name in sys.argv[5:]:
         policy = self.make_workspace_hub()
         before = policy.read_bytes()
         output = self.invoke("--feed", "off")
-        self.assertIn(f"確認画面の {setup_wizard.item('posts_me')} で本人の呼び名を指定すると動きます", output)
-        self.assertIn(f"確認画面の {setup_wizard.item('posts_public')}・{setup_wizard.item('posts_private')} で指定する",
+        self.assertIn(f"確認画面の {system_setup.item('posts_me')} で本人の呼び名を指定すると動きます", output)
+        self.assertIn(f"確認画面の {system_setup.item('posts_public')}・{system_setup.item('posts_private')} で指定する",
                       output)
         self.assertEqual(sorted(path.name for path in self.dag.parent.glob("*.yaml")), ["agent-batch.yaml", "agent-cycle.yaml"])
-        self.assertNotIn("posts", json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8")))
+        self.assertNotIn("posts", json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8")))
         self.assertEqual(policy.read_bytes(), before)
 
     def test_posts_mark_and_collector_are_configured(self):
@@ -2102,7 +2148,7 @@ for name in sys.argv[5:]:
         output = self.invoke("--yes", *options)
         self.assertIn("Teams・メールの読み込み（済）", output)
         goalie = self.root / "tools/goalie"
-        config = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))
+        config = json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8"))
         self.assertEqual(config["posts"], {
             "public": [public.as_posix()], "private": [private.as_posix()], "me": ["山田 太郎", "@yamada"]})
         for name in ("stages.py", "posts.py", "posts_mark.py"):
@@ -2152,12 +2198,12 @@ for name in sys.argv[5:]:
         drift = subprocess.run(
             [sys.executable, "-B", str(WIZARD.with_name("goalie.py")), "system", "drift", "--dir", str(self.hub)],
             capture_output=True, encoding="utf-8").stdout
-        self.assertIn(f"一致 goalie の設定 ({self.hub / setup_wizard.GOALIE_CONFIG})", drift)
+        self.assertIn(f"一致 goalie の設定 ({self.hub / system_setup.GOALIE_CONFIG})", drift)
 
     def test_legacy_places_overrides_and_empty_sources(self):
         wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
         wizard.resolve_settings()
-        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path = self.hub / system_setup.GOALIE_CONFIG
         path.parent.mkdir(parents=True)
         old = {"public": [str(self.root / "pub")], "private": [str(self.root / "priv")], "me": ["old"]}
         path.write_text(json.dumps({"intake": old}))
@@ -2170,7 +2216,7 @@ for name in sys.argv[5:]:
         path.write_text(json.dumps({"intake": old, "posts": {"sources": {"teams": "public"}}}))
         wizard.record_empty_sources_if_unset()
         self.assertEqual(wizard.posts_changes, {})
-        rendered = setup_wizard.render_goalie_config(self.hub, self.root, self.root,
+        rendered = system_setup.render_goalie_config(self.hub, self.root, self.root,
                                                      posts_public=[self.root / "new"], posts_private=[], names=["A"])
         self.assertEqual(json.loads(rendered)["posts"], {"public": [(self.root / "new").as_posix()],
                          "private": [], "me": ["A"], "sources": {"teams": "private"}, "allow_private_copilot": False})
@@ -2179,7 +2225,7 @@ for name in sys.argv[5:]:
         import posts
         wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
         wizard.resolve_settings()
-        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path = self.hub / system_setup.GOALIE_CONFIG
         path.parent.mkdir(parents=True)
         data = {}
         public, private = str(self.root / "shared"), str(self.root / "private")
@@ -2196,12 +2242,12 @@ for name in sys.argv[5:]:
             os.utime(lock, (1, 1))
             with self.assertRaisesRegex(ValueError, "使用中"):
                 wizard.migrate_post_settings()
-            self.assertEqual(setup_wizard.read_object(path), data)
+            self.assertEqual(system_setup.read_object(path), data)
             self.assertTrue(old.exists())
             self.assertFalse(new.exists())
             lock.unlink()
         wizard.migrate_post_settings()
-        saved = setup_wizard.read_object(path)
+        saved = system_setup.read_object(path)
         self.assertNotIn("intake", saved)
         self.assertEqual(saved["posts"], {"public": [public], "private": [private, "/extra"], "me": ["new", "old"],
                                          "sources": {"teams": "private", "mail": "public"},
@@ -2212,14 +2258,14 @@ for name in sys.argv[5:]:
         for block in ({}, {"sources": {}}):
             path.write_text(json.dumps({"intake": dict(block, public=[public], extra=True)}))
             wizard.migrate_post_settings()
-            self.assertEqual(setup_wizard.read_object(path)["posts"], dict(block, public=[public]))
+            self.assertEqual(system_setup.read_object(path)["posts"], dict(block, public=[public]))
         self.assertEqual((old.read_text(), new.read_text()), ("other", "original"))
 
     def test_mixed_explicit_empty_names_survive_migration(self):
         # 混在 → 移行 → 再生成 → slow_stages まで、明示の空の呼び名（印付けの停止）を保つ。両方向。
         import posts
         import stages
-        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path = self.hub / system_setup.GOALIE_CONFIG
         path.parent.mkdir(parents=True, exist_ok=True)
         public, private = str(self.root / "shared"), str(self.root / "private")
         places = {"public": [public], "private": [private]}
@@ -2232,18 +2278,18 @@ for name in sys.argv[5:]:
                 wizard.resolve_settings()
                 self.assertEqual(wizard.names("posts_me", None), [])
                 wizard.migrate_post_settings()
-                saved = setup_wizard.read_object(path)
+                saved = system_setup.read_object(path)
                 self.assertNotIn("intake", saved)
                 self.assertEqual(saved["posts"]["me"], [])
                 self.assertNotIn("marking", [s[0] for s in stages.slow_stages(self.hub, saved)])
-                rendered = json.loads(setup_wizard.render_goalie_config(
+                rendered = json.loads(system_setup.render_goalie_config(
                     self.hub, self.root, self.root, posts_public=[Path(public)], posts_private=[Path(private)],
                     names=wizard.names("posts_me", None)))
                 self.assertFalse(rendered["posts"].get("me"))
                 self.assertNotIn("marking", [s[0] for s in stages.slow_stages(self.hub, rendered)])
                 # 移行前の混在のまま再生成しても、旧設定を消した後に ["A"] を残さない。
                 path.write_text(json.dumps(data))
-                rendered = json.loads(setup_wizard.render_goalie_config(
+                rendered = json.loads(system_setup.render_goalie_config(
                     self.hub, self.root, self.root, names=wizard.names("posts_me", None)))
                 self.assertNotIn("intake", rendered)
                 self.assertEqual(rendered["posts"]["me"], [])
@@ -2252,7 +2298,7 @@ for name in sys.argv[5:]:
     def test_old_intake_settings_are_not_carried_over(self):
         # 旧の取り込み（アダプタ・原文の保管・片付け）の設定は引き継がない。置き場所は選び直す。
         self.invoke("--yes")
-        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path = self.hub / system_setup.GOALIE_CONFIG
         config = json.loads(path.read_text(encoding="utf-8"))
         config["intake"] = {"teams": ["C:/raw"], "wiki": "C:/Vault/llm-wiki", "archive_shared": []}
         config["raw_cleanup"] = {"mode": "move", "days": 30}
@@ -2260,8 +2306,8 @@ for name in sys.argv[5:]:
         wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
         wizard.resolve_settings()
         self.assertEqual(wizard.posts_places, {"posts_public": [], "posts_private": []})
-        self.assertFalse(hasattr(setup_wizard, "RAW_CLEANUP_MODES"))
-        self.assertNotIn("import", dict(setup_wizard.MODES))
+        self.assertFalse(hasattr(system_setup, "RAW_CLEANUP_MODES"))
+        self.assertNotIn("import", dict(system_setup.MODES))
 
 
     def test_posts_mark_needs_a_workspace_and_hub_policy(self):
@@ -2269,7 +2315,7 @@ for name in sys.argv[5:]:
         (self.hub / "state.json").write_text("壊れた", encoding="utf-8")
         output = self.invoke("--posts-me", "山田")
         self.assertIn("ハブがワークスペースになってから動きます", output)
-        self.assertNotIn("me", json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))
+        self.assertNotIn("me", json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8"))
                          .get("posts", {}))
         self.assertFalse((self.hub / "policy.json").exists())
         (self.hub / "state.json").unlink()
@@ -2296,7 +2342,7 @@ for name in sys.argv[5:]:
         self.assertIn("置き場所は絶対パスで入力してください", screen)
         self.assertIn(f"{me}. 自分の呼び名: 山田 太郎, @yamada（変更）", screen)
         self.assertIn(f"{shared}. 共有の書き出しフォルダ: {public.as_posix()}（変更）", screen)
-        posts = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))["posts"]
+        posts = json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8"))["posts"]
         # 対話で保存を確定したので、未設定の取得元は「すべて非共有」として {} で記録される。
         self.assertEqual(posts, {"public": [public.as_posix()], "private": [], "me": ["山田 太郎", "@yamada"],
                                   "sources": {}})
@@ -2320,22 +2366,22 @@ for name in sys.argv[5:]:
         self.invoke(*options)
         obsidian = self.hub / ".goalie/obsidian.json"
         policy = self.hub / "policy.json"
-        config = setup_wizard.read_object(obsidian)
+        config = system_setup.read_object(obsidian)
         config["feed"] = {"intake": False, "max_drafts_per_day": 3}
         obsidian.write_text(json.dumps(config), encoding="utf-8")
-        data = setup_wizard.read_object(policy)
+        data = system_setup.read_object(policy)
         collectors = data["discovery"]["collectors"]
         collectors["info_intake"] = collectors.pop("posts")
         collectors["info_intake"]["enabled"] = False
         policy.write_text(json.dumps(data), encoding="utf-8")
-        issues = [x for x in setup_wizard.inspect_legacy(self.hub) if x.impact.startswith("旧設定 ")]
+        issues = [x for x in system_setup.inspect_legacy(self.hub) if x.impact.startswith("旧設定 ")]
         self.assertEqual({x.path for x in issues}, {policy, obsidian})
         self.assertFalse(any(x.selectable for x in issues))
         for _ in range(2):
             self.invoke(*options)
             self.assertEqual(self.feed_files(), ({"events": False, "max_drafts_per_day": 3},
                                                  {"enabled": False, "harvest": False}))
-            self.assertNotIn("info_intake", setup_wizard.read_object(policy)["discovery"]["collectors"])
+            self.assertNotIn("info_intake", system_setup.read_object(policy)["discovery"]["collectors"])
 
     def test_feed_is_configured_and_switched(self):
         self.make_workspace_hub()
@@ -2405,7 +2451,7 @@ for name in sys.argv[5:]:
 
 
     def test_a_vault_is_required(self):
-        setup_wizard.obsidian_settings_path(self.home).unlink()
+        system_setup.obsidian_settings_path(self.home).unlink()
         self.baseline = self.files()
         result = self.run_wizard(check=False)
         self.assertEqual(result.returncode, 1)
@@ -2427,9 +2473,9 @@ for name in sys.argv[5:]:
         (self.hub / "policy.json").write_text(json.dumps({"custom": 1}), encoding="utf-8")
         output = self.invoke("--feed", "off")
         self.assertIn("ハブをワークスペースにしました", output)
-        self.assertTrue(setup_wizard.is_workspace(self.hub))
+        self.assertTrue(system_setup.is_workspace(self.hub))
         self.assertEqual(json.loads((self.hub / "policy.json").read_text(encoding="utf-8")), {"custom": 1})
-        config = json.loads((self.hub / setup_wizard.GOALIE_CONFIG).read_text(encoding="utf-8"))
+        config = json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8"))
         self.assertEqual(config["harvest"], {})
         self.assertFalse(self.harvest.exists())
         self.assertNotIn("ハブをワークスペースにしました", self.invoke("--feed", "off"))
@@ -2442,7 +2488,7 @@ for name in sys.argv[5:]:
         self.assertEqual(code, 0)
         self.assertNotIn("ハブの種類", screen)
         self.assertIn("読めない目標の state.json があるため、ワークスペースにできません", screen)
-        self.assertFalse(setup_wizard.is_workspace(self.hub))
+        self.assertFalse(system_setup.is_workspace(self.hub))
         self.assertFalse(self.harvest.exists())
 
     def test_feed_is_written_even_without_a_hub_policy(self):
@@ -2471,7 +2517,7 @@ for name in sys.argv[5:]:
         self.assertEqual(self.feed_files(), ({"events": True}, {"enabled": True, "harvest": False}))
 
     def write_obsidian_settings(self, vaults):
-        settings = setup_wizard.obsidian_settings_path(self.home)
+        settings = system_setup.obsidian_settings_path(self.home)
         settings.parent.mkdir(parents=True, exist_ok=True)
         settings.write_text(json.dumps({"vaults": vaults}), encoding="utf-8")
         return settings
@@ -2486,7 +2532,7 @@ for name in sys.argv[5:]:
             "missing": {"path": str(self.root / "missing"), "open": True},
             "opened": {"path": str(opened), "open": True},
         })
-        self.assertEqual(setup_wizard.detect_obsidian_vaults(settings), [(first, False), (opened, True)])
+        self.assertEqual(system_setup.detect_obsidian_vaults(settings), [(first, False), (opened, True)])
         for mode in ("--check",):
             with self.subTest(mode=mode):
                 before = self.snapshot()
@@ -2502,7 +2548,7 @@ for name in sys.argv[5:]:
         self.assertIn(f"書き込み先フォルダ {opened / 'llm-wiki'}", output)
         self.assertEqual(note.read_text(encoding="utf-8"), "original")
         self.assertFalse((first / "llm-wiki").exists())
-        self.assertEqual({p.name for p in (opened / "llm-wiki").iterdir()}, set(setup_wizard.WIKI_DIRS) | {".gitignore", "private"})
+        self.assertEqual({p.name for p in (opened / "llm-wiki").iterdir()}, set(system_setup.WIKI_DIRS) | {".gitignore", "private"})
         self.assertTrue((opened / "llm-wiki/private/persona").is_dir())
         self.assertFalse((opened / ".gitignore").exists())
         self.assertFalse((opened / "llm-wiki/memory/.gitignore").exists())
@@ -2546,7 +2592,7 @@ for name in sys.argv[5:]:
 
 
     def test_missing_or_unreadable_obsidian_settings_ask_for_a_vault(self):
-        settings = setup_wizard.obsidian_settings_path(self.home)
+        settings = system_setup.obsidian_settings_path(self.home)
         for content in (None, b"\xffbroken"):
             with self.subTest(content=content):
                 if content is None:
@@ -2582,7 +2628,7 @@ for name in sys.argv[5:]:
 
     def test_curate_defaults_on_and_preserves_explicit_off_on_replay(self):
         self.invoke("--yes")
-        path = self.hub / setup_wizard.GOALIE_CONFIG
+        path = self.hub / system_setup.GOALIE_CONFIG
         data = json.loads(path.read_text(encoding="utf-8"))
         self.assertNotIn("knowledge_curate", data)
         report = self.report.read_text(encoding="utf-8")
@@ -2629,7 +2675,7 @@ for name in sys.argv[5:]:
     def test_dummy_request_uses_default_hub_target(self):
         self.sync.mkdir()
         self.invoke("--root", str(self.root), "--sync-dir", str(self.sync), "--test-request")
-        request = setup_wizard.read_object(self.sync / "inbox/setup-wizard-test.json")
+        request = system_setup.read_object(self.sync / "inbox/setup-wizard-test.json")
         self.assertEqual(request["target"], "hub")
 
     def test_dummy_request_skips_relative_result_target(self):
@@ -2740,15 +2786,15 @@ for name in sys.argv[5:]:
 
     def test_wizard_takes_no_options(self):
         error = io.StringIO()
-        with patch.object(setup_wizard.Wizard, "run", side_effect=AssertionError("動いてはいけない")), \
+        with patch.object(system_setup.Wizard, "run", side_effect=AssertionError("動いてはいけない")), \
                 patch.object(sys, "stderr", error):
-            self.assertEqual(setup_wizard.main(["--stay", "0"]), 2)
+            self.assertEqual(system_setup.main(["--stay", "0"]), 2)
         self.assertIn("オプションを取りません", error.getvalue())
         # 端末でなければ、何も聞かずに終える。
         error = io.StringIO()
         with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: False)), patch.object(sys, "stderr", error), \
-                patch.object(setup_wizard.Wizard, "run", autospec=True, return_value=0) as run:
-            self.assertEqual(setup_wizard.main([]), 2)
+                patch.object(system_setup.Wizard, "run", autospec=True, return_value=0) as run:
+            self.assertEqual(system_setup.main([]), 2)
         run.assert_not_called()
         self.assertIn("端末で起動してください", error.getvalue())
 
@@ -2756,8 +2802,8 @@ for name in sys.argv[5:]:
         screen = io.StringIO()
         with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: True)), redirect_stdout(screen), \
                 patch("builtins.input", side_effect=answers) as prompt, \
-                patch.object(setup_wizard.Wizard, "run", autospec=True, return_value=0) as run:
-            code = setup_wizard.start(wizard_options.parse(options))
+                patch.object(system_setup.Wizard, "run", autospec=True, return_value=0) as run:
+            code = system_setup.start(wizard_options.parse(options))
         self.assertEqual(prompt.call_count, len(answers))
         return code, screen.getvalue(), run
 
@@ -2766,9 +2812,9 @@ for name in sys.argv[5:]:
         self.assertEqual(code, 0)
         self.assertIn("1. 設定する", screen)
         self.assertFalse(run.call_args.args[0].read_only)
-        self.assertIn("2. ファイルを変えずに確認する", screen)
+        self.assertIn("2. 設定で変わる内容を見る（変更なし）", screen)
         _, screen, run = self.start_with(["9", "2"])
-        self.assertIn(f"1 から {len(setup_wizard.MODES)} の番号", screen)
+        self.assertIn(f"1 から {len(system_setup.MODES)} の番号", screen)
         self.assertTrue(run.call_args.args[0].args.check)
         code, screen, run = self.start_with(["q"])
         self.assertEqual(code, 130)
@@ -2791,7 +2837,7 @@ for name in sys.argv[5:]:
         self.sync.mkdir()
         roots = [self.root / "projects", self.root / "extra"]
         private = self.root / "aggregated-private"
-        number = {key: edit(key)[1] for key in setup_wizard.ITEMS}
+        number = {key: edit(key)[1] for key in system_setup.ITEMS}
         answers = (edit("posts_private", str(private)) + edit("artifacts", str(self.root / "成果物"))
                    + edit("roots", " ; ".join(map(str, roots))) + edit("stay", "50") + edit("wiki_dir", "../外")
                    + edit("wiki_dir", "notes/wiki") + edit("test_request") + [""])
@@ -2835,9 +2881,9 @@ for name in sys.argv[5:]:
         settings = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
         self.assertEqual(settings["copilot_stay"], 0)
         self.assertNotIn("--stay", self.prompt.read_text(encoding="utf-8"))
-        remembered = json.loads((self.home / setup_wizard.LAST_HUB_FILE).read_text(encoding="utf-8"))
+        remembered = json.loads((self.home / system_setup.LAST_HUB_FILE).read_text(encoding="utf-8"))
         self.assertEqual(remembered["hub"], str(self.hub))
-        with patch.object(setup_wizard, "recommended_root", return_value=self.root / "default"), \
+        with patch.object(system_setup, "recommended_root", return_value=self.root / "default"), \
                 patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: False)):
             wizard = self.make_wizard()
             wizard.resolve_settings()
@@ -2855,22 +2901,22 @@ class LegacyCleanupTests(unittest.TestCase):
         self.goalie = self.root / "tools/goalie/goalie.py"
         self.goalie.parent.mkdir(parents=True)
         self.goalie.touch()
-        self.config = self.hub / setup_wizard.GOALIE_CONFIG
+        self.config = self.hub / system_setup.GOALIE_CONFIG
         self.config.parent.mkdir(parents=True)
         record = self.hub / runner.BOX_NAME / "setup-state.json"
         record.parent.mkdir()
         record.write_text(json.dumps({"settings": {"goalie_path": str(self.goalie), "dagu": str(self.dags)}}))
-        self.enterContext(patch.object(setup_wizard, "setup_home", return_value=self.root))
-        self.live = self.enterContext(patch.object(setup_wizard, "detect_dagu_dags", return_value=self.dags))
+        self.enterContext(patch.object(system_setup, "setup_home", return_value=self.root))
+        self.live = self.enterContext(patch.object(system_setup, "detect_dagu_dags", return_value=self.dags))
 
     def scan(self):
-        return setup_wizard.inspect_legacy(self.hub)
+        return system_setup.inspect_legacy(self.hub)
 
     def dialog(self, *answers):
         output = io.StringIO()
         with redirect_stdout(output), patch.object(output, "isatty", return_value=True), \
-                patch.object(setup_wizard, "interactive", return_value=True), patch("builtins.input", side_effect=answers):
-            setup_wizard.cleanup_legacy(setup_wizard.Options(hub=str(self.hub)))
+                patch.object(system_setup, "interactive", return_value=True), patch("builtins.input", side_effect=answers):
+            system_setup.cleanup_legacy(system_setup.Options(hub=str(self.hub)))
         return output.getvalue()
 
     def test_old_post_paths_and_commands(self):
@@ -2885,10 +2931,10 @@ class LegacyCleanupTests(unittest.TestCase):
         selected = [i for i in self.scan() if i.key == "intake" and i.selectable]
         self.assertEqual(len(selected), 1)
         with redirect_stdout(io.StringIO()):
-            setup_wizard.remove_legacy(self.hub, selected)
+            system_setup.remove_legacy(self.hub, selected)
         with zipfile.ZipFile(next(self.hub.glob(".goalie/backups/*.zip"))) as backup:
             self.assertEqual(json.loads(backup.read("0/goalie.json")), data)
-        cleaned = setup_wizard.read_object(self.config)
+        cleaned = system_setup.read_object(self.config)
         self.assertEqual(cleaned["posts"]["sources"], {"teams": "private"})
         self.assertNotIn("intake", cleaned)
         import posts
@@ -2941,12 +2987,12 @@ class LegacyCleanupTests(unittest.TestCase):
                 dag.write_text(text)
                 flagged = any(i.path == dag and "旧 goalie" in i.impact for i in self.scan())
                 self.assertEqual(flagged, retired)
-                self.assertEqual(bool(setup_wizard.legacy_dag_text(text)), retired)
+                self.assertEqual(bool(system_setup.legacy_dag_text(text)), retired)
 
     def test_doctor_reports_post_migration_and_mixed_keys_keep_stops(self):
         import personal_ops
         policy = self.hub / "policy.json"
-        collectors = {setup_wizard.OLD_POSTS: {"enabled": False, "harvest": True},
+        collectors = {system_setup.OLD_POSTS: {"enabled": False, "harvest": True},
                       "posts": {"enabled": True, "harvest": False}}
         data = {"discovery": {"collectors": collectors}}
         policy.write_text(json.dumps(data))
@@ -2957,24 +3003,24 @@ class LegacyCleanupTests(unittest.TestCase):
             personal_ops.print_legacy_summary(self.hub)
         self.assertIn("feed.intake → feed.events", output.getvalue())
         self.assertIn("discovery.collectors.info_intake → discovery.collectors.posts", output.getvalue())
-        self.assertEqual(setup_wizard.read_object(policy), data)
-        self.assertTrue(setup_wizard.migrate_posts(data))
+        self.assertEqual(system_setup.read_object(policy), data)
+        self.assertTrue(system_setup.migrate_posts(data))
         self.assertEqual(collectors, {"posts": {"enabled": False, "harvest": False}})
-        self.assertFalse(setup_wizard.migrate_posts(data))
+        self.assertFalse(system_setup.migrate_posts(data))
 
     def test_legacy_schedules_pins_and_state_are_report_only(self):
         self.config.write_text(json.dumps({"schedule": {
-            "knowledge_curate": {"at": "03:30"}, "harvest": setup_wizard.OLD_HARVEST_SCHEDULE}}))
+            "knowledge_curate": {"at": "03:30"}, "harvest": system_setup.OLD_HARVEST_SCHEDULE}}))
         (self.hub / "state.json").write_text('{"done_check_pin": null}')
         (self.hub / runner.BOX_NAME / "kiro-command-pin.json").write_text("{}")
         old = self.root / ("AppData/Local" if os.name == "nt" else ".local/state") / "hookpack"
         old.mkdir(parents=True)
         items = self.scan()
-        inert = [i for i in items if i.status == setup_wizard.INERT]
+        inert = [i for i in items if i.status == system_setup.INERT]
         self.assertCountEqual([i.path for i in inert], [self.hub / "state.json",
                                                        self.hub / runner.BOX_NAME / "kiro-command-pin.json"])
         # 旧既定の時刻は今も実行時刻を決めている現行の設定。残骸とは区別して表示だけにする。
-        in_use = [i for i in items if i.status == setup_wizard.IN_USE]
+        in_use = [i for i in items if i.status == system_setup.IN_USE]
         self.assertEqual([i.path for i in in_use], [self.config, self.config])
         self.assertTrue(all("実行中" in i.impact for i in in_use))
         self.assertTrue(any(i.path == old for i in items))
@@ -2988,9 +3034,9 @@ class LegacyCleanupTests(unittest.TestCase):
                     with self.subTest(stage=name, rule=rule):
                         self.config.write_text(json.dumps({"schedule": {name: rule}}))
                         items = [i for i in self.scan() if i.path == self.config]
-                        self.assertEqual([i.status for i in items], [setup_wizard.IN_USE])
+                        self.assertEqual([i.status for i in items], [system_setup.IN_USE])
                         self.assertFalse(items[0].selectable)
-                        self.assertIn("現行設定として使用中", setup_wizard.legacy_summary(items))
+                        self.assertIn("現行設定として使用中", system_setup.legacy_summary(items))
 
     def test_hookpack_home_is_never_a_removal_candidate(self):
         self.config.write_text("{}")
@@ -3008,7 +3054,7 @@ class LegacyCleanupTests(unittest.TestCase):
         state.parent.mkdir(parents=True)
         state.write_text('{"done_check_pin": {}}')
         items = self.scan()
-        self.assertEqual([i.path for i in items if i.status == setup_wizard.INERT], [state])
+        self.assertEqual([i.path for i in items if i.status == system_setup.INERT], [state])
 
     def test_external_export_is_reported_without_selecting_script(self):
         script = self.root / "teams_export.py"
@@ -3016,7 +3062,7 @@ class LegacyCleanupTests(unittest.TestCase):
         dag = self.dags / "custom.yaml"
         dag.write_text(yaml.safe_dump({"steps": [{"command": sys.executable, "args": [str(script)]}]}))
         items = self.scan()
-        self.assertTrue(any(i.path == dag and i.status == setup_wizard.ACTIVE for i in items))
+        self.assertTrue(any(i.path == dag and i.status == system_setup.ACTIVE for i in items))
         self.assertFalse(any(i.path == script and i.selectable for i in items))
 
     def test_plugin_keeps_unknown_and_installed_files(self):
@@ -3045,16 +3091,16 @@ class LegacyCleanupTests(unittest.TestCase):
         script = self.goalie.with_name("posts_mark.py")
         script.touch()
         path.write_text(yaml.safe_dump({"steps": [{"command": "no-such-python", "args": [str(script)]}]}))
-        self.assertFalse(any(i.status == setup_wizard.ACTIVE for i in self.scan()))
+        self.assertFalse(any(i.status == system_setup.ACTIVE for i in self.scan()))
         self.live.return_value = self.root / "elsewhere"
         self.live.return_value.mkdir()
-        self.assertTrue(any(i.path == path and i.status == setup_wizard.INERT for i in self.scan()))
+        self.assertTrue(any(i.path == path and i.status == system_setup.INERT for i in self.scan()))
 
     def test_noninteractive_modes_cannot_select(self):
         with patch("builtins.input", side_effect=AssertionError):
             for opts in ({"yes": True}, {"check": True}, {}):
-                with patch.object(setup_wizard, "interactive", return_value=bool(opts)):
-                    self.assertEqual(setup_wizard.cleanup_legacy(setup_wizard.Options(**opts)), 2)
+                with patch.object(system_setup, "interactive", return_value=bool(opts)):
+                    self.assertEqual(system_setup.cleanup_legacy(system_setup.Options(**opts)), 2)
 
     def test_routes_and_drafts(self):
         module = self.goalie.with_name("intake_archive.py")
@@ -3079,14 +3125,14 @@ class LegacyCleanupTests(unittest.TestCase):
         safe.write_text("runner.py")
         found = {i.path: i for i in self.scan() if i.selectable}
         for path in (module, dag):
-            self.assertEqual(found[path].status, setup_wizard.ACTIVE)
+            self.assertEqual(found[path].status, system_setup.ACTIVE)
         for path in (draft, proposal, cache):
-            self.assertEqual(found[path].status, setup_wizard.INERT)
+            self.assertEqual(found[path].status, system_setup.INERT)
         self.assertNotIn(prompt, found)
         self.assertNotIn(safe, found)
         self.assertNotIn(unrelated, found)   # 管理外は参照されても案内のみ
         self.live.return_value = None
-        self.assertTrue(any(i.path == dag and i.status == setup_wizard.UNKNOWN for i in self.scan()))
+        self.assertTrue(any(i.path == dag and i.status == system_setup.UNKNOWN for i in self.scan()))
         self.live.return_value = self.dags
         self.dialog("全部", "y")
         self.assertTrue(unrelated.exists())
@@ -3120,7 +3166,7 @@ class LegacyCleanupTests(unittest.TestCase):
         data["schedule"]["intake"] = {"every_min": 9}   # 印付けの段の旧名
         data["intake_cleanup"] = False
         self.config.write_text(json.dumps(data))
-        rendered = json.loads(setup_wizard.render_goalie_config(self.hub, self.root, self.root))
+        rendered = json.loads(system_setup.render_goalie_config(self.hub, self.root, self.root))
         self.assertEqual(rendered["posts"], kept["posts"])
         self.assertIn("raw_cleanup", rendered["schedule"])
         # 通常の設定は旧 schedule.intake を勝手に消さない。点検で旧設定として拾う。
@@ -3140,10 +3186,10 @@ class LegacyCleanupTests(unittest.TestCase):
         dag.touch()
         items = self.scan()
         for path in (link, self.config):
-            self.assertTrue(any(i.path == path and i.status == setup_wizard.UNKNOWN and not i.selectable for i in items))
+            self.assertTrue(any(i.path == path and i.status == system_setup.UNKNOWN and not i.selectable for i in items))
         dag.write_text("changed")
         with redirect_stdout(io.StringIO()):
-            setup_wizard.remove_legacy(self.hub, [i for i in items if i.selectable])
+            system_setup.remove_legacy(self.hub, [i for i in items if i.selectable])
         self.assertTrue(link.is_symlink())
         self.assertEqual(self.config.read_text(), "{")
         self.assertEqual(dag.read_text(), "changed")
@@ -3160,8 +3206,8 @@ class LegacyCleanupTests(unittest.TestCase):
         old = self.root / "goalie.py"
         old.touch()
         dag = self.dags / "agent-batch.yaml"
-        dag.write_text(setup_wizard.render_batch_dag(self.hub, old))
-        self.assertTrue(any(i.path == old and i.status == setup_wizard.ACTIVE and not i.selectable for i in self.scan()))
+        dag.write_text(system_setup.render_batch_dag(self.hub, old))
+        self.assertTrue(any(i.path == old and i.status == system_setup.ACTIVE and not i.selectable for i in self.scan()))
         module = self.goalie.with_name("intake_import.py")
         module.touch()
         with patch("zipfile.ZipFile", side_effect=OSError), self.assertRaises(OSError):

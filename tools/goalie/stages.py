@@ -173,10 +173,10 @@ def stage_table(hub: Path, args, g, config=None) -> list[tuple[str, list[list[st
 
 def run(hub: Path, args, g) -> int:
     if (hub / ".goalie/wiki-migration.json").exists():
-        print("run: Wiki 移行中です。ウィザードで復元してください", file=sys.stderr)
+        print("run: Wiki 移行中です。goalie system setup で復元してください", file=sys.stderr)
         return 3
     if layout.migrating(hub):
-        print("run: .goalie の置き場所の移行の途中なので、どの段も動かしません（ウィザードの「移行」で再開か元に戻す）",
+        print("run: .goalie の置き場所の移行の途中なので、どの段も動かしません（goalie system setup の「移行」で再開か元に戻す）",
               file=sys.stderr)
         return 3
     # 更新中に agent-cycle が配置途中のモジュールや設定を使わないようにする。
@@ -480,7 +480,7 @@ def batch(hub: Path, g, now: dt.datetime | None = None) -> int:
     """agent-batch が毎分呼ぶ。番の段を 1 件だけ前景で動かし、記録（.goalie/batch.json）を書く。"""
     import runner
     if (hub / ".goalie/wiki-migration.json").exists():
-        print("batch: Wiki 移行中です。ウィザードで復元してください", file=sys.stderr)
+        print("batch: Wiki 移行中です。goalie system setup で復元してください", file=sys.stderr)
         return 3
     if layout.migrating(hub):
         print("batch: .goalie の置き場所の移行の途中なので動かしません", file=sys.stderr)

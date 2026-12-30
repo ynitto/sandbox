@@ -55,7 +55,7 @@ def active(hub):
 
 def require_idle(hub):
     if active(hub):
-        raise ValueError("Wiki の移行中です。ウィザードの「Wiki の移行・保存先変更」で設定を復元してください")
+        raise ValueError("Wiki の移行中です。goalie system setup の「Wiki の移行・保存先変更」で設定を復元してください")
 
 
 def safe(path: Path, kind=None):

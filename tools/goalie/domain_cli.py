@@ -13,7 +13,7 @@ ACTIONS = {
     "goal": ("init", "show", "tick", "act", "review"),
     "work": ("add", "list", "bind", "archive", "check", "resolve-send", "cycle", "pattern"),
     "policy": ("simulate", "report", "criteria", "hook", "ack"),
-    "system": ("backup", "derivatives", "doctor", "drift", "e2e", "hooks", "restore", "status", "status-page"),
+    "system": ("backup", "derivatives", "doctor", "drift", "e2e", "hooks", "restore", "setup", "status", "status-page"),
 }
 # さらに操作を選ぶもの
 GROUPS = {
@@ -56,7 +56,7 @@ def help_main():
   policy     ポリシーと承認の見直し
 
 設定・表示:
-  system     診断・設定保守
+  system     初期設定（setup）・診断（doctor）・設定保守
   system derivatives  派生物の出典IDの棚卸し（run・status）
   vault      Vault の表示・同期
 
@@ -91,6 +91,9 @@ def main(argv, dispatch):
             return knowledge_digest.main([*path, *rest])
         import knowledge_curate
         return knowledge_curate.main([action, *path, *rest])
+    if command == "system setup":
+        import system_setup
+        return system_setup.main([*path, *rest])
     if command == "system derivatives":
         import derivatives
         if usage(command, ("run", "status"), rest):

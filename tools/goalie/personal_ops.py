@@ -332,7 +332,7 @@ def discipline_check(box):
     hub_hook = None
     for folder in folders:
         hook_file = folder / wizard.HOOK_FILE
-        require(hook_file.is_file(), f"{hook_file} がありません。ウィザードを再実行してフックを置いてください")
+        require(hook_file.is_file(), f"{hook_file} がありません。goalie system setup を再実行してフックを置いてください")
         problem = hook_file_problem(hook_file)
         require(problem is None, f"{hook_file}: {problem}")
         hooks = runner.read_export_json(hook_file).get("hooks")
@@ -502,7 +502,7 @@ def dag_check(dag, hub, box, sync, artifacts, goalie):
     try:
         settings = json.loads((hub / ".goalie/config/goalie.json").read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
-        raise ValueError("goalie の設定（.goalie/config/goalie.json）がありません。ウィザードを再実行してください")
+        raise ValueError("goalie の設定（.goalie/config/goalie.json）がありません。goalie system setup を再実行してください")
     except (OSError, ValueError) as error:
         raise ValueError(f"goalie の設定を読めません: {error}")
     run = settings.get("run") if isinstance(settings, dict) else None
@@ -520,7 +520,7 @@ def dag_check(dag, hub, box, sync, artifacts, goalie):
 
 def batch_check(dag, hub, goalie):
     """バッチの DAG（agent-batch）が同じハブ・同じ goalie.py で goalie batch を呼ぶこと。"""
-    require(dag.is_file(), f"バッチの DAG がありません（{dag}）。ウィザードを再実行してください")
+    require(dag.is_file(), f"バッチの DAG がありません（{dag}）。goalie system setup を再実行してください")
     document = yaml_object(dag)
     steps = dag_steps(document)
     env = {}
@@ -713,7 +713,7 @@ def doctor(args):
         if unknown:
             print(f"警告 集約マークダウンの読み込み設定に読まれないキーがあります（{'、'.join(unknown)}）。"
                   "これらは読みません。未登録の取得元は非共有のままで、共有の範囲は広がりません。"
-                  "共有したい取得元は初期設定ウィザードの「Teams・メールの読み込み」で登録し直してください")
+                  "共有したい取得元は goalie system setup の「Teams・メールの読み込み」で登録し直してください")
         # 書式の棚卸しは置き場所があるときだけ 1 行（件数だけ）。走査できなくても合否は変えない。
         try:
             report = post_store.inventory(hub)
@@ -747,7 +747,7 @@ def doctor(args):
             for warning in obsidian_frontend.doctor(hub):
                 print(f"警告 Obsidian — {warning}")
 
-        check("Obsidian agent", "Vault の権限を確認し wizard を再実行", check_obsidian)
+        check("Obsidian agent", "Vault の権限を確認し goalie system setup を再実行", check_obsidian)
     settings = {}
 
     def read_settings():
@@ -762,7 +762,7 @@ def doctor(args):
                             f"setup-state.json の {key} は絶対パスにしてください")
             settings.update(saved)
 
-    check("ウィザード設定", "setup_wizard.py を同じハブで再実行してください。", read_settings)
+    check("ウィザード設定", "goalie system setup を同じハブで再実行してください。", read_settings)
 
     def path(explicit, key, fallback):
         saved = settings.get(key)
@@ -809,7 +809,7 @@ def doctor(args):
     check("Copilot プロンプト鮮度",
           "記録した待機時間（または --stay の指定）で job prompt を再生成し、ファイルとアプリの自動実行を更新してください。",
           prompt_check)
-    check("作法フック", "表示された設定・パスを確認し、配置の異常はウィザードで修復してください。",
+    check("作法フック", "表示された設定・パスを確認し、配置の異常は goalie system setup で修復してください。",
           lambda: discipline_check(box))
     try:
         wizard = load_wizard()
@@ -833,7 +833,7 @@ def doctor(args):
         requests = execution_exceptions.pending_requests(box)
         usable = execution_exceptions.enabled(box)
         if requests and usable:
-            print(f"例外登録の確定待ち {len(requests)} 件（ウィザードの「検査・設定コマンドを承認・登録する」を端末で開いて確定します）")
+            print(f"例外登録の確定待ち {len(requests)} 件（goalie system setup の「検査・設定コマンドを承認・登録する」を端末で開いて確定します）")
         elif requests:
             print(f"例外登録の申請 {len(requests)} 件（残していますが、この環境では確定も実行もしません）")
         items = execution_exceptions.list_exceptions(box)
@@ -843,17 +843,17 @@ def doctor(args):
             print(f"例外 {item['state']}: {item.get('machine')}（振り先 {item.get('target')}）"
                   f"期限 {str(item.get('expires_at'))[:10]} まで 理由: {item.get('reason')}")
 
-    check("実行の例外登録", "台帳を確認し、ウィザードの「検査・設定コマンドを承認・登録する」で取り消してください。",
+    check("実行の例外登録", "台帳を確認し、goalie system setup の「検査・設定コマンドを承認・登録する」で取り消してください。",
           exceptions_check)
 
     def configured_check():
         # 診断と件数の表示だけ（登録はしない）。登録はウィザードの「検査・設定コマンドを承認・登録する」を端末で
         import check_gate
-        import setup_wizard
+        import system_setup
 
         counts = {}
         try:
-            items = setup_wizard.configured_candidates(Path(hub))
+            items = system_setup.configured_candidates(Path(hub))
         except check_gate.GateError as error:
             raise ValueError(str(error)) from None
         for item in items:
@@ -862,9 +862,9 @@ def doctor(args):
         if waiting:
             print(f"設定コマンド: 登録済み {counts.get('registered', 0)} 件・未登録 {counts.get('unregistered', 0)} 件・"
                   f"登録と違う {counts.get('changed', 0)} 件・登録できない {counts.get('blocked', 0)} 件"
-                  "（登録するまで動きません。ウィザードの「検査・設定コマンドを承認・登録する」を端末で開いて登録します）")
+                  "（登録するまで動きません。goalie system setup の「検査・設定コマンドを承認・登録する」を端末で開いて登録します）")
 
-    check("設定コマンドの登録", "ウィザードの「検査・設定コマンドを承認・登録する」を端末で開いて登録し直してください。",
+    check("設定コマンドの登録", "goalie system setup の「検査・設定コマンドを承認・登録する」を端末で開いて登録し直してください。",
           configured_check)
     if not failed:
         print("ローカル診断合格。同期・アプリへの貼り付けとフックの効き目は実機で確認してください。")
@@ -1841,10 +1841,10 @@ def detect_stuck(args):
 # ---------------------------------------------------------------- 設定ドリフト
 
 DRIFT_FIX = {
-    "なし": "ウィザードを再実行すると作成します。",
-    "更新あり": "手編集はありません。生成元が更新されています。ウィザードを再実行すると新しい内容に置き換わります。",
+    "なし": "goalie system setup を再実行すると作成します。",
+    "更新あり": "手編集はありません。生成元が更新されています。goalie system setup を再実行すると新しい内容に置き換わります。",
     "手編集": "ウィザードは手編集を保持します。生成側の変更（+ の行）のうち必要なものだけを手で取り込んでください。",
-    "差分": "手編集か生成元の更新かの記録がありません。差分を確認して必要な行を取り込むか、控えを取ってからファイルを削除しウィザードを再実行してください。",
+    "差分": "手編集か生成元の更新かの記録がありません。差分を確認して必要な行を取り込むか、控えを取ってからファイルを削除し goalie system setup を再実行してください。",
     "未反映": "ウィザードが既存ファイルを保持して別名で出力した生成物です。内容を確認して反映し、不要になったら削除してください。",
 }
 
@@ -1862,7 +1862,7 @@ def wizard_state(hub):
     try:
         state = runner.read_export_json(path)
     except FileNotFoundError as error:
-        raise ValueError(f"ウィザードの記録がありません ({path})。setup_wizard.py を先に実行してください") from error
+        raise ValueError(f"ウィザードの記録がありません ({path})。goalie system setup を先に実行してください") from error
     settings = state.get("settings")
     require(isinstance(settings, dict), f"setup-state.json の settings が不正です ({path})")
     generated = state.get("generated")
@@ -1878,10 +1878,10 @@ def setting_path(settings, key, fallback):
 
 def load_wizard():
     try:
-        import setup_wizard
+        import system_setup
     except ImportError as error:
-        raise ValueError("setup_wizard.py が見つかりません。リポジトリの tools/goalie/goalie.py から実行してください") from error
-    return setup_wizard
+        raise ValueError("system_setup.py が見つかりません。リポジトリの clone で python tools/goalie/goalie.py system setup を実行してください") from error
+    return system_setup
 
 
 def copilot_stay(settings, override=None):
@@ -1982,7 +1982,7 @@ def targets_drift(box, settings):
         missing.append("discipline.state_dir")
     if missing:
         findings.append(("不足", f"ウィザードが補う項目がありません（{', '.join(missing)}）。"
-                         "ウィザードを再実行すると不足分だけを補い、既存の値は変えません。"))
+                         "goalie system setup を再実行すると不足分だけを補い、既存の値は変えません。"))
     if "discipline" in settings and state_dir is not None and state_dir != settings["discipline"]:
         findings.append(("手編集", f"discipline.state_dir が {state_dir} です（ウィザードの記録 {settings['discipline']}）。"
                          "意図した変更なら対応は不要です。作法フックの生成物もこのフォルダに合わせてください。"))
@@ -2006,7 +2006,7 @@ def feed_drift(hub, settings):
         enabled = feed_switch.events_enabled(feed)
         if enabled != (mode != "off"):
             findings.append((obsidian, f"feed.events が {json.dumps(enabled)} です（ウィザードの記録は「{mode}」）。"
-                             "意図した変更なら、ウィザードの確認画面の 10 で選び直すと記録も合います。"))
+                             "意図した変更なら、goalie system setup の確認画面の 10 で選び直すと記録も合います。"))
     policy = hub / "policy.json"
     if mode != "off" and policy.is_file():
         data = runner.read_export_json(policy)
@@ -2017,7 +2017,7 @@ def feed_drift(hub, settings):
         if stopped != (mode == "on"):
             findings.append((policy, f"投稿からの候補収集（harvest、既定は 6・13・20 時）が{'止まっています' if stopped else '動いています'}"
                              f"（ウィザードの記録は「{mode}」）。"
-                             "意図した変更なら、ウィザードの確認画面の 10 で選び直すと記録も合います。"))
+                             "意図した変更なら、goalie system setup の確認画面の 10 で選び直すと記録も合います。"))
     return findings
 
 

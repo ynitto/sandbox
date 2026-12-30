@@ -29,7 +29,7 @@
 
 以前の入口（`goalie intake`・`goalie derivatives`・`goalie e2e` などのトップレベルのコマンドと、`posts_mark.py`・`knowledge_curate.py`・`feed_events.py` などの直接実行）は使えません（互換の入口はありません）。上の表のコマンドを使います。例: `goalie posts …`・`goalie system derivatives …`・`goalie system e2e`・`goalie posts mark …`・`goalie knowledge curate`。
 
-CLI 更新時はウィザードを再実行し、DAG・設定・Copilot プロンプトを更新する。手編集のあるファイルは上書きせず、`.new` の差分を確認して必要な変更を取り込む。Dagu は `run`・`batch`、Copilot 自動実行は既存の `job` を使用する。受け箱の作業記録と、利用者が承認・取り消しする対象は別に扱う。
+CLI 更新時は、更新したリポジトリから `goalie.py system setup` を再実行し、DAG・設定・Copilot プロンプトを更新する。手編集のあるファイルは上書きせず、`.new` の差分を確認して必要な変更を取り込む。Dagu は `run`・`batch`、Copilot 自動実行は既存の `job` を使用する。受け箱の作業記録と、利用者が承認・取り消しする対象は別に扱う。
 
 上層の `goalie.py` は目標・出来事・提案を管理します。下層の runner は受け箱を通して GitHub Copilot の
 デスクトップアプリに依頼を渡し、結果を受け取ります。下層は `goalie.py job` または `runner.py` で使えます。
@@ -58,7 +58,17 @@ Dagu（毎分）
 
 前提は Python 3.9 以上（標準ライブラリだけで動きます。業務係を使うときは PyYAML も）、GitHub Copilot のデスクトップアプリ、Dagu です。
 
-パーソナルエージェントの初期設定はリポジトリのルートで、端末から `python tools/goalie/setup_wizard.py` を実行します。オプションはなく、何をするか（設定・確認・復元）と設定値はウィザードの中で選びます。
+パーソナルエージェントの初期設定は、リポジトリのルートで、端末から `python tools/goalie/goalie.py system setup`（初期設定ウィザード）を実行します。オプションはなく、何をするか（設定・確認・復元）と設定値は画面の中で選びます。
+
+| コマンド | 使うとき | ファイルの変更 |
+|---|---|---|
+| `system setup` | 初期設定、設定の変更、検査の承認、移行 | する（端末で人が答える） |
+| `system doctor` | いま正しく動く状態かを調べる | しない |
+| `system drift` | 設定ファイルが生成したときの内容とずれていないかを調べる | しない |
+
+`system setup` は、リポジトリから起動するとツールとスキルの導入・更新も行います。配置した `goalie.py` から起動すると設定だけを変え、導入済みのスキルは書き換えません。エージェントのツールからは実行できません。
+以前の `python tools/goalie/setup_wizard.py` も同じ画面を開きますが、次の版で削除します。
+
 設定内容を確認し、Enter で受け箱やローカル設定を用意します。同期先と Dagu の DAG フォルダは自動検出し、人が行う作業は最後に一覧で表示します。確認ではファイルを変更しません。
 
 通常の設定で[スキル24個](../../docs/guides/personal-agent/README.md#確認画面の使い方)を `~/.copilot/skills/` に導入・更新します。業務係を使う場合は `skill-selector` も入ります。Kiro のホームまたは CLI を検出した場合は Kiro にも同じものを入れます。`skill-registry.json` の既存値は保持します。
@@ -974,7 +984,7 @@ python goalie.py posts mark run --dir C:/work/hub --me "山田 太郎" --me "@ya
 #### Wiki の移行と保存先変更（Obsidian バックエンド）
 
 既存環境で Wiki フォルダを変える場合は、リポジトリ直下で
-`python tools/goalie/setup_wizard.py` を起動し、**「Wiki の移行・保存先変更」**を選びます。
+`python tools/goalie/goalie.py system setup` を起動し、**「Wiki の移行・保存先変更」**を選びます。
 通常の設定画面の Wiki フォルダの変更は新規設定向けです。
 
 1. ハブと現在の Vault を確認し、移行先の Vault 内の相対フォルダを入力します。

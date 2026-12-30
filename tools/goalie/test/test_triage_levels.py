@@ -18,7 +18,7 @@ import posts_fixtures as fixtures
 import learning
 import obsidian_frontend as ob
 import runner
-import setup_wizard
+import system_setup
 import tool_directives as tools
 
 NOW = base.NOW
@@ -1419,18 +1419,18 @@ class ToolSelectionTests(unittest.TestCase):
 class AssetTests(unittest.TestCase):
     def test_modules_are_distributed(self):
         for name in ("learning.py", "feed_levels.py", "feed_audit.py"):
-            self.assertIn(name, setup_wizard.GOALIE_MODULES)
+            self.assertIn(name, system_setup.GOALIE_MODULES)
             self.assertTrue((HERE / name).is_file())
 
     def test_wizard_default_and_kept_keywords(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         hub = Path(tmp.name)
-        text = setup_wizard.render_goalie_config(hub, hub / "sync", hub / "art", feed="on")
+        text = system_setup.render_goalie_config(hub, hub / "sync", hub / "art", feed="on")
         triage = json.loads(text)["feed_triage"]
         self.assertEqual(triage, {"max_per_day": 200, "watch_keywords": [], "mute_keywords": [], "watch_senders": [],
                                   "mute_senders": [], "audit_percent": 2, "audit_max_per_day": 20})
-        kept = json.loads(setup_wizard.render_goalie_config(
+        kept = json.loads(system_setup.render_goalie_config(
             hub, hub / "sync", hub / "art", feed="on", previous_triage={"mute_keywords": ["定期"], "learning": False}))
         self.assertEqual((kept["feed_triage"]["mute_keywords"], kept["feed_triage"]["learning"]), (["定期"], False))
 

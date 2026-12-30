@@ -135,7 +135,7 @@ class PersonalOpsTest(unittest.TestCase):
         before = path.read_bytes()
         code, output = self.cli("system", "doctor", "--dir", self.hub)
         self.assertIn("警告 共有する取得元：未登録", output)
-        self.assertIn("ウィザードを対話で開いて保存を確定", output)
+        self.assertIn("goalie system setup を対話で開いて保存を確定", output)
         self.assertEqual(path.read_bytes(), before)
         self.assertNotEqual(code, 0)   # ほかの未設定項目で不合格。未登録そのものは合否に数えない
 
@@ -721,26 +721,26 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertEqual(sorted(path for path in self.root.rglob("*") if "home" not in path.parts), before)
 
     def test_batch_check_needs_the_batch_dag_on_the_same_hub(self):
-        import setup_wizard
+        import system_setup
 
         dag = self.root / "agent-batch.yaml"
         goalie = HERE / "goalie.py"
         with self.assertRaisesRegex(ValueError, "バッチの DAG がありません"):
             personal_ops.batch_check(dag, self.hub, goalie)
-        dag.write_text(setup_wizard.render_batch_dag(self.hub, goalie), encoding="utf-8")
+        dag.write_text(system_setup.render_batch_dag(self.hub, goalie), encoding="utf-8")
         personal_ops.batch_check(dag, self.hub, goalie)
-        dag.write_text(setup_wizard.render_batch_dag(self.root / "other", goalie), encoding="utf-8")
+        dag.write_text(system_setup.render_batch_dag(self.root / "other", goalie), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "batch の --dir"):
             personal_ops.batch_check(dag, self.hub, goalie)
 
     def test_render_dag_requires_the_run_step(self):
-        import setup_wizard
+        import system_setup
 
-        template = (setup_wizard.DAG_TEMPLATES / "agent-cycle.example.yaml").read_text(encoding="utf-8")
+        template = (system_setup.DAG_TEMPLATES / "agent-cycle.example.yaml").read_text(encoding="utf-8")
         broken = template.replace("  - name: run\n", "  - name: something-else\n")
         with patch.object(Path, "read_text", return_value=broken):
             with self.assertRaisesRegex(ValueError, "run ステップ"):
-                setup_wizard.render_dag(self.hub, self.root, self.root, self.root, self.root)
+                system_setup.render_dag(self.hub, self.root, self.root, self.root, self.root)
 
     def vault(self):
         """ウィザードが使う Obsidian の vault（テスト用の空のフォルダ）。"""
@@ -763,10 +763,10 @@ class PersonalOpsTest(unittest.TestCase):
     def snapshot(self):
         return {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
 
-    def test_wizard_points_drift_at_repository_when_goalie_is_installed(self):
+    def test_wizard_points_drift_at_installed_goalie(self):
         deployment = self.root / "deployment"
         output = self.wizard(deployment)
-        self.assertIn(f'"{HERE / "goalie.py"}" system drift --dir "{self.hub}"', output)
+        self.assertIn(f'"{self.installed}" system drift --dir "{self.hub}"', output)
         self.assertIn(f'"{deployment / "tools/goalie/goalie.py"}" system backup --dir "{self.hub}"', output)
         code, output = self.cli("system", "drift", "--dir", self.hub)
         self.assertEqual(code, 0, output)

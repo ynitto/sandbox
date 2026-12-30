@@ -341,7 +341,7 @@ def _check_spec(box: Path, data: dict, state: str) -> dict:
 def _exception_proposer(box: Path, data: dict):
     """詳細ノートの例外登録用に、このマシンの承認の案を作る関数（対象が合わないブロックは None）。
 
-    ウィザード（setup_wizard.check_candidates）と同じ材料（マシン名・定義の出所と版・振り先・作業先・
+    ウィザード（system_setup.check_candidates）と同じ材料（マシン名・定義の出所と版・振り先・作業先・
     検査のあるステート全部）で案を作るので、ブロックに入れる指紋とウィザードで見せる指紋は一致する。"""
     import check_gate
 
