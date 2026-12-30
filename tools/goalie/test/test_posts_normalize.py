@@ -141,6 +141,25 @@ class PostsNormalizeTest(unittest.TestCase):
         # Truly closed fences with a quoted example are not affected.
         self.assertIsNone(posts_normalize.normalize(DATA))
 
+    def test_html_comment_internal_fence_is_ignored_by_normalize(self):
+        raw = DATA + b"<!-- comment\n```md\ntext\n-->\n"
+        self.path.write_bytes(raw)
+        preview = self.run_cli("--details")
+        self.assertEqual(preview.returncode, 0, preview.stdout)
+        self.assertIn("コードフェンス補完候補: 0", preview.stdout)
+        self.assertIn("コードフェンス保留: 0", preview.stdout)
+        self.assertEqual(self.run_cli("--apply").returncode, 0)
+        self.assertEqual(self.path.read_bytes(), raw)
+        # コメント終了後の本物のフェンスは補完される。
+        tail = raw + b"~~~~js\ncode"
+        self.path.write_bytes(tail)
+        self.assertEqual(self.run_cli("--apply").returncode, 0)
+        self.assertEqual(self.path.read_bytes(), tail + b"\n~~~~\n")
+        broken = raw + b"<!-- not closed\n```md\n"
+        self.path.write_bytes(broken)
+        self.assertEqual(self.run_cli("--apply").returncode, 1)
+        self.assertEqual(self.path.read_bytes(), broken)
+
     def test_normalize_wizard_repairs_fence_but_preserves_metadata(self):
         raw = DATA.replace(b"count: 1\n", b"")
         raw = raw[:raw.index(b"<!-- post {\"id\":\"fake\"} -->")] + b"code\n"

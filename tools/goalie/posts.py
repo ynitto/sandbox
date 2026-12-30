@@ -560,19 +560,51 @@ def _moment(value: str) -> dt.datetime | None:
         return None
 
 
-def _outside_fences(lines):
-    fence = ""
-    for number, line in enumerate(lines):
-        if fence:
+class _MarkdownBoundaries:
+    """投稿境界とフェンスの共通走査。通常の行頭 HTML コメント内は原文として保持する。"""
+
+    def __init__(self):
+        self.fence = None
+        self.comment = None
+        self.nested_post = None
+
+    @property
+    def comment_problem(self):
+        return self.nested_post is not None or self.comment is not None
+
+    def outside(self, number, line, *, audit_comments=False):
+        if self.fence:
             closing = FENCE.match(line)
-            if closing and closing[1][0] == fence[0] and len(closing[1]) >= len(fence) and not closing[2].strip():
-                fence = ""
-            continue
+            marker = self.fence[1]
+            if closing and closing[1][0] == marker[0] and len(closing[1]) >= len(marker) and not closing[2].strip():
+                self.fence = None
+            return False
+        if self.comment is not None:
+            # HTML コメントは入れ子にできない。投稿の宣言を隠さず、正常な区切りともみなさない。
+            nested = bool(POST_COMMENT_START.match(line))
+            if nested:
+                self.nested_post = number
+            if "-->" in line:
+                self.comment = None
+            return nested or audit_comments
+        if POST_COMMENT_START.match(line):
+            return True   # 専用の投稿コメント。JSON の正常性は別途検証する。
+        if re.match(r"^ {0,3}<!--", line):
+            if "-->" not in line[line.index("<!--") + 4:]:
+                self.comment = number
+            return audit_comments
         opening = FENCE.match(line)
         if opening and not (opening[1][0] == "`" and "`" in opening[2]):
-            fence = opening[1]
-            continue
-        yield number, line
+            self.fence = number, opening[1]
+            return False
+        return True
+
+
+def _outside_fences(lines, state=None, *, audit_comments=False):
+    state = state if state is not None else _MarkdownBoundaries()
+    for number, line in enumerate(lines):
+        if state.outside(number, line, audit_comments=audit_comments):
+            yield number, line
 
 
 # HTML コメント形式: 連携側が出す JSON の投稿メタデータ。本文中のフェンスや
@@ -673,7 +705,8 @@ def _comment_starts(body: str):
     lines = body.split("\n")
     starts, last, heading = [], -1, None
     valid = True
-    for number, line in _outside_fences(lines):
+    state = _MarkdownBoundaries()
+    for number, line in _outside_fences(lines, state):
         if number != last + 1:
             heading = None
         last = number
@@ -687,23 +720,19 @@ def _comment_starts(body: str):
             heading = (number, match[1])
         elif line.strip():
             heading = None
-    return lines, starts, valid
+    return lines, starts, valid and not state.comment_problem
+
+
+def _markdown_state(lines):
+    state = _MarkdownBoundaries()
+    for number, line in enumerate(lines):
+        state.outside(number, line)
+    return state
 
 
 def _unclosed_fence(lines):
     """最後まで閉じなかったフェンスの開始位置と記号。補完と読み取りで同じ規則を使う。"""
-    opening = None
-    for number, line in enumerate(lines):
-        match = FENCE.match(line)
-        if not match:
-            continue
-        if opening:
-            fence = opening[1]
-            if match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip():
-                opening = None
-        elif not (match[1][0] == "`" and "`" in match[2]):
-            opening = number, match[1]
-    return opening
+    return _markdown_state(lines).fence
 
 
 def _fences_closed(lines):
@@ -749,8 +778,9 @@ def _front_records(meta: dict) -> tuple[list[dict], bool]:
 def _front_sections(meta: dict, body: str):
     records, valid = _front_records(meta)
     lines = body.split("\n")
-    starts = [(n, m) for n, line in _outside_fences(lines) if (m := FRONT_SECTION.fullmatch(line))]
-    valid = valid and len(starts) == len(records) and all(m[1] == str(i) for i, (_, m) in enumerate(starts, 1))
+    state = _MarkdownBoundaries()
+    starts = [(n, m) for n, line in _outside_fences(lines, state) if (m := FRONT_SECTION.fullmatch(line))]
+    valid = valid and not state.comment_problem and len(starts) == len(records) and all(m[1] == str(i) for i, (_, m) in enumerate(starts, 1))
     # count は配列そのものの件数と区切りの両方で照合。0 件は範囲の存在だけを確認する。
     valid = valid and meta.get("count", str(len(records))) == str(len(records))
     if not valid:
@@ -773,7 +803,7 @@ def _front_ids(meta: dict):
 def _section_ids(stream):
     """誤配置ファイルでは見出し直後の連続した属性だけを調べ、本文や見出しを保存しない。"""
     following = -1
-    for number, line in _outside_fences(stream):
+    for number, line in _outside_fences(stream, audit_comments=True):
         if pair := _comment_fields(line):
             fields, _ = pair
             yield from fields.get("_comment_ids", [])
@@ -787,14 +817,14 @@ def _section_ids(stream):
                 following += 1
 
 
-def _sections(body: str) -> list[tuple[str, dict, str]]:
+def _sections(body: str, *, audit_comments=False) -> list[tuple[str, dict, str]]:
     """本文の投稿節（見出し・属性・本文）。
 
     区切りはコードフェンス（``` や ~~~）の外にある「## 見出し」の直後に投稿の属性行が続く行だけ。フェンスの中の
     見出しや属性は本文に残す。属性行の続かない「## 見出し」、エスケープした「\\## 見出し」も本文。"""
     lines = body.split("\n")
     starts = []
-    for number, line in _outside_fences(lines):
+    for number, line in _outside_fences(lines, audit_comments=audit_comments):
         match = SECTION.match(line)
         if match and number + 1 < len(lines) and _attribute(lines[number + 1]):
             starts.append(number)
@@ -1157,7 +1187,7 @@ def _hold_declared(path: Path, out: _FileReader, meta: dict, folder: str, lines)
     text = "\n".join(line.rstrip("\r\n") for line in lines if not BAD_TEXT.search(line))
     comments, _ = _comment_sections(text)
     front, _ = _front_records(meta)
-    for heading, fields, _ in _sections(text) + comments + [("", record, "") for record in front]:
+    for heading, fields, _ in _sections(text, audit_comments=True) + comments + [("", record, "") for record in front]:
         post = _normalize(fields)
         reason = declared_private(meta, post, folder)
         if not reason:
@@ -1258,8 +1288,8 @@ def _read_posts(path: Path, root: Path, place: str, out: _FileReader, raw_meta: 
         return
     sections = _sections(body)
     comments, valid = _comment_sections(body)
-    if comments and (not valid or sections):
-        reject("fields", "post コメントの JSON が不正、または属性行形式と混在しています。このファイルは保留します",
+    if not valid or (comments and sections):
+        reject("fields", "HTML コメントの境界・post JSON が不正、または属性行形式と混在しています。このファイルは保留します",
                body.splitlines())
         return
     # JSON コメントは投稿境界が明示されるため、外の集約側の count は任意。
@@ -2520,8 +2550,8 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
             _tally_kind(local, strictest("kind", record.get("kind", ""), meta.get("kind", "")))
         return len(records)
     sections, section_kinds = 0, Counter()
-    run, fence = None, ""
-    for line in lines:
+    run, state = None, _MarkdownBoundaries()
+    for number, line in enumerate(lines):
         if run is not None:
             if (pair := _attribute(line)) is not None:
                 run["section"] = True
@@ -2539,16 +2569,10 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
                 run["unknown"][_name_label(generic[1], post_shared)] += 1
             sections += _finish_run(run, local, section_kinds, meta)
             run = None
-        # コードフェンスの扱いは _outside_fences と同じ（フェンスの中の見出しや属性は本文）。
-        if fence:
-            closing = FENCE.match(line)
-            if closing and closing[1][0] == fence[0] and len(closing[1]) >= len(fence) and not closing[2].strip():
-                fence = ""
+        # フェンス・HTMLコメントの扱いを reader と共通にする。
+        if not state.outside(number, line):
             continue
-        opening = FENCE.match(line)
-        if opening and not (opening[1][0] == "`" and "`" in opening[2]):
-            fence = opening[1]
-        elif (pair := _comment_fields(line)) is not None:
+        if (pair := _comment_fields(line)) is not None:
             fields, valid = pair
             if valid:
                 sections += 1

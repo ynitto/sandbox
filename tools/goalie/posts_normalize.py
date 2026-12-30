@@ -38,7 +38,11 @@ def _normalize(data: bytes) -> tuple[bytes | None, bool]:
             return (None if replacement == data else replacement), False
         start = end + 1
 
-    opening = posts._unclosed_fence(lines[start:])
+    state = posts._markdown_state(lines[start:])
+    if state.comment_problem:
+        number = state.nested_post if state.nested_post is not None else state.comment
+        raise FenceHeld(f"HTMLコメントの境界が不明（{start + number + 1} 行）")
+    opening = state.fence
     if opening is not None:
         offset, marker = opening
         number = start + offset
