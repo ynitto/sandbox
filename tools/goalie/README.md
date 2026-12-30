@@ -1285,6 +1285,10 @@ goalie の権限判定フックは、作業フォルダの
 | Web | なし | `tools.web_allow` にホスト名を足す（`*` で全部） |
 | そのほか（MCP のツールなど） | なし | `tools.allow` にツールの名前を足す。`tools.deny` に書いたツールは必ず止める |
 
+ハブでは、担当未割当でも Copilot の組み込み `read_powershell` / `list_powershell`（Bash 版も同様）で
+実行済みコマンドの出力・状態を確認できます。新しいコマンドの実行、端末への入力・停止は別の権限判定のままです。
+`tools.deny` と `tools.shell: "deny"` はこの確認にも優先します。
+
 `git push` で送信先を省略した場合は、Git の設定から既定の remote を特定し、push URL を検査します。
 
 ```json

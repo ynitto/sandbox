@@ -4292,6 +4292,10 @@ SAFE_TOOLS = {"report_intent", "think", "update_todo", "todo", "todo_write", "ta
 PATH_KEYS = ("path", "file_path", "filePath", "filename", "file", "target", "destination", "dest", "new_path", "source")
 WRITE_KEYS = ("content", "file_text", "new_str", "old_str", "new_string", "old_string", "text", "patch", "edits")
 SHELL_KEYS = ("command", "cmd", "script")
+# Copilot's built-in terminal observation tools do not execute or send input.
+# Match exact names, not an MCP tool with the same final component.
+SHELL_OBSERVE_LIST = {"list_powershell", "list_bash"}
+SHELL_OBSERVE_READ = {"read_powershell", "read_bash"}
 SHELL_META = re.compile(r"[;|`<>\r\n]|&&|\$\(")
 JOB_COMMAND = re.compile(
     r'^\s*"?[^"\s]*?(python3?|py)(\.exe)?"?\s+(?P<quote>")?'
@@ -5135,6 +5139,20 @@ def _decide(d: Path, cwd: Path, payload: dict, state: dict, policy: dict, *,
              routines.hook_scope(work or d, state, policy))
     if name in (tools.get("deny") or []):
         return f"このツールは止めています: {name}"
+    # The scheduler's allowed `job next` may be asynchronous. Reading its
+    # output or listing existing terminal sessions must not require a work ID.
+    # Do not extend this exception to input, stop, new commands or MCP tools.
+    if workspace and name in SHELL_OBSERVE_LIST | SHELL_OBSERVE_READ:
+        if tools.get("shell") == "deny":
+            return "policy.json の tools.shell が deny です"
+        if name in SHELL_OBSERVE_LIST:
+            valid = not args
+        else:
+            sid = args.get("sessionId")
+            delay = args.get("delay", 0)
+            valid = (set(args) <= {"sessionId", "delay"} and isinstance(sid, str) and bool(sid.strip())
+                     and type(delay) is int and delay >= 0)
+        return None if valid else "シェルの出力確認の引数が不正です"
     explicit_allow = not workspace and not evaluating and name in (tools.get("allow") or [])
     kind = kind_of(name, args)
     if kind in ("write", "shell") and re.search(r"\.copilot-jobs[\\/]+evidence\b",
