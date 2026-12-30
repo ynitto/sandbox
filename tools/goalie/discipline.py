@@ -693,6 +693,7 @@ def runs_setup(command: str) -> bool:
     for segment, start, _ in programs(command):
         words = [value.lower() for value, _, _ in tokens(segment[start:])]
         name = basename(words[0]) if words else ""
+        # setup_wizard.py は廃止したが、更新前に配置したコピーには残っていて動く。
         if name in ("setup_wizard.py", "system_setup.py"):
             return True
         if name in ("goalie", "goalie.py", "goalie.cmd") and words[1:3] == ["system", "setup"]:

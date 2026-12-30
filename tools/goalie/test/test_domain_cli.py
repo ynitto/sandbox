@@ -152,7 +152,7 @@ class DomainCliTests(unittest.TestCase):
     def test_modules_are_not_run_directly(self):
         # 手で動かす入口は goalie。直接動かすのは受け箱の runner と、初期設定・夜間メニュー・フックの入口だけ。
         direct = {path.name for path in GOALIE.glob("*.py") if '__name__ == "__main__"' in path.read_text(encoding="utf-8")}
-        self.assertEqual(direct, {"goalie.py", "runner.py", "setup_wizard.py", "install.py", "nightly_menu.py", "discipline.py",
+        self.assertEqual(direct, {"goalie.py", "runner.py", "install.py", "nightly_menu.py", "discipline.py",
                                   "job_token.py"})
 
     def test_read_only_system_commands_do_not_write_bytecode(self):

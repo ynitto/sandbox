@@ -2599,7 +2599,7 @@ class LegacyCleanupTests(unittest.TestCase):
         old.touch()
         new.touch()
         self.assertTrue(any(i.path == old and "新旧" in i.impact and not i.selectable for i in self.scan()))
-        for name in ("intake.py", "intake_mark.py"):
+        for name in ("intake.py", "setup_wizard.py", "intake_mark.py"):
             module = self.goalie.with_name(name)
             module.touch()
             self.assertTrue(any(i.path == module and i.selectable for i in self.scan()))
