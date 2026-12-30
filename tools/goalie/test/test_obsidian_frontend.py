@@ -140,7 +140,10 @@ class VaultTests(unittest.TestCase):
         result = ob.install(self.ws, vault)
         self.assertEqual(len(result["written"]), 5)
         choices = ob.read(settings / "plugins/quickadd/data.json")["choices"]
-        self.assertEqual([c["id"] for c in choices], ["goalie-request", "goalie-thread"])
+        self.assertEqual([c["id"] for c in choices], ["goalie-request", "goalie-thread", "goalie-excerpt"])
+        self.assertEqual(choices[2]["templatePath"], "仕事/templates/抜粋依頼.md")
+        self.assertEqual(choices[2]["folder"]["folders"], ["仕事/requests"])
+        self.assertNotIn("VALUE", choices[2]["fileNameFormat"]["format"])
         self.assertEqual(choices[0]["templatePath"], "仕事/templates/依頼.md")
         self.assertEqual(choices[1]["folder"]["folders"], ["仕事/threads"])
         self.assertEqual(choices[0]["fileNameFormat"]["format"], "{{DATE:YYYYMMDD-HHmm}} {{VALUE:件名}}")
@@ -149,6 +152,7 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(templater["folder_templates"][1]["template"], "仕事/templates/スレッド.md")
         self.assertNotIn("trigger_on_file_creation_mode", templater)
         keys = ob.read(settings / "hotkeys.json")
+        self.assertEqual(keys["quickadd:choice:goalie-excerpt"], [dict(modifiers=["Mod", "Alt"], key="E")])
         self.assertEqual(keys["quickadd:choice:goalie-thread"], [dict(modifiers=["Mod", "Alt"], key="T")])
         items = ob.read(settings / "bookmarks.json")["items"]
         self.assertEqual([i["path"] for i in items], ["仕事/today.md", "仕事/ideas.base"])
@@ -272,7 +276,8 @@ class VaultTests(unittest.TestCase):
     def test_existing_settings(self):
         vault, settings = self.settings_vault()
         quick = settings / "plugins/quickadd/data.json"
-        choices = [dict(id="goalie-request", name="自分用"), dict(id="other", name="スレッドを始める")]
+        choices = [dict(id="goalie-request", name="自分用"), dict(id="other", name="スレッドを始める"),
+                   dict(id="custom", name="抜粋からCopilot Appに依頼")]
         ob.save(quick, dict(choices=choices))
         templater = settings / "plugins/templater-obsidian/data.json"
         assignment = dict(folder="agent/requests", template="other.md")
@@ -546,6 +551,66 @@ class VaultTests(unittest.TestCase):
                   "### 人\n質問です")
         self.sync()
         self.assertEqual(ob.Note(named).fields["progress"], "登録済みの振り先を指定してください")
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node for the QuickAdd inline script")
+    def test_excerpt_draft_to_copilot(self):
+        self.install()
+        template = (self.base / "templates/抜粋依頼.md").read_text(encoding="utf-8")
+        before, script = template.split("```js quickadd\n")
+        script, after = script.split("\n```", 1)
+        # Run the shipped template with a minimal Obsidian editor. No plugin or agent required.
+        harness = r"""
+const assert = require("node:assert/strict");
+const run = new Function(require("fs").readFileSync(0, "utf8"));
+const file = {path:"docs/設計.md", basename:"設計", extension:"md"};
+const lines = ["序文", "## 見出し", "本文", "### 別の節", "送らない"];
+const editor = {
+    getSelection: () => "", getCursor: () => ({line: 2}),
+    lineCount: () => lines.length, getLine: i => lines[i],
+    getRange: (a, b) => lines.slice(a.line, b.line+1).join("\n")
+};
+const cache = {headings:[1,3].map(line => ({heading:lines[line].split(" ")[1], position:{start:{line}}}))};
+const workspace = {activeEditor:{file, editor}, getActiveFile: () => file};
+const render = () => run.call({app:{workspace, metadataCache:{getFileCache: () => cache}}});
+assert.equal(render(), "> 設計\n> ＃＃ 見出し\n> 本文");
+lines[1] = "## 更新済み";
+assert.throws(render, /更新中/);
+editor.getCursor = () => ({line: 0});
+assert.throws(render, /選択/);
+editor.getSelection = () => "a".repeat(4001);
+assert.throws(render, /4,000/);
+editor.getSelection = () => "移行方針\n## 結果\nuse: missing\n<% bad %> {{VALUE}} ![[other]] ```js quickadd";
+file.path = "wiki/private/設計.md";
+assert.throws(render, /非共有/);
+file.path = "設計.md";
+cache.frontmatter = {visibility:"private"};
+assert.throws(render, /非共有/);
+cache.frontmatter = {};
+const result = render();
+assert.doesNotMatch(result, /##|<%|\{\{|\[\[|```|送らない/);
+process.stdout.write(result);
+"""
+        result = subprocess.run(["node", "-e", harness], input=script, capture_output=True, encoding="utf-8")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        excerpt = result.stdout
+        draft = (before + excerpt + after).replace("{{CURSOR}}", "問題点を調べて")
+        draft = draft.replace("{{DATE:YYYYMMDDHHmmss}}-{{RANDOM:12}}", "test-excerpt")
+        draft = draft.replace("{{DATE:YYYY-MM-DDTHH:mm:ssZ}}", ob.now())
+        path = self.base / "requests/抜粋.md"
+        path.write_text(draft, encoding="utf-8")
+        self.sync()
+        self.assertEqual(list((self.box / "pending").glob("*.md")), [])
+        self.assertEqual(ob.section(ob.Note(path).body, "依頼"), "問題点を調べて")
+        ob.Note(path).update(dict(submit=True))
+        with patch.object(runner, "run_kiro", side_effect=AssertionError):
+            self.sync()
+            self.sync()
+        job, = (self.box / "pending").glob("*.md")
+        self.assertIn("移行方針", job.read_text(encoding="utf-8"))
+        self.assertEqual(runner.claim_next(self.box), job.stem)
+        runner.finish(self.box, job.stem, "ok", "比較完了")
+        self.sync()
+        self.assertIn("比較完了", ob.section(ob.Note(path).body, "結果"))
 
     def test_request_and_evidence(self):
         self.install()

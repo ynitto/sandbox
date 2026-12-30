@@ -497,7 +497,7 @@ class SetupWizardTests(unittest.TestCase):
         assets = root / "tools/goalie/setup_assets/obsidian-agent"
         for name in (
             "ideas.base", "feed.base", "requests.base", "threads.base", "today.md",
-            "templates/依頼.md", "templates/スレッド.md", "templates/回答.md", "templates/判定.md",
+            "templates/依頼.md", "templates/スレッド.md", "templates/回答.md", "templates/判定.md", "templates/抜粋依頼.md",
         ):
             self.assertTrue((assets / name).is_file(), name)
         feed = yaml.safe_load((assets / "feed.base").read_text(encoding="utf-8"))

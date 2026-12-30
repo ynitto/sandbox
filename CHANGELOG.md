@@ -6,6 +6,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) — vers
 ---
 
 ## [Unreleased]
+### Goalie: Obsidian の抜粋から Copilot App に依頼
+
+- 導入済みの QuickAdd に「抜粋からCopilot Appに依頼」を追加する。選択範囲か現在の節を依頼ノートに引用し、本人の確認後に既存のキューから実行する。空いていれば Mod+Alt+E で呼び出せる。
+
 ### Goalie: 「今日」の提案と承認を整備
 
 - 「今日」の定期処理は `goalie today sync` 一回で、ノートの操作受付、依頼の受け渡し、結果反映を行う。

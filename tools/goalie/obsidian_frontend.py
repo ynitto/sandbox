@@ -24,7 +24,8 @@ FOLDERS = ("ideas", "feed", "requests", "threads", "templates")
 HOME = "today.md"
 LEGACY_HOME = "今日.md"
 FILES = ("ideas.base", "feed.base", "requests.base", "threads.base", HOME,
-         "templates/依頼.md", "templates/スレッド.md", "templates/回答.md", "templates/判定.md")
+         "templates/依頼.md", "templates/スレッド.md", "templates/回答.md", "templates/判定.md",
+         "templates/抜粋依頼.md")
 save = runner.write_export_json
 
 
@@ -72,9 +73,13 @@ def root(config):
 
 
 # Missing settings are calculated in memory for both install and doctor.
-ACTIONS = (
+FOLDER_ACTIONS = (
     ("goalie-request", "依頼を書く", "依頼", "requests", "R"),
     ("goalie-thread", "スレッドを始める", "スレッド", "threads", "T"),
+)
+# 抜粋は QuickAdd から明示的に実行するときだけ。フォルダの既定雛形にはしない。
+ACTIONS = FOLDER_ACTIONS + (
+    ("goalie-excerpt", "抜粋からCopilot Appに依頼", "抜粋依頼", "requests", "E"),
 )
 
 
@@ -104,14 +109,17 @@ def quickadd_settings(data, folder, conflicts=()):
             # today.md のボタンは固定IDのコマンドを呼ぶため、名前だけ一致する
             # 手設定のchoiceやcommand無効ではボタンが効かない。警告に出す。
             if not any(c["id"] == ident and c.get("command", True) is True for c in same):
-                conflicts.append(f"{name}（同名の既存choiceを優先。today.mdのボタンが効かない）")
+                detail = "コマンドを追加できない" if ident == "goalie-excerpt" else "today.mdのボタンが効かない"
+                conflicts.append(f"{name}（同名の既存choiceを優先。{detail}）")
             continue
+        filename = ("{{DATE:YYYYMMDD-HHmmss}} 抜粋 {{RANDOM:6}}" if ident == "goalie-excerpt"
+                    else "{{DATE:YYYYMMDD-HHmm}} {{VALUE:件名}}")
         choices.append(dict(
             id=ident, name=name, type="Template", command=True,
             templatePath=f"{folder}/templates/{template}.md",
             folder=dict(enabled=True, folders=[f"{folder}/{target}"], chooseWhenCreatingNote=False,
                         createInSameFolderAsActiveFile=False, chooseFromSubfolders=False),
-            fileNameFormat=dict(enabled=True, format="{{DATE:YYYYMMDD-HHmm}} {{VALUE:件名}}"),
+            fileNameFormat=dict(enabled=True, format=filename),
             appendLink=False, openFile=True,
             fileOpening=dict(location="tab", direction="vertical", mode="default", focus=True),
             fileExistsBehavior=dict(kind="prompt"),
@@ -129,7 +137,7 @@ def templater_settings(data, folder):
     if not data.get("templates_folder"):
         data["templates_folder"] = f"{folder}/templates"
         added.append("templates_folder")
-    for _, _, template, target, _ in ACTIONS:
+    for _, _, template, target, _ in FOLDER_ACTIONS:
         path = f"{folder}/{target}"
         if not any(a["folder"] == path for a in assignments):
             assignments.append(dict(folder=path, template=f"{folder}/templates/{template}.md"))

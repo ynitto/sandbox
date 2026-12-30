@@ -269,7 +269,7 @@ Teams のクイック承認は、承認者本人と対象の版を検証でき�
 | JS Engine（mProjectsCode/obsidian-js-engine-plugin） | 不要 | 式評価は使用しない | 受付番号と既読日時は goalie が記録する。Meta Bind の JavaScript 設定も不要 |
 | Tasks（obsidian-tasks-group/obsidian-tasks） | 採用 | 最新 8.7.0（2026-11-25）、stars 約 4,153、直近の push 2026-12-08 | 期限と次の行動の表示（`today.md`） |
 | Templater（SilentVoid13/Templater） | 採用 | 最新 2.27.0（2026-11-09）、stars 約 5,451 | 依頼ノート・続き依頼のテンプレート |
-| QuickAdd（chhoumann/quickadd） | 採用 | 最新 2.35.0（2026-12-12）、stars 約 2,423 | 依頼を 1 操作で作る入口 |
+| QuickAdd（chhoumann/quickadd） | 採用 | [2.38.0](https://github.com/chhoumann/quickadd)（2026-12-30 確認） | 通常の依頼・スレッド・抜粋依頼を作る入口 |
 | Dataview（blacksmithgu/obsidian-dataview） | 任意 | stars 約 9,488、最終リリース 0.5.70（2025-04-07） | 実績は最大だが保守段階。Bases で足りる範囲は Bases を使い、Dataview のクエリは任意の代替として例示するだけにする |
 | Kanban（mgmeyers/obsidian-kanban） | 不採用 | 最終リリース 2.0.51（2024-05-31） | 更新が止まっている。状態の遷移は Bases の状態別グループで見せる |
 | Buttons（shabegom/buttons） | 不採用 | 最終リリース 0.9.13（2025-08-26） | Meta Bind で代わりができる |
@@ -283,7 +283,8 @@ Homepage と Commander は、`today.md` のホーム画面化（[§7.7](#77-toda
 | 対象 | 補う内容 |
 |---|---|
 | QuickAdd（`plugins/quickadd/data.json`） | 「依頼を書く」（ID `goalie-request`、`templates/依頼.md` から `requests/` へ）と「スレッドを始める」（ID `goalie-thread`、`templates/スレッド.md` から `threads/` へ）。種類 Template、コマンドとして登録、ファイル名 `{{DATE:YYYYMMDD-HHmm}} {{VALUE:件名}}`、作成後に開く。ID は固定で配るので、コマンド ID は `quickadd:choice:goalie-request` と `quickadd:choice:goalie-thread` になる |
-| ホットキー（`hotkeys.json`） | 上の 2 つのコマンドに順に Mod+Alt+R、Mod+Alt+T。そのキーが既に使われていれば割り当てず、警告に出す。QuickAdd が無ければ飛ばす |
+| QuickAdd の抜粋依頼 | 「抜粋からCopilot Appに依頼」（ID `goalie-excerpt`、`templates/抜粋依頼.md` から `requests/` へ）。Template、コマンド登録、作成後に開く。ファイル名は `{{DATE:YYYYMMDD-HHmmss}} 抜粋 {{RANDOM:6}}`。フォルダの既定雛形にはしない |
+| ホットキー（`hotkeys.json`） | 上の 3 つのコマンドに順に Mod+Alt+R、Mod+Alt+T、Mod+Alt+E。そのキーが既に使われていれば割り当てず、警告に出す。QuickAdd が無ければ飛ばす |
 | Templater（`plugins/templater-obsidian/data.json`） | テンプレートフォルダ（未設定のときだけ `agent/templates`）と、`requests/`・`threads/` へのフォルダ別テンプレートの割当。**ファイル作成時の自動実行は有効にしない**（他のフォルダの動きを変えないため。QuickAdd 経由なら自動実行なしで式が埋まる） |
 | プロパティ型（`types.json`） | 日時（`updated_at` など）、チェックボックス（`seen`・`pinned`・`submit`・`followup`）、数値（`revision`・`handled_seq`・旧ノート用の `submit_seq` など）。未定義の名前だけ |
 | ブックマーク（`bookmarks.json`） | 「今日（goalie）」（`today.md`）と「判定待ち（goalie）」（`ideas.base`） |
@@ -399,7 +400,7 @@ Homepage と Commander は、`today.md` のホーム画面化（[§7.7](#77-toda
 | [`feed/2026-12/20261219-1005 出来事 3f2a9c1d0b7e.md`](obsidian-frontend/agent/feed/2026-12/20261219-1005%20出来事%203f2a9c1d0b7e.md) | 出来事ノートの例（提案を作る・見送る） |
 | [`threads/20261215-1000 売上報告の数字を確かめる.md`](obsidian-frontend/agent/threads/20261215-1000%20売上報告の数字を確かめる.md) | 1 往復目の返信と 2 往復目の実行中を含むスレッドノートの例。`use:` の指示を含む（§12・§13） |
 
-wizard は一覧と雛形のほかに、QuickAdd の次の 2 件を（導入済みで、同じ ID・名前が無いときだけ）配る（§6 の配布設定）。手で設定するときも同じ値にすれば、`today.md` のボタンとホットキーがそのまま効く。
+wizard は一覧と雛形のほかに、QuickAdd の抜粋依頼（§6）と次の 2 件を（導入済みで、同じ ID・名前が無いときだけ）配る（§6 の配布設定）。手で設定するときも同じ値にすれば、`today.md` のボタンとホットキーがそのまま効く。
 
 | 項目 | 依頼を書く | スレッドを始める |
 |---|---|---|
@@ -411,6 +412,12 @@ wizard は一覧と雛形のほかに、QuickAdd の次の 2 件を（導入済�
 | コマンドとして登録 | 有効 | 有効 |
 | 作成後に開く | 有効（新しいタブ） | 有効（新しいタブ） |
 | ホットキー | Mod+Alt+R（空いているときだけ） | Mod+Alt+T（空いているときだけ） |
+
+### 選択範囲からの依頼
+
+[QuickAdd のインラインスクリプト](https://quickadd.obsidian.guide/docs/InlineScripts/) は新しいノートを開く前に動くため、編集中のノートの選択範囲をそのまま取り出せる。未選択なら現在の見出しの範囲に限る。リンク先・他のタブは読まない。引用は通常の依頼ノートの「参考資料」に置き、「依頼」だけをツール指示の判定に使う。送信は本人が行い、既存の採否・実行キューを通す。結果も同じノートに戻る。[操作手順](../../../tools/goalie/README.md#ローカル-vault-で判定依頼相談する)
+
+実行の主役は Copilot App。Kiro は設定済みの任意の経路に限る。Kiro Bridge・Terminal Launcher・専用の常駐 API・新しい AI プラグインへの依存は増やさない。
 
 ## 9. Dataview を使う場合（任意）
 

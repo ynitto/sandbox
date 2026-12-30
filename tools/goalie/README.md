@@ -1202,14 +1202,14 @@ stdout に JSON を 1 件出します。出力時は `{"exported":[],"skipped":[
 
 wizard の Obsidian 選択か、次のコマンドで既存のローカル Vault に `agent/` を用意します。
 雛形は [`tools/goalie/setup_assets/obsidian-agent/`](setup_assets/obsidian-agent/) に同梱したもの（雛形の正本はここだけ。設計書の [例のノート](../../docs/guides/personal-agent/obsidian-frontend/agent/) は配りません）から、不足分をコピーします。
-同梱版と内容が違う雛形（`agent/` 直下の `.base` と `agent/templates/` の 4 つ）は、古い内容を同じフォルダの `<名前>.bak` に退避してから新しい雛形に差し替えます。
+同梱版と内容が違う雛形（`agent/` 直下の `.base` と `agent/templates/` の 5 つ）は、古い内容を同じフォルダの `<名前>.bak` に退避してから新しい雛形に差し替えます。
 `agent/today.md` は初回だけ作成し、再設定で上書きしません。候補・承認・結果の区画だけを更新します。
 
 `.bak` が既にあるときは退避先を上書きせず、その雛形も差し替えずに結果へ表示します。`.bak` を確かめて片付けてから再実行してください。
 `requests/` や `threads/` などに書いたノートは変更しません。
 `.obsidian/` がある場合は既存設定を優先し、プロパティ型と「今日」「判定待ち」のブックマークを補います。
-導入済みのプラグインに限り、QuickAdd の「依頼を書く」「スレッドを始める」と空いているホットキー
-（順に Mod+Alt+R、Mod+Alt+T）、Templater のテンプレートフォルダと依頼・スレッドの割当を追加します。
+導入済みのプラグインに限り、QuickAdd の「依頼を書く」「スレッドを始める」「抜粋からCopilot Appに依頼」と空いているホットキー
+（順に Mod+Alt+R、Mod+Alt+T、Mod+Alt+E）、Templater のテンプレートフォルダと依頼・スレッドの割当を追加します。
 Templater のファイル作成時の自動実行は有効化しません。プラグインなしでも frontmatter を直接編集できます。
 スレッドはプロパティの `submit` にチェックを入れて送信し、`seen` で既読にできます。Meta Bind は任意です。「送る」「既読にする」ボタンは固定値を書くだけなので JS Engine は不要です。
 
@@ -1225,6 +1225,15 @@ python tools/goalie/goalie.py vault sync --dir C:/work/hub
 設定は `vault`（絶対パス）、`folder`（既定 agent）、`settle_sec`（既定10秒）です。
 任意の `outbox` を設定すると返信と確認待ちの通知 JSON を出します。Vault は同期対象外に置き、
 機密や資格情報は依頼・題・報告に含めないでください。既知の資格情報の文字列を伏せても機密の自動判定はできません。
+
+**ノートの一部を Copilot App に渡す**（[QuickAdd](https://github.com/chhoumann/quickadd) の [Template とインラインスクリプト](https://quickadd.obsidian.guide/docs/InlineScripts/) を使用）
+
+1. QuickAdd を有効にした Vault で、Obsidian を終了して上記の `vault setup` を再実行し、Obsidian を開き直します。既存のコマンドや使用中のキーは上書きしません。
+2. Markdown の編集画面で文章を選び、**Mod+Alt+E**（Windows は Ctrl、Mac は Command）かコマンドパレットの「QuickAdd: 抜粋からCopilot Appに依頼」を実行します。未選択ならカーソル位置の見出しから次の見出しの手前までを使います。見出しが無ければ範囲を選択してください。
+3. `requests/` に開いた下書きの「依頼」に、例えば「移行のリスクを重要順に3つ挙げて」と書きます。「参考資料」には元のノート名と抜粋だけが入ります。引用内の一部の記号はテンプレートや埋め込みとして動かないよう全角になります。内容と振り先を確認し、「送る」か `submit` で提出します。
+4. 既存の巡回と Copilot App の自動実行で通常の依頼として処理します。「今日」から同じノートの結果を確認でき、完了後は「続きを頼む」を使えます。アプリの直接起動や Kiro の高速レーンは使いません。
+
+抜粋は4,000文字までです。`private/` 配下と `visibility: private` のノートは対象外です。選んだ内容は送信前に依頼ノートへ複製されます。共有できる範囲だけを選び、機密や資格情報は含めないでください。QuickAdd が無い環境で手動複製する場合は「依頼」を使います。
 
 - `ideas/` の `decision` に「承認」か「却下」を入力します。却下には `decision_reason` が必要です。
   Teams の採否には通知の `revision` も整数で返します。承認者本人の確認は Teams 側で行います。
