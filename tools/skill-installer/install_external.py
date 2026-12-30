@@ -1268,6 +1268,18 @@ _SKILL_PATTERNS = {
 }
 _MAX_SKILL_BYTES = 8 * 1024 * 1024
 _EXEC_SUFFIXES = {".exe", ".dll", ".bat", ".cmd", ".ps1", ".sh", ".mjs", ".cjs", ".js", ".py"}
+# 決まった計算を AI に暗算させていないか見直す目印。悪性判定ではない。
+_SCRIPT_CANDIDATE_WORDS = (
+    "計算", "集計", "合計", "件数", "日付の差",
+    "calculate", "total", "count",
+)
+_SCRIPT_CANDIDATE = re.compile(
+    "|".join(
+        re.escape(word) if not word.isascii() else rf"\b{re.escape(word)}\b"
+        for word in _SCRIPT_CANDIDATE_WORDS
+    ),
+    re.IGNORECASE,
+)
 
 
 def _skill_entries(folder: Path, errors: list):
@@ -1285,6 +1297,8 @@ def _skill_entries(folder: Path, errors: list):
 
 def _skill_findings(skill: Path, errors: list):
     pending = [skill]
+    has_scripts = False
+    candidate = None
     while pending:
         for path, mode in _skill_entries(pending.pop(), errors):
             rel = path.relative_to(skill.parent)
@@ -1293,8 +1307,11 @@ def _skill_findings(skill: Path, errors: list):
             if stat.S_ISLNK(mode) or path.name.startswith(".") or (stat.S_ISDIR(mode) and path.name == "node_modules"):
                 yield "bundled-exec", str(rel)
             elif stat.S_ISDIR(mode):
+                if path.name == "scripts":
+                    has_scripts = True
                 pending.append(path)
             elif path.suffix.lower() in _EXEC_SUFFIXES:
+                has_scripts = True
                 yield "bundled-exec", str(rel)
             elif path == skill / "SKILL.md" and stat.S_ISREG(mode):
                 try:
@@ -1307,13 +1324,18 @@ def _skill_findings(skill: Path, errors: list):
                             for kind, pattern in _SKILL_PATTERNS.items():
                                 if pattern.search(line):
                                     yield kind, f"{rel}:{number}"
+                            if candidate is None and _SCRIPT_CANDIDATE.search(line):
+                                candidate = f"{rel}:{number}"
                 except (OSError, ValueError) as exc:
                     errors.append(path)
                     print(f"警告: {path} を読み取れません: {exc}", file=sys.stderr)
+    if candidate and not has_scripts:
+        yield "script-candidate", candidate
 
 
 def audit_skills(agents: list[str], only: list[str], skip: list[str]) -> int:
     counts = {"install-time-exec": 0, "suspicious-source": 0, "bundled-exec": 0}
+    candidates = 0
     errors: list = []
     print("導入済みスキルの中身の点検（読み取り専用）")
     for agent in agents:
@@ -1342,9 +1364,13 @@ def audit_skills(agents: list[str], only: list[str], skip: list[str]) -> int:
             if not stat.S_ISDIR(mode):
                 continue
             for kind, location in _skill_findings(skill, errors):
-                counts[kind] += 1
+                if kind == "script-candidate":
+                    candidates += 1
+                else:
+                    counts[kind] += 1
                 print(f"  {kind} / {skill.name} / {location}")
-    print(f"総数 {sum(counts.values())}  " + "  ".join(f"{k} {v}" for k, v in counts.items()))
+    print(f"総数 {sum(counts.values())}  " + "  ".join(f"{k} {v}" for k, v in counts.items())
+          + f"  script-candidate {candidates}")
     print("検出は悪性判定ではなく目視確認の目印です。正当なスキルにもスクリプトの同梱はあります。")
     return int(any(counts.values()) or bool(errors))
 

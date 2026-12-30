@@ -725,6 +725,30 @@ class AuditSkillsTest(unittest.TestCase):
         self.assertNotIn("install-time-exec /", output)
         self.assertNotIn("run.sh", output)
 
+    def test_script_candidate_once(self):
+        body = "件数を数える\n合計も出す\n"
+        self.doc.write_text(body, encoding="utf-8")
+        code, output = self.audit("--agent", "kiro", "--only", "custom")
+        self.assertEqual(output.count("script-candidate / custom /"), 1)
+        self.assertIn(f"script-candidate / custom / {Path('custom/SKILL.md')}:1", output)
+        self.assertNotIn("件数を数える", output)
+        self.assertNotIn("合計も出す", output)
+        self.assertIn("script-candidate 1", output)
+
+    def test_script_candidate_skipped_when_scripts_dir(self):
+        self.doc.write_text("calculate the total\n", encoding="utf-8")
+        (self.skill / "scripts").mkdir()
+        _, output = self.audit("--agent", "kiro", "--only", "custom")
+        self.assertNotIn("script-candidate /", output)
+        self.assertIn("script-candidate 0", output)
+
+    def test_script_candidate_only_exits_zero(self):
+        self.doc.write_text("日付の差を出す\n", encoding="utf-8")
+        code, output = self.audit("--agent", "kiro", "--only", "custom")
+        self.assertEqual(code, 0)
+        self.assertIn("script-candidate / custom /", output)
+        self.assertIn("総数 0", output)
+
     def test_exclusive(self):
         for flag in ("--audit-refs", "--audit-mcp"):
             with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as error:
