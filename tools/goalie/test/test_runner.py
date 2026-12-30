@@ -271,6 +271,22 @@ class BoxTest(unittest.TestCase):
         got, more = job.wait_claim(self.box, until=100, chunk=10, poll=1, wall=fake.clock, sleep=fake.sleep)
         self.assertEqual((got, more, fake.now), (None, False, 100))
 
+    def test_dangling_claim_lock_does_not_create_target_or_claim(self):
+        ident = job.submit(self.box, "待ち")
+        lock = self.box / ".claim.lock"
+        target = self.box / "tmp" / "missing"
+        try:
+            lock.symlink_to(target)
+        except (OSError, NotImplementedError) as error:
+            self.skipTest(str(error))
+        with self.assertRaises(FileNotFoundError):
+            job.claim_next(self.box, lock_wait=0)
+        self.assertFalse(target.exists())
+        self.assertTrue((self.box / "pending" / f"{ident}.md").exists())
+        lock.unlink()
+        self.assertEqual(job.claim_next(self.box), ident)
+        self.assertIsNone(job.claim_next(self.box))
+
     def test_claim_lock_contention_is_not_an_empty_queue(self):
         ident = job.submit(self.box, "待ち")
         path = self.box / ".claim.lock"

@@ -409,7 +409,9 @@ LOCK_CONTENTION = {errno.EACCES, errno.EAGAIN, errno.EDEADLK, errno.EWOULDBLOCK}
 @contextmanager
 def result_export_lock(path: Path, *, blocking: bool = False, classify_contention: bool = False):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a+b") as lock:
+    # claim のリンク先が消えていたら、別のロックを新設せず取得を止める。
+    mode = "r+b" if classify_contention and path.is_symlink() else "a+b"
+    with path.open(mode) as lock:
         if os.name == "nt":
             import msvcrt
 
