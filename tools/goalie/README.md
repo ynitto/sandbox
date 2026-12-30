@@ -29,7 +29,7 @@
 
 以前の入口（`goalie intake`・`goalie derivatives`・`goalie e2e` などのトップレベルのコマンドと、`posts_mark.py`・`knowledge_curate.py`・`feed_events.py` などの直接実行）は使えません（互換の入口はありません）。上の表のコマンドを使います。例: `goalie posts …`・`goalie system derivatives …`・`goalie system e2e`・`goalie posts mark …`・`goalie knowledge curate`。
 
-CLI 更新時は、更新したリポジトリから `goalie.py system setup` を再実行し、DAG・設定・Copilot プロンプトを更新する。手編集のあるファイルは上書きせず、`.new` の差分を確認して必要な変更を取り込む。Dagu は `run`・`batch`、Copilot 自動実行は既存の `job` を使用する。受け箱の作業記録と、利用者が承認・取り消しする対象は別に扱う。
+CLI 更新時は、更新したリポジトリで `python tools/goalie/install.py` を実行し、DAG・設定・Copilot プロンプトを更新する。手編集のあるファイルは上書きせず、`.new` の差分を確認して必要な変更を取り込む。Dagu は `run`・`batch`、Copilot 自動実行は既存の `job` を使用する。受け箱の作業記録と、利用者が承認・取り消しする対象は別に扱う。
 
 上層の `goalie.py` は目標・出来事・提案を管理します。下層の runner は受け箱を通して GitHub Copilot の
 デスクトップアプリに依頼を渡し、結果を受け取ります。下層は `goalie.py job` または `runner.py` で使えます。
