@@ -225,6 +225,35 @@ class InstallTests(unittest.TestCase):
         setup.assert_not_called()
         self.assertEqual(system_setup.install_record(self.home), {})
 
+    def test_backup_failure_stops_manual_and_automatic_setup(self):
+        hub = self.saved()
+        folder = self.skills / "git-skill-manager"
+        folder.mkdir(parents=True)
+        manifest, backups = folder / "SKILL.md", self.home / ".copilot/skill-backups"
+        manifest.write_bytes(b"edited")
+        backups.write_bytes(b"blocked")
+        settings = system_setup.read_object(hub / ".copilot-jobs/setup-state.json")["settings"]
+        with patch.object(install, "skill_history", return_value=set()):
+            code, screen, regenerate, setup = self.start("")
+            self.assertEqual(code, 1, screen)
+            self.assertIn("[要確認] スキル", screen)
+            regenerate.assert_not_called()
+            setup.assert_not_called()
+            self.assertEqual(system_setup.install_record(self.home), {})
+            self.assertEqual(manifest.read_bytes(), b"edited")
+            with patch.object(install.auto_update, "pinned_settings", return_value=(settings, {})), \
+                    patch.object(install, "regenerate", return_value=0) as regenerate:
+                code, screen = self.call(lambda: install.auto_update.apply_update(str(hub)))
+                self.assertEqual(code, 1, screen)
+                regenerate.assert_not_called()
+                self.assertEqual(manifest.read_bytes(), b"edited")
+                backups.unlink()
+                code, screen = self.call(lambda: install.auto_update.apply_update(str(hub)))
+                self.assertEqual(code, 0, screen)
+                regenerate.assert_called_once_with(self.root, hub)
+            self.assertEqual(next(backups.rglob("*.bak")).read_bytes(), b"edited")
+            self.assertEqual(manifest.read_bytes(), (install.SKILLS / "git-skill-manager/SKILL.md").read_bytes())
+
     def test_terminal_is_required_and_options_are_refused(self):
         for args, message in (([], "端末で起動してください"), (["--yes"], "オプションを取りません")):
             result = subprocess.run([sys.executable, "-B", str(HERE / "install.py"), *args], input="",
