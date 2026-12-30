@@ -20,6 +20,7 @@ bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
 JOBS_PY = HERE.parents[2] / "goalie" / "goalie.py"
 sys.path.insert(0, str(JOBS_PY.parent))
+import goalie  # noqa: E402
 import runner as jobs  # noqa: E402
 
 REQUEST_ID = "req-1"
@@ -176,7 +177,9 @@ class RoutingTest(unittest.TestCase):
                             "--ledger", str(self.ledger), "--jobs-py", str(JOBS_PY), "--python", sys.executable)
         self.assertEqual(json.loads(out)["job"], job_id)
         # 振り先の表も同じファイル。target add は Teams の項目を残して説明だけを変える
-        call(jobs, "target", "add", "--dir", str(self.hub), "--to", str(self.docs), "--name", "docs", "--description", "手順書")
+        code, _, err = call(goalie, "system", "targets", "add", "--dir", str(self.hub), "--to", str(self.docs),
+                            "--name", "docs", "--description", "手順書")
+        self.assertEqual(code, 0, err)
         kept = json.loads(self.targets.read_text(encoding="utf-8"))["targets"]["docs"]
         self.assertEqual((kept["gitlab_project"], kept["description"]), ("g/docs", "手順書"))
 
