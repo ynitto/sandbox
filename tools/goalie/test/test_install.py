@@ -233,13 +233,6 @@ class InstallTests(unittest.TestCase):
             self.assertIn(message, result.stderr)
         self.assertEqual(self.files(), {Path("home"): None})
 
-    def test_retired_entry_only_points_to_the_new_commands(self):
-        result = subprocess.run([sys.executable, "-B", str(HERE / "setup_wizard.py")], input="",
-                                capture_output=True, encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"})
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("tools/goalie/install.py", result.stderr)
-        self.assertIn("goalie system setup", result.stderr)
-
     # ---- スキル
 
     def test_skills_reach_kiro_when_present_and_run_standalone(self):

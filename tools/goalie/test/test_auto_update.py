@@ -232,7 +232,7 @@ class UpdateTests(unittest.TestCase):
     def test_files_that_installed_older_versions_look_for_are_kept(self):
         # 配置済みの旧版は、pull した clone にこれらがあることを確かめ、apply_update(ハブ) を呼ぶ。
         # 消すと、各 PC の自動更新が止まる。
-        for name in ("auto_update.py", "setup_wizard.py", "system_setup.py"):
+        for name in ("auto_update.py", "system_setup.py"):
             self.assertTrue((HERE / name).is_file(), name)
         self.assertEqual(auto_update.apply_update.__code__.co_varnames[:auto_update.apply_update.__code__.co_argcount],
                          ("directory",))

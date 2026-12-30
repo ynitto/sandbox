@@ -51,7 +51,7 @@
 
 - [x] goalie・`dags/`・`setup_assets/`・change-watch・プラグイン・スキルの配置を install.py に移す。既存の change-watch とプラグインも更新する。
 - [x] 自動更新を 7 の順に切り替える。旧版の `auto_update.py` から最初の 1 回が通ることをテストする。
-- [x] `setup_wizard.py` を案内だけにする（次の版で削除する）。
+- [x] `setup_wizard.py` を案内だけにする（#1523 のマージ後に削除した。配置先に残ったものは旧モジュールとして点検・削除できる）。
 - [x] 実行禁止と案内を install.py に広げる。
 
 install.py もオプションなし・端末必須にし、画面は `system setup` の確認画面の形を借りる。clone か基準フォルダが前回と違うときは再生成せず、`system setup` を開いて人が確かめる。
