@@ -1,4 +1,6 @@
 """A disposable hub + Vault exercises the actual wizard migration backend."""
+from contextlib import redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -381,6 +383,35 @@ class WikiMigrationTests(unittest.TestCase):
              patch("builtins.input", side_effect=[str(self.hub), "notes/wiki", "2", "y", "n"]):
             self.assertEqual(system_setup.migrate_wiki(system_setup.Options()), 130)
         self.assertFalse((self.vault / "notes/wiki").exists())
+
+    def test_installed_copy_migrates_with_recorded_clone(self):
+        """install.py で配置したコピーには .github/skills が無い。記録した clone のスキルで移行できる。"""
+        import install
+
+        root = self.base / "基準 root"
+        with patch.dict(os.environ, {"GOALIE_SETUP_HOME": str(self.home)}):
+            installer = install.Installer(root, external_skills=(), local_skills=())
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(installer.install_goalie(), "済")
+        code = ("import sys, wiki_migration as wm; from pathlib import Path; "
+                "ctx = wm.discover(Path(sys.argv[1]), Path(sys.argv[2])); "
+                "wm.migrate(ctx, wm.destination(ctx, 'notes/wiki'), share=True)")
+
+        def migrate():
+            return subprocess.run([sys.executable, "-B", "-c", code, str(self.hub), str(self.home)],
+                                  cwd=root / "tools/goalie", capture_output=True, encoding="utf-8",
+                                  env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+
+        result = migrate()                              # clone の記録が無ければ、何も変えずに直し方を示す
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("install.py", result.stderr)
+        self.assertFalse((self.vault / "notes/wiki").exists())
+        self.assertFalse(wm.active(self.hub))
+
+        system_setup.remember(self.home, install={"source": str(system_setup.REPO)})
+        result = migrate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.vault / "notes/wiki/atom/新しい題.md").is_file())
 
 
 if __name__ == "__main__":

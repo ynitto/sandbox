@@ -234,6 +234,30 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(thread.read_bytes(), b"second edit\n")
         self.assertEqual(thread.with_name("スレッド.md.bak").read_bytes(), old)
 
+    def test_interrupted_template_refresh_can_be_retried(self):
+        vault, _ = self.settings_vault()
+        ob.install(self.ws, vault)
+        thread = vault / "agent/templates/スレッド.md"
+        backup = thread.with_name("スレッド.md.bak")
+        current, old = thread.read_bytes(), b"old template\n"
+        thread.write_bytes(old)
+        # Windows では、同期ソフトなどが開いているファイルは置き換えられない。
+        with patch.object(ob.os, "replace", side_effect=PermissionError("使用中")):
+            with self.assertRaises(PermissionError):
+                ob.refresh_template(thread, current.decode("utf-8"))
+        self.assertEqual(thread.read_bytes(), old)
+        self.assertEqual(ob.install(self.ws, vault)["updated"], ["templates/スレッド.md"])
+        self.assertEqual(thread.read_bytes(), current)
+        self.assertEqual(backup.read_bytes(), old)
+
+        # 読めなかったときに、空の退避先を残さない。
+        backup.unlink()
+        thread.write_bytes(old)
+        with patch.object(Path, "read_bytes", side_effect=PermissionError("使用中")):
+            with self.assertRaises(PermissionError):
+                ob.refresh_template(thread, current.decode("utf-8"))
+        self.assertFalse(backup.exists())
+
     @unittest.skipUnless(hasattr(os, "mkfifo"), "requires FIFO support")
     def test_special_settings_are_skipped(self):
         vault, settings = self.settings_vault()

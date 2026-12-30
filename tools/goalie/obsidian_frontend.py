@@ -356,13 +356,22 @@ def template_matches(path, content):
 
 
 def refresh_template(path, content):
-    """古い雛形を同じフォルダの .bak へ退避してから差し替える。退避先が既にあれば何もしない。"""
+    """古い雛形を同じフォルダの .bak へ退避してから差し替える。別の内容の退避先が既にあれば何もしない。"""
     backup = path.with_name(path.name + ".bak")
+    old = path.read_bytes()
     try:
-        with backup.open("xb") as stream:
-            stream.write(path.read_bytes())
+        output = backup.open("xb")
     except FileExistsError:
-        return False
+        # 前回、退避した後の差し替えに失敗していれば、同じ内容の退避先が残っている。
+        if not backup.is_file() or backup.read_bytes() != old:
+            return False
+    else:
+        try:
+            with output:
+                output.write(old)
+        except (OSError, KeyboardInterrupt):
+            backup.unlink(missing_ok=True)   # 書きかけの退避先を残すと、次回も更新できない
+            raise
     temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
         with temporary.open("x", encoding="utf-8", newline="\n") as stream:

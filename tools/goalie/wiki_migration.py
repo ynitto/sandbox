@@ -260,11 +260,25 @@ def file_hash(path):
     return runner.source_digest(path, info, info.st_size)[1]
 
 
-def helpers():
+def shipped_skills(home):
+    """配布元のスキルの置き場。install.py で配置したコピーからは、記録した導入元の clone を使う。"""
+    import system_setup
+
+    source = system_setup.install_record(home).get("source")
+    clones = [Path(__file__).resolve().parents[2]]
+    if isinstance(source, str) and Path(source).is_absolute():
+        clones.append(Path(source))
+    for clone in clones:
+        skills = clone / ".github/skills"
+        if (skills / "wiki-use/scripts").is_dir():
+            return skills
+    raise ValueError("移行に使うスキルが見つかりません。リポジトリの clone で python tools/goalie/install.py を"
+                     "実行してからやり直してください")
+
+
+def helpers(home):
     # Same conversion and link-rewriting routines as the shipped Wiki skill.
-    scripts = Path(__file__).resolve().parents[2] / ".github/skills/wiki-use/scripts"
-    if not scripts.is_dir():
-        raise ValueError("リポジトリの .github/skills/wiki-use も取得して実行してください")
+    scripts = shipped_skills(home) / "wiki-use/scripts"
     sys.path.insert(0, str(scripts))
     try:
         import wiki_migrate
@@ -320,7 +334,7 @@ def legacy_memory(text, knowledge):
 
 
 def build(ctx, target, stage, *, share):
-    migrate, knowledge = helpers()
+    migrate, knowledge = helpers(ctx.home)
     original = {}
     mapping = {}
     entries = {}
@@ -537,7 +551,6 @@ def changes_for(ctx, target, mapping, *, share=True):
                 skill.pop(key, None)
         changes[path] = (before, json_bytes(registry))
         scripts = path.parent / "skills/persona-use/scripts"
-        source_scripts = Path(__file__).resolve().parents[2] / ".github/skills/persona-use/scripts"
         if scripts.is_dir():
             utility = read_bytes(scripts / "persona_utils.py")
             flag, baseline = PERSONA_UPGRADES["persona_utils.py"]
@@ -548,11 +561,11 @@ def changes_for(ctx, target, mapping, *, share=True):
                     installed = scripts / name
                     before_script = read_bytes(installed)
                     if before_script is not None and digest(before_script.replace(b"\r\n", b"\n")) == old_digest:
-                        changes[installed] = (before_script, (source_scripts / name).read_bytes())
+                        changes[installed] = (before_script, (shipped_skills(ctx.home) / "persona-use/scripts" / name).read_bytes())
         ltm_script = path.parent / "skills/ltm-use/scripts/store_backend.py"
         before_ltm = read_bytes(ltm_script)
         if before_ltm is not None and digest(before_ltm.replace(b"\r\n", b"\n")) == LTM_UPGRADE[1]:
-            changes[ltm_script] = (before_ltm, (source_scripts.parents[1] / "ltm-use/scripts/store_backend.py").read_bytes())
+            changes[ltm_script] = (before_ltm, (shipped_skills(ctx.home) / "ltm-use/scripts/store_backend.py").read_bytes())
     setup = ctx.hub / SETUP
     before_setup = read_bytes(setup)
     data = object_at(setup, {})
