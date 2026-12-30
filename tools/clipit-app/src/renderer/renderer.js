@@ -560,7 +560,9 @@ function updateActions() {
   quickMath.textContent = (data?.kind === "table" ? "合計" : "答え") + "をコピー";
   quickMath.title = value == null ? "" : String(value);
   // At most one of calculation, path, link, JSON and Markdown is offered.
-  const path = isText && !data && !link ? convertPaths(clip.text) : isFile ? convertPaths(clip.path) : null;
+  const pathInput = isText && !data && !link ? clip.text : isFile ? clip.path : null;
+  const path = pathInput === null ? null : convertPaths(pathInput);
+  byId("copy-slash-path").hidden = several || !convertWindowsSlashPaths(pathInput);
   // Lines picked out of a log or a page come only where none of the actions above fits, so a table
   // with a status column keeps its statistics and a JSON or formatted copy keeps its own button.
   const step = link ? { kind: "link", text: link, label: "きれいなリンクを貼る" } :
@@ -815,6 +817,16 @@ byId("convert-path").onclick = perform(() => {
   const clip = selectedClip();
   const { target, text } = convertPaths(clip.kind === "file" ? clip.path : clip.text);
   return editOrPaste({ converted: text }, target + "のパスにしました。");
+});
+byId("copy-slash-path").onclick = perform(async () => {
+  const clip = selectedClip();
+  if (!clip || picked.length) return;
+  const text = convertWindowsSlashPaths(clip.kind === "file" ? clip.path : clip.kind === "text" ? clip.text : null);
+  if (text === null) return;
+  await copyResult(text);
+  closePopover("clip-more");
+  closePopover("minimal-actions");
+  status("Windowsパス（/）をコピーしました。");
 });
 byId("paste-path").onclick = perform(async () =>
   editOrPaste({ converted: await request(api.getImagePath(selectedId)) }, "パスにしました。"));
