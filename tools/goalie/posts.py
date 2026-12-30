@@ -2815,8 +2815,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         # 台帳との同一版競合や古い版が多数あっても、現在の集約の異常を埋もれさせない。
         shown = warnings
-        print(f"集約マークダウンの警告: {len(warnings)} 件"
-              + (f"（{warning_counts(warnings)}）" if warnings and args.summary else ""))
+        if warnings or args.summary:
+            print(f"集約マークダウンの警告: {len(warnings)} 件"
+                  + (f"（{warning_counts(warnings)}）" if warnings and args.summary else ""))
         if args.summary:
             shown = []
         elif not args.all_warnings:
