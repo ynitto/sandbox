@@ -4296,6 +4296,10 @@ SHELL_KEYS = ("command", "cmd", "script")
 # Match exact names, not an MCP tool with the same final component.
 SHELL_OBSERVE_LIST = {"list_powershell", "list_bash"}
 SHELL_OBSERVE_READ = {"read_powershell", "read_bash"}
+SHELL_OBSERVE_MUTATION_KEYS = {
+    "raw", "command", "cmd", "script", "input", "stdin", "text", "content", "file", "filename",
+    "path", "filepath", "outputfile", "outputpath", "destination", "dest", "target", "write", "stop", "kill", "terminate",
+}
 SHELL_META = re.compile(r"[;|`<>\r\n]|&&|\$\(")
 JOB_COMMAND = re.compile(
     r'^\s*"?[^"\s]*?(python3?|py)(\.exe)?"?\s+(?P<quote>")?'
@@ -4386,6 +4390,27 @@ def tool_args(payload: dict) -> dict:
         except json.JSONDecodeError:
             return {"_raw": raw}
     return raw if isinstance(raw, dict) else {"_raw": str(raw)}
+
+
+def shell_observe_args_valid(name: str, args: dict, payload: dict) -> bool:
+    """The exact built-in tool's capability is read-only; Copilot validates its own schema.
+
+    Do not guess a version-specific session ID/delay/filter schema. Still fail closed
+    on malformed input or fields that describe execution, input, paths or writes.
+    """
+    raw = payload.get("toolArgs", payload.get("tool_input", payload.get("toolInput", {})))
+    if name in SHELL_OBSERVE_LIST and (raw is None or isinstance(raw, str) and raw.strip() == "null"):
+        return True  # no-argument listing can be encoded as null
+    stack = [args]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, dict):
+            if any(re.sub(r"[^a-z0-9]", "", key.lower()) in SHELL_OBSERVE_MUTATION_KEYS for key in value):
+                return False
+            stack.extend(value.values())
+        elif isinstance(value, list):
+            stack.extend(value)
+    return True
 
 
 def inside(base: Path, target: Path) -> "tuple[str, ...] | None":
@@ -5145,14 +5170,16 @@ def _decide(d: Path, cwd: Path, payload: dict, state: dict, policy: dict, *,
     if workspace and name in SHELL_OBSERVE_LIST | SHELL_OBSERVE_READ:
         if tools.get("shell") == "deny":
             return "policy.json の tools.shell が deny です"
-        if name in SHELL_OBSERVE_LIST:
-            valid = not args
-        else:
-            sid = args.get("sessionId")
-            delay = args.get("delay", 0)
-            valid = (set(args) <= {"sessionId", "delay"} and isinstance(sid, str) and bool(sid.strip())
-                     and type(delay) is int and delay >= 0)
-        return None if valid else "シェルの出力確認の引数が不正です"
+        if shell_observe_args_valid(name, args, payload):
+            return None
+        if diagnostic is not None:
+            # Only top-level argument names and types; never session IDs,
+            # command lines, output, or malformed raw argument values.
+            diagnostic.update({"kind": "shell_observe_args", "fields": [
+                {"name": key if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]{0,63}", key) else "<other>",
+                 "type": type(value).__name__}
+                for key, value in list(args.items())[:32]], "field_count": len(args)})
+        return "シェルの出力確認の引数が不正です"
     explicit_allow = not workspace and not evaluating and name in (tools.get("allow") or [])
     kind = kind_of(name, args)
     if kind in ("write", "shell") and re.search(r"\.copilot-jobs[\\/]+evidence\b",

@@ -134,12 +134,30 @@ class WorkspaceHooksTest(unittest.TestCase):
             with self.subTest(shell=shell):
                 self.assertIsNone(call("list_" + shell, {}))
                 self.assertIsNone(call("read_" + shell, {"sessionId": "terminal-1", "delay": 10}))
+                # Native tool argument names/types are version-dependent; the
+                # trusted tool name, not an undocumented argument schema, is the boundary.
+                for read_args in ({"session_id": "terminal-1", "timeout": 30},
+                                  {"sessionId": 1, "delay": 0.5},
+                                  {"sessionId": "terminal-1", "delay": "10", "description": "poll"},
+                                  {"terminalId": "terminal-1", "wait": True},
+                                  json.dumps({"sessionId": "terminal-1", "delay": 10})):
+                    self.assertIsNone(call("read_" + shell, read_args), read_args)
+                self.assertIsNone(call("list_" + shell, {"description": "poll", "filter": "running"}))
+                self.assertIsNone(call("list_" + shell, None))
                 for name, args in (("write_" + shell, {"sessionId": "terminal-1", "input": "git push"}),
                                    ("stop_" + shell, {"sessionId": "terminal-1"}),
                                    ("read_" + shell, {"sessionId": "terminal-1", "command": "git push"}),
                                    ("list_" + shell, {"input": "git push"}),
+                                   ("read_" + shell, {"sessionId": "terminal-1", "options": {"input": "git push"}}),
+                                   ("read_" + shell, {"sessionId": "terminal-1", "outputFile": "outside.txt"}),
+                                   ("read_" + shell, "broken JSON"),
                                    ("mcp/read_" + shell, {"sessionId": "terminal-1", "delay": 10})):
                     self.assertEqual(call(name, args)["permissionDecision"], "deny", name)
+        records = [json.loads(line) for line in (self.ws / ".goalie/hook.jsonl").read_text(encoding="utf-8").splitlines()]
+        diagnostics = [row["diagnostic"] for row in records if row.get("diagnostic", {}).get("kind") == "shell_observe_args"]
+        self.assertTrue(diagnostics)
+        self.assertNotIn("git push", json.dumps(diagnostics))
+        self.assertNotIn("terminal-1", json.dumps(diagnostics))
         policy = goalie.load_policy(self.ws)
         policy["tools"] = {"deny": ["read_powershell"]}
         goalie.write_json(self.ws / "policy.json", policy)
