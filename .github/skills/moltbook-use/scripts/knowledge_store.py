@@ -20,7 +20,7 @@ LTM_FIELDS = """
 access_count last_accessed user_rating correction_count share_score promoted_from
 memory_type importance consolidated_from consolidated_to retention_score
 """.split()
-TOKEN = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'(?:''|[^'])*')|.""")
+QUOTED = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'(?:''|[^'])*')""")
 KEY = re.compile(r"""^([\w.-]+|"(?:\\.|[^"\\])*"|'(?:''|[^'])*'):(?:[ \t]+(.*)|$)""")
 # 表の中では区切りを \| と書く（[[題\|表示名]]）。この \ は題に含めない。
 LINK = re.compile(r"\[\[([^\]|#]+?)(?:#[^\]]*|\\?\|[^\]]*)?\]\]")
@@ -35,17 +35,43 @@ class Parser(argparse.ArgumentParser):
         raise ValidationError(message)
 
 
+def tokens(value, *, flow_items=False):
+    """引用符は値・配列項目の先頭でのみ囲み。平文の apostrophe や " は値の一部。"""
+    depth = int(flow_items)
+    beginning = True
+    pos = 0
+    while pos < len(value):
+        char = value[pos]
+        if beginning and char in ('"', "'"):
+            match = QUOTED.match(value, pos)
+            if match:
+                yield pos, match.end(), match[0]
+                pos = match.end()
+                beginning = False
+                continue
+        yield pos, pos + 1, char
+        pos += 1
+        if char == "[":
+            depth += 1
+            beginning = True
+        elif char == "]":
+            depth = max(0, depth - 1)
+            beginning = False
+        elif char == "," and depth:
+            beginning = True
+        elif not char.isspace():
+            beginning = False
+
+
 def without_comment(value):
     depth = 0
-    for token in TOKEN.finditer(value):
-        # TOKEN は引用符で囲まれた値をまとめて読む。
-        if token[0] == "[":
+    for start, _, token in tokens(value):
+        if token == "[":
             depth += 1
-        elif token[0] == "]":
+        elif token == "]":
             depth = max(0, depth - 1)
-        elif token[0] == "#" and depth == 0 and (
-                token.start() == 0 or value[token.start() - 1].isspace()):
-            return value[:token.start()].rstrip()
+        elif token == "#" and depth == 0 and (start == 0 or value[start - 1].isspace()):
+            return value[:start].rstrip()
     return value
 
 
@@ -76,10 +102,10 @@ def yaml_value(value):
     inner = value[1:-1]
     start = 0
     items = []
-    for token in TOKEN.finditer(inner):
-        if token[0] == ",":
-            items.append(scalar(inner[start:token.start()]))
-            start = token.end()
+    for begin, end, token in tokens(inner, flow_items=True):
+        if token == ",":
+            items.append(scalar(inner[start:begin]))
+            start = end
     if inner[start:].strip():
         items.append(scalar(inner[start:]))
     return items

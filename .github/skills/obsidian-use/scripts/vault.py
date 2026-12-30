@@ -371,12 +371,7 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
 
 
 def _without_yaml_comment(value: str) -> str:
-    tokens = re.finditer(r"""(?:"(?:\\.|[^"\\])*"|'(?:''|[^'])*')|.""", value)
-    for token in tokens:
-        pos = token.start()
-        if token[0] == "#" and (pos == 0 or value[pos - 1].isspace()):
-            return value[:pos].rstrip()
-    return value
+    return knowledge_store.without_comment(value)
 
 
 # 引用符は項目の先頭にあるときだけ囲みとして読む（Alzheimer's の ' は値の一部）。
