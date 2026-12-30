@@ -26,6 +26,57 @@ class PostsTests(unittest.TestCase):
         thread_file(self.private, "heartbeat.md", [], count=0)
         configure(self.hub, [self.public], [self.private])
 
+    def test_mass_warning_diagnostics_and_today_are_bounded(self):
+        # 39,244 件を同じファイルで検出した場合でも、Dagu・Today に本文や全 ID を出さない。
+        path = self.public / "private-name.md"
+        path.touch()
+        warnings = [
+            dict(kind="conflict", path=str(path), post=f"id-{i}", identity=f"id-{i}",
+                 reason="private-text", **({"other_path": "confidential.md"} if i % 2 else {}))
+            for i in range(39242)
+        ]
+        warnings += [dict(kind="stale", path=str(path), post="old-id", identity="old-id",
+                          reason="private-text"),
+                     dict(kind="fields", path=str(path), post="bad-id", identity="bad-id",
+                          reason="private-text")]
+        records = {}
+        from types import SimpleNamespace
+        with patch.object(posts.Path, "stat", return_value=SimpleNamespace(st_mtime_ns=5)) as stat:
+            self.assertTrue(posts._record_warnings(records, warnings, {"public": [self.public]}))
+        self.assertEqual(stat.call_count, 1)
+        self.assertEqual(sum(row["count"] for row in records.values()), 39244)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            posts.report_warnings(warnings, "vault")
+        line = err.getvalue()
+        self.assertEqual(len(line.splitlines()), 1)
+        self.assertIn("39244 件", line)
+        self.assertIn("今回の集約同士）: 19621 件", line)
+        self.assertIn("前回受理した版台帳との比較）: 19621 件", line)
+        self.assertIn("古い版: 1 件", line)
+        self.assertIn("必須項目不足: 1 件", line)
+        self.assertNotIn("private-", line)
+        self.assertNotIn("confidential.md", line)
+        self.assertNotIn("id-", line)
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_text(json.dumps({"warnings": records}), encoding="utf-8")
+        today = posts.warning_lines(self.hub)
+        self.assertEqual(len(today), 6)
+        self.assertIn("同一版の競合（39242 件", "\n".join(today))
+        self.assertNotIn("private-", "\n".join(today))
+        out = io.StringIO()
+        with patch.object(posts, "load", return_value=([], warnings)), \
+                patch.object(posts, "inventory", side_effect=AssertionError("棚卸し不要")), redirect_stdout(out):
+            self.assertEqual(posts.main(["check", "--dir", str(self.hub), "--summary"]), 1)
+        self.assertEqual(len(out.getvalue().splitlines()), 1)
+        self.assertIn("39244 件", out.getvalue())
+        self.assertNotIn("id-", out.getvalue())
+        self.assertNotIn("private-", out.getvalue())
+        with patch.object(posts, "load", return_value=([], [])), redirect_stdout(out := io.StringIO()):
+            self.assertEqual(posts.main(["check", "--dir", str(self.hub), "--summary"]), 0)
+        self.assertIn("警告: 0 件", out.getvalue())
+
     def test_legacy_config_does_not_enable_reading_or_sharing(self):
         path = self.hub / posts.CONFIG
         old = {"public": [str(self.public)], "sources": {"teams": "private"},
@@ -150,7 +201,7 @@ class PostsTests(unittest.TestCase):
                     path.write_text(path.read_text().replace("\n---\n", "\n"))
         items, warnings, ids = posts.load_with_private_ids(self.hub)
         self.assertEqual(ids, {f"teams:general:{i}" for i in range(7)})
-        self.assertFalse(items)
+        self.assertEqual([(row["external_id"], row["visibility"]) for row in items], [("6", "private")])
         self.assertNotRegex(str(warnings), "HIDDEN|SECRET")
         for path in self.private.glob("[0-9].md"):
             path.unlink()
@@ -176,11 +227,11 @@ class PostsTests(unittest.TestCase):
         post_file(self.private, "p.md", source="TEAMS", id="a")
         self.assertEqual([(i["identity"], i["visibility"]) for i in self.load()[0]],
                          [("teams:general:a", "private")])
-        beats = {}
+        seen_scopes = {}
         root = self.base / "Mixed_Case"
         post_file(root, "x.md", source="Teams_Chat", id="a")
-        posts.read_places({"private": [root]}, beats=beats)
-        self.assertEqual(list(beats), [str(root).replace(":", "%3A") + ":teams-chat:general"])
+        posts.read_places({"private": [root]}, seen_scopes=seen_scopes)
+        self.assertEqual(list(seen_scopes), [str(root).replace(":", "%3A") + ":teams-chat:general"])
         row = dict(source=" Teams_Chat ", scope="X", thread_id="a", visibility="private")
         for key in (fe.event_key, kd.unit_of):
             self.assertEqual(key(row), key(dict(row, source="teams-chat")))
@@ -353,7 +404,7 @@ class PostsTests(unittest.TestCase):
             self.assertEqual(records[warning["warning_id"]]["alerts"], 2)
 
     def test_warning_unchanged(self):
-        post_file(self.public, "bad.md", id="x", author="")
+        post_file(self.public, "bad.md", id="x", posted_at="")
         self.load()
         ledger = self.hub / ".goalie/discovery/intake-versions.json"
         self.assertTrue(ledger.exists())
@@ -370,11 +421,11 @@ class PostsTests(unittest.TestCase):
             [entry] = json.loads(ledger.read_text(encoding="utf-8"))["warnings"].values()
             return entry
 
-        bad = post_file(self.private, "bad.md", id="x", author="")
+        bad = post_file(self.private, "bad.md", id="x", posted_at="")
         self.assertEqual(record()["alerts"], 1)
         bad.rename(self.public / "bad.md")
         self.assertEqual(record()["alerts"], 2)
-        post_file(self.public, "again.md", id="x", author="", body="変更")
+        post_file(self.public, "again.md", id="x", posted_at="", body="変更")
         row = record()
         self.assertEqual((row["alerts"], row["count"]), (2, 2))
         (self.public / "again.md").unlink()
@@ -431,6 +482,59 @@ class PostsTests(unittest.TestCase):
         thread_file(self.public, "heartbeat.md", [], count=0)
         self.load()
         self.assertTrue(row()["resolved_at"])
+
+    def test_retire_missing_scope_preserves_versions_and_tracks_return(self):
+        old = post_file(self.private, "mail.md", id="m1", source="mail", scope="outlook")
+        keep = post_file(self.private, "other.md", id="m2", source="mail", scope="other")
+        self.load()
+        old.unlink()
+        keep.unlink()
+        self.load()
+        path = self.hub / ".goalie/discovery/intake-versions.json"
+        original = path.read_bytes()
+        candidates = posts.missing_scope_candidates(self.hub)
+        self.assertEqual({tuple(parts[1:]) for parts in candidates.values()}, {("mail", "outlook"), ("mail", "other")})
+        self.assertEqual(path.read_bytes(), original)
+        selected = {key: parts for key, parts in candidates.items() if parts[-1] == "outlook"}
+        self.assertEqual(posts.retire_missing_scopes(self.hub, selected), 1)
+        ledger = json.loads(path.read_bytes())
+        self.assertEqual(ledger["versions"], json.loads(original)["versions"])
+        self.assertNotIn("outlook", [parts[-1] for parts in ledger["sources"].values()])
+        self.assertIn("other", [parts[-1] for parts in ledger["sources"].values()])
+        _, warnings = self.load()
+        self.assertEqual([w["identity"] for w in warnings if w["kind"] == "missing"], ["mail:other:"])
+        # 一時欠落した元が戻れば、監視対象へ自然に戻る。版・処理済みの記録はリセットされない。
+        old = post_file(self.private, "mail.md", id="m1", source="mail", scope="outlook")
+        self.load()
+        old.unlink()
+        self.assertIn("mail:outlook:", [w["identity"] for w in self.load()[1] if w["kind"] == "missing"])
+
+    def test_retire_missing_scope_requires_readable_unchanged_current_snapshot(self):
+        old = post_file(self.private, "mail.md", id="m1", source="mail", scope="outlook")
+        self.load()
+        old.unlink()
+        plan = posts.missing_scope_candidates(self.hub)
+        self.assertEqual(len(plan), 1)
+        path = self.hub / ".goalie/discovery/intake-versions.json"
+        before = path.read_bytes()
+        for text in ("not a Markdown aggregate", "---\nschema_version: 1\nsource: mail\nscope: outlook\n---\n"):
+            bad = self.write(self.private, "suspicious.md", text)
+            self.assertEqual(posts.missing_scope_candidates(self.hub), {})
+            with self.assertRaises(ValueError):
+                posts.retire_missing_scopes(self.hub, plan)
+            self.assertEqual(path.read_bytes(), before)
+            bad.unlink()
+        away = self.private.rename(self.base / "away")
+        self.assertEqual(posts.missing_scope_candidates(self.hub), {})
+        with self.assertRaises(ValueError):
+            posts.retire_missing_scopes(self.hub, plan)
+        self.assertEqual(path.read_bytes(), before)
+        away.rename(self.private)
+        post_file(self.private, "mail.md", id="m1", source="mail", scope="outlook")
+        self.assertEqual(posts.missing_scope_candidates(self.hub), {})
+        with self.assertRaises(ValueError):
+            posts.retire_missing_scopes(self.hub, plan)
+        self.assertEqual(path.read_bytes(), before)
 
     def test_warning_in_two_roots_waits_for_both(self):
         records = {}
@@ -557,6 +661,99 @@ class PostsTests(unittest.TestCase):
         for path, raw in before.items():
             self.assertEqual(path.read_bytes(), raw)
 
+    def test_optional_author_is_read_without_warning_in_all_formats(self):
+        stamp = "2026-12-19T09:00:00+09:00"
+        paths = []
+        for count in (True, False):
+            for i, author in enumerate(("", "  ", None)):
+                ident = f"author-{count}-{i}"
+                paths.append(self.comment_note(self.public, ident + ".md", [
+                    ("書き手不明", {"id": ident, "author": author}, "本文"),
+                    ("通常", {"id": ident + "-other"}, "本文"),
+                ], count=count))
+            ident = f"absent-{count}"
+            path = self.comment_note(self.public, ident + ".md", [
+                ("省略", {"id": ident}, "本文"),
+            ], count=count)
+            path.write_text(path.read_text(encoding="utf-8").replace('"author": "書き手", ', ""), encoding="utf-8")
+            paths.append(path)
+        paths.extend([
+            post_file(self.public, "single.md", id="single", author=""),
+            thread_file(self.public, "thread.md", [
+                {"id": "thread", "posted_at": stamp, "body": "本文"},
+            ]),
+        ])
+        rows = [{"id": "array", "at": stamp, "author": None},
+                {"id": "array-other", "at": stamp}]
+        paths.append(self.write(self.public, "array.md",
+            "---\nschema_version: 1\nsource: teams\nscope: general\nposts: " +
+            json.dumps(rows) + "\n---\n## [post:1] a\n本文\n## [post:2] b\n本文\n"))
+        before = {path: path.read_bytes() for path in paths}
+        items, warnings = self.load()
+        self.assertEqual(warnings, [])
+        self.assertEqual(len(items), 18)
+        for row in items:
+            self.assertEqual(row["author"], "書き手" if row["external_id"].startswith("author-") and
+                             row["external_id"].endswith("-other") else "")
+        self.assertEqual(self.check_output()[0], 0)
+        self.assertEqual(before, {path: path.read_bytes() for path in paths})
+
+    def test_unknown_author_same_hash_and_prior_warning_resolves(self):
+        # 以前の reader が記録した警告が、更新後に同じファイルで解消されること。
+        path = self.comment_note(self.public, "unknown.md", [
+            ("投稿", {"id": "unknown-author", "author": ""}, "本文"),
+        ], count=False)
+        ledger_path = self.hub / ".goalie/discovery/intake-versions.json"
+        self.load()
+        ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+        old_warning = {"path": str(path), "post": "", "kind": "fields", "identity": "",
+                       "reason": "post JSON コメントに不完全な投稿があります。このファイルは保留します"}
+        posts._record_warnings(ledger["warnings"], [old_warning], posts.read_roots(self.hub))
+        posts._atomic_write(ledger_path, json.dumps(ledger).encode())
+        original = path.read_bytes()
+        code, result = self.check_output()
+        self.assertEqual(code, 0, result)
+        self.assertNotIn("不完全な投稿", result)
+        saved = json.loads(ledger_path.read_text(encoding="utf-8"))
+        self.assertTrue(all(row["resolved_at"] for row in saved["warnings"].values()))
+        self.assertEqual(path.read_bytes(), original)
+        before = self.load()[0][0]["content_hash"]
+        path.write_bytes(original.replace(b'"author": "", ', b''))
+        items, warnings = self.load()
+        self.assertEqual(warnings, [])
+        self.assertEqual(items[0]["content_hash"], before)
+
+    def test_comment_partial_invalid_post_does_not_hold_other_valid_posts(self):
+        for count in (False, True):
+            path = self.comment_note(self.public, "partial.md", [
+                ("正常", {"id": "ok", "author": ""}, "本文"),
+                ("日時不正", {"id": "bad-date", "at": "yesterday"}, "本文"),
+                ("本文なし", {"id": "bad-body"}, ""),
+                ("共有不可", {"id": "private", "author": "", "share": "private"}, "秘密"),
+            ], count=count)
+            before = path.read_bytes()
+            items, warnings = self.load()
+            self.assertEqual([row["external_id"] for row in items], ["ok"])
+            self.assertEqual({w["kind"] for w in warnings}, {"date", "fields", "misplaced"})
+            self.assertEqual({w["identity"] for w in warnings},
+                             {"teams:general:bad-date", "teams:general:bad-body", "teams:general:private"})
+            self.assertEqual(before, path.read_bytes())
+
+    def test_frontmatter_array_invalid_post_limited_to_its_id(self):
+        rows = [{"id": "ok", "at": "2026-12-19T09:00:00Z", "author": ""},
+                {"id": "bad", "at": "yesterday"},
+                {"id": "private", "at": "2026-12-19T09:00:00Z", "share": "private"}]
+        path = self.write(self.public, "array.md",
+                          "---\nschema_version: 1\nsource: teams\nscope: general\n"
+                          f"updated_at: {posts.dt.datetime.now(posts.dt.timezone.utc).isoformat()}\nposts: " +
+                          json.dumps(rows) + "\n---\n## [post:1] 正常\n本文\n"
+                          "## [post:2] 不正\n本文\n## [post:3] 私信\n秘密\n")
+        before = path.read_bytes()
+        items, warnings = self.load()
+        self.assertEqual([row["external_id"] for row in items], ["ok"])
+        self.assertEqual({w["kind"] for w in warnings}, {"date", "misplaced"})
+        self.assertEqual(before, path.read_bytes())
+
     def test_comment_posts_protect_private_and_malformed_records(self):
         post_file(self.public, "prior.md", id="restricted")
         self.comment_note(self.public, "mixed.md", [
@@ -585,6 +782,33 @@ class PostsTests(unittest.TestCase):
         path.write_text(path.read_text() + '\n<!-- post {"id": --->\n', encoding="utf-8")
         self.assertEqual(self.load()[0], [])
         self.assertTrue(self.load()[1])
+
+    def test_html_comment_internal_code_is_not_a_fence_or_post_boundary(self):
+        original = self.comment_note(self.public, "notes.md", [
+            ("最初", {"id": "one"}, "本文\n<!-- 普通のコメント\n```md\n## 偽の見出し\nid: fake\nauthor: text\n-->\n本文の続き"),
+            ("次", {"id": "two"}, "次の本文"),
+        ], count=False)
+        before = original.read_bytes()
+        items, warnings = self.load()
+        self.assertEqual(warnings, [])
+        self.assertEqual({item["external_id"] for item in items}, {"one", "two"})
+        self.assertIn("```md", next(item["body"] for item in items if item["external_id"] == "one"))
+        self.assertEqual(original.read_bytes(), before)
+        self.assertEqual(posts.inventory(self.hub)["posts"], 2)
+
+    def test_nested_post_inside_ordinary_comment_holds_and_keeps_private_guard(self):
+        post_file(self.public, "old.md", id="private")
+        path = self.comment_note(self.public, "nested.md", [
+            ("親", {"id": "one"}, "本文"),
+            ("私信", {"id": "private", "share": "private"}, "秘密"),
+        ], count=False)
+        text = path.read_text(encoding="utf-8").replace("# 私信", "<!-- comment\n```md\n# 私信")
+        path.write_text(text, encoding="utf-8")
+        items, warnings = self.load()
+        self.assertEqual(items, [])
+        self.assertTrue(any(w["kind"] == "fields" for w in warnings))
+        self.assertTrue(any(w["kind"] == "misplaced" and w["identity"] == "teams:general:private" for w in warnings))
+        self.assertNotIn("秘密", json.dumps(warnings, ensure_ascii=False))
 
     def test_comment_posts_duplicate_identity_and_share_cannot_leak(self):
         for ident in ("a", "b", "c"):
@@ -627,12 +851,11 @@ class PostsTests(unittest.TestCase):
         self.assertEqual(warnings, [])
         self.assertEqual({row["external_id"] for row in items}, {"a", "b"})
         self.assertNotIn("count:", path.read_text(encoding="utf-8"))
-        # 件数なしでも不完全・重複IDなら全体を保留し、原文は変更しない。
+        # 件数なしでも境界不明・未確定/重複IDなら全体を保留し、原文は変更しない。
         original = path.read_text(encoding="utf-8")
         for invalid in (original + "\n```md\n未終端\n",
                         original.replace('"id": "b"', '"id": "a"'),
-                        original.replace('"id": "b"', '"id": ""'),
-                        original.replace('"author": "書き手", "id": "b"', '"author": "", "id": "b"')):
+                        original.replace('"id": "b"', '"id": ""')):
             with self.subTest(invalid=invalid):
                 self.assertNotEqual(invalid, original)
                 path.write_text(invalid, encoding="utf-8")
@@ -758,15 +981,14 @@ body
             {"id": "bad-time", "posted_at": "きのう", "author": "田中", "body": "日時が読めない"},
         ])
         items, warnings = self.load()
-        self.assertEqual([item["external_id"] for item in items], ["ok"])
+        self.assertEqual({item["external_id"] for item in items}, {"ok", "no-author"})
         reasons = {(Path(w["path"]).name, w["post"]): w["reason"] for w in warnings}
         self.assertIn("frontmatter がありません", reasons[("no-front.md", "")])
         self.assertIn("scope がありません", reasons[("no-scope.md", "")])
         self.assertIn("schema_version 9 は読めません", reasons[("future.md", "")])
-        self.assertTrue(any(post.endswith("") and "author がありません" in reason for (_, post), reason in reasons.items()))
         self.assertTrue(any("本文 がありません" in reason for reason in reasons.values()))
         self.assertTrue(any("日時を読めません" in reason for reason in reasons.values()))
-        self.assertEqual(len(warnings), 6)
+        self.assertEqual(len(warnings), 5)
 
     def test_private_in_public_place_is_not_read(self):
         post_file(self.public, "dm.md", id="d1", visibility="private", body="非共有の本文")
@@ -787,18 +1009,53 @@ body
         [item], warnings = self.load()
         self.assertEqual((item["visibility"], item["place"], warnings), ("private", "private", []))
 
-    def test_heartbeat_is_per_scope_and_zero_is_success(self):
+    def test_old_or_missing_updated_at_does_not_warn_but_missing_scope_does(self):
         path = thread_file(self.public, "empty.md", [], count=0, scope="a")
         self.assertEqual(self.load(), ([], []))
         thread_file(self.public, "past.md", [], scope="b", count=0, updated_at="2000-01-01T00:00:00Z")
+        thread_file(self.public, "missing-time.md", [], scope="c", count=0, updated_at="")
+        thread_file(self.public, "invalid-time.md", [], scope="d", count=0, updated_at="unknown")
+        self.write(self.public, "array-empty.md",
+                   "---\nschema_version: 1\nsource: teams\nscope: e\nposts: []\n---\n")
+        post_file(self.public, "old.md", id="old", scope="f", updated_at="2000-01-01T00:00:00Z")
+        post_file(self.public, "no-updated.md", id="no-updated", scope="g", updated_at="")
+        post_file(self.public, "explicit-version.md", id="explicit-version", scope="h",
+                  updated_at="unknown", observed_at="2026-12-19T09:00:00Z")
+        items, warnings = self.load()
+        self.assertEqual({row["external_id"] for row in items}, {"old", "no-updated", "explicit-version"})
+        self.assertEqual(warnings, [])
+        self.assertEqual(self.check_output()[0], 0)
+        path.unlink()
+        self.assertTrue(any(w["kind"] == "missing" and "teams / a" in w["reason"] for w in self.load()[1]))
+        for file in self.public.glob("*.md"):
+            file.unlink()
+        self.assertTrue({w["kind"] for w in self.load()[1]} >= {"missing", "inactive"})
+
+    def test_retired_heartbeat_warning_is_not_shown_even_if_root_unavailable(self):
+        path = thread_file(self.public, "empty.md", [], count=0, scope="a")
+        self.load()
+        ledger_path = self.hub / ".goalie/discovery/intake-versions.json"
+        ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+        old_warning = {"path": str(path), "post": "", "kind": "heartbeat",
+                       "identity": "teams:a:", "heartbeat_only": True}
+        posts._record_warnings(ledger["warnings"], [old_warning], posts.read_roots(self.hub))
+        posts._atomic_write(ledger_path, json.dumps(ledger).encode())
+        self.assertFalse(any("更新未確認" in line for line in posts.warning_lines(self.hub)))
+        self.public.rename(self.base / "away")
+        _, warnings = self.load()
+        self.assertTrue(any(w["kind"] == "root" for w in warnings))
+        self.assertFalse(any(w["kind"] == "heartbeat" for w in warnings))
+        saved = json.loads(ledger_path.read_text(encoding="utf-8"))
+        prior = saved["warnings"][old_warning["warning_id"]]
+        self.assertTrue(prior["resolved_at"])
+        self.assertTrue(any("置き場所不正" in line for line in posts.warning_lines(self.hub)))
+
+    def test_invalid_updated_at_used_as_version_and_unmarked_empty_still_warn(self):
+        post_file(self.public, "bad-version.md", id="bad", updated_at="unknown")
+        self.write(self.public, "no-posts.md", "---\nschema_version: 1\nsource: teams\nscope: general\n---\n")
         items, warnings = self.load()
         self.assertEqual(items, [])
-        self.assertEqual(len(warnings), 1)
-        self.assertIn("teams / b", warnings[0]["reason"])
-        path.unlink()
-        self.assertTrue(any("teams / a" in w["reason"] for w in self.load()[1]))
-        (self.public / "past.md").unlink()
-        self.assertTrue(self.load()[1])
+        self.assertEqual({w["kind"] for w in warnings}, {"date", "empty"})
 
     def test_scope_and_delimiters(self):
         for n, (scope, ident) in enumerate([("a", "x"), ("b", "x"), ("a:c", "x"), ("a", "c:x")]):
@@ -1023,6 +1280,331 @@ body
         self.assertEqual(self.reconcile()[0], 1)
         self.assertIn("再受理候補: 0 件", self.reconcile("--reconcile-scope", "general")[1])
 
+    def test_reconcile_gets_clean_ids_even_when_current_conflict_in_same_scope(self):
+        stamp = "2026-12-19T09:00:00Z"
+        for ident in ("x", "y"):
+            post_file(self.public, f"{ident}.md", id=ident, observed_at=stamp, body="old")
+        self.assertEqual(len(self.load()[0]), 2)
+        for ident in ("x", "y"):
+            post_file(self.public, f"{ident}.md", id=ident, observed_at=stamp, body="new")
+        post_file(self.public, "x-copy.md", id="x", observed_at=stamp, body="other")
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        before = ledger.read_bytes()
+        code, output = self.reconcile()
+        self.assertEqual(code, 0, output)
+        self.assertIn("同一版の競合: 1 件", output)
+        self.assertIn("再受理候補: 1 件", output)
+        self.assertEqual(ledger.read_bytes(), before)
+        token = output.split("確認番号: ")[1].splitlines()[0]
+        self.assertEqual(self.reconcile("--confirm-reconcile", token)[0], 0)
+        rows, warnings = self.load()
+        self.assertEqual([r["external_id"] for r in rows], ["y"])
+        self.assertTrue(any(w["kind"] == "conflict" and w.get("other_path") for w in warnings))
+        self.assertEqual(json.loads(ledger.read_text())["versions"]["teams:general:x"],
+                         json.loads(before)["versions"]["teams:general:x"])
+
+    def test_reconcile_can_skip_broken_or_missing_scopes_and_other_sources(self):
+        stamp = "2026-12-19T09:00:00Z"
+        for ident in ("clean", "broken", "missing"):
+            post_file(self.public, f"{ident}.md", id=ident, scope=ident, observed_at=stamp, body="old")
+        post_file(self.public, "mail.md", id="m", source="mail", observed_at=stamp)
+        self.assertEqual(len(self.load()[0]), 4)
+        for ident in ("clean", "broken"):
+            post_file(self.public, f"{ident}.md", id=ident, scope=ident, observed_at=stamp, body="new")
+        (self.public / "missing.md").unlink()
+        # 集約を読めない別 scope のファイルと別ソースのファイル。全体を止めず該当範囲のみ保留。
+        bad = post_file(self.public, "bad.md", id="bad", scope="broken", count=2, observed_at=stamp)
+        post_file(self.public, "badmail.md", id="badmail", source="mail", count=2, observed_at=stamp)
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        old = json.loads(ledger.read_text())
+        code, out = self.reconcile()
+        self.assertEqual(code, 0, out)
+        self.assertIn("再受理候補: 1 件", out)
+        self.assertIn(str(bad), out)
+        self.assertIn("集約欠落: 1 件", out)
+        self.assertNotIn("badmail.md", out)
+        token = out.split("確認番号: ")[1].splitlines()[0]
+        code, out = self.reconcile("--confirm-reconcile", token)
+        self.assertEqual(code, 0, out)
+        new = json.loads(ledger.read_text())
+        for ident in ("broken", "missing"):
+            key = f"teams:{ident}:{ident}"
+            self.assertEqual(new["versions"][key], old["versions"][key])
+        self.assertNotEqual(new["versions"]["teams:clean:clean"]["hash"], old["versions"]["teams:clean:clean"]["hash"])
+
+    def test_reconcile_invalid_post_in_same_scope_keeps_other_candidate(self):
+        stamp = "2026-12-19T09:00:00Z"
+        for ident in ("x", "y"):
+            post_file(self.public, f"{ident}.md", id=ident, observed_at=stamp, body="old")
+        self.load()
+        post_file(self.public, "x.md", id="x", observed_at=stamp, body="new", posted_at="")
+        post_file(self.public, "y.md", id="y", observed_at=stamp, body="new")
+        code, out = self.reconcile()
+        self.assertEqual(code, 0, out)
+        self.assertIn("保留投稿: 1 件", out)
+        self.assertIn("保留範囲: 0 件", out)
+        self.assertIn("再受理候補: 1 件", out)
+        self.assertIn("posted_at がありません", out)
+
+    def test_reconcile_unknown_scope_displays_blocker_and_changes_nothing(self):
+        stamp = "2026-12-19T09:00:00Z"
+        post_file(self.public, "a.md", id="x", observed_at=stamp)
+        self.load()
+        post_file(self.public, "a.md", id="x", observed_at=stamp, body="new")
+        bad = self.private / "unknown.md"
+        bad.write_text("not a valid aggregate", encoding="utf-8")
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        before = ledger.read_bytes()
+        code, out = self.reconcile()
+        self.assertEqual(code, 1, out)
+        self.assertIn(str(bad), out)
+        self.assertIn("取得範囲を特定できない", out)
+        self.assertNotIn("確認番号:", out)
+        self.assertEqual(ledger.read_bytes(), before)
+
+    def test_check_summarizes_ledger_conflicts_but_preserves_reading_errors(self):
+        stamp = "2026-12-19T09:00:00Z"
+        for i in range(12):
+            post_file(self.public, f"{i}.md", id=str(i), observed_at=stamp)
+        self.load()
+        for i in range(12):
+            post_file(self.public, f"{i}.md", id=str(i), observed_at=stamp, body="changed")
+        bad = self.public / "bad.md"
+        bad.write_text("not an aggregate", encoding="utf-8")
+        code, out = self.check_output()
+        self.assertEqual(code, 1)
+        self.assertIn("版台帳との比較）: 12 件", out)
+        self.assertIn(str(bad), out)
+        self.assertLessEqual(out.count("前回受理した版台帳との比較"), 4)
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            self.assertEqual(posts.main(["check", "--dir", str(self.hub), "--all-warnings"]), 1)
+        self.assertEqual(out.getvalue().count("前回受理した版台帳との比較"), 12)
+        self.assertIn(str(bad), out.getvalue())
+
+    def test_reconcile_older_accepts_only_confirmed_version_and_keeps_high_watermark(self):
+        high = "2026-12-19T10:00:00Z"
+        low = "2026-12-18T10:00:00Z"
+        newer = "2026-12-20T10:00:00Z"
+        old_file = post_file(self.private, "x.md", id="x", observed_at=high,
+                             visibility="private", body="old high")
+        post_file(self.public, "mail.md", id="m", source="mail", observed_at=high)
+        self.load()
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        original = json.loads(ledger.read_text())
+        old_file.unlink()
+        file = post_file(self.public, "x.md", id="x", observed_at=low, body="rebuilt")
+        post_file(self.public, "mail.md", id="m", source="mail", observed_at=low, body="older different")
+        rows, warnings = self.load()
+        self.assertEqual(rows, [])
+        self.assertEqual(len([w for w in warnings if w["kind"] == "stale"]), 2)
+        before = ledger.read_bytes()
+        self.assertIn("古い版 1 件は対象外", self.reconcile()[1])
+        code, out = self.reconcile("--reconcile-older")
+        self.assertEqual(code, 0, out)
+        self.assertIn("うち古い版: 1 件", out)
+        token = out.split("確認番号: ")[1].splitlines()[0]
+        self.assertEqual(ledger.read_bytes(), before)
+        self.assertEqual(self.reconcile("--confirm-reconcile", token)[0], 1)  # older flag is pinned too
+        self.assertEqual(ledger.read_bytes(), before)
+        self.assertEqual(self.reconcile("--reconcile-older", "--confirm-reconcile", token)[0], 0)
+        rows, warnings = self.load()
+        self.assertEqual([(r["external_id"], r["body"], r["visibility"]) for r in rows], [("x", "rebuilt", "private")])
+        self.assertEqual(posts.model_items(self.hub), [])
+        current = json.loads(ledger.read_text())["versions"]
+        key = "teams:general:x"
+        self.assertEqual(current[key]["rank"], original["versions"][key]["rank"])
+        self.assertLess(current[key]["reaccepted_rank"], current[key]["rank"])
+        self.assertEqual(current["mail:general:m"], original["versions"]["mail:general:m"])
+        self.assertIn("再受理候補: 0 件", self.reconcile("--reconcile-older")[1])
+        # 以前の高い版がもう一度届いても採用しない。違う同じ低い版も勝手に採用しない。
+        post_file(self.public, "x.md", id="x", observed_at=high, body="old high")
+        self.assertEqual(self.load()[0], [])
+        self.assertTrue(any(w["kind"] == "stale" and w["identity"] == key for w in self.load()[1]))
+        post_file(self.public, "x.md", id="x", observed_at=low, body="different")
+        self.assertEqual(self.load()[0], [])
+        self.assertTrue(any(w["kind"] == "conflict" and w["identity"] == key for w in self.load()[1]))
+        post_file(self.public, "x.md", id="x", observed_at=low, body="rebuilt")
+        self.assertEqual(self.load()[0][0]["body"], "rebuilt")
+        # 本物の新しい版で例外を解除し、旧版は再び通常どおり拒否する。
+        post_file(self.public, "x.md", id="x", observed_at=newer, body="new")
+        self.assertEqual(self.load()[0][0]["body"], "new")
+        self.assertNotIn("reaccepted_rank", json.loads(ledger.read_text())["versions"][key])
+        post_file(self.public, "x.md", id="x", observed_at=low, body="rebuilt")
+        self.assertEqual(self.load()[0], [])
+
+    def test_reconcile_older_never_revives_deleted_or_accepts_older_tombstone(self):
+        high = "2026-12-19T10:00:00Z"
+        low = "2026-12-18T10:00:00Z"
+        post_file(self.public, "dead.md", id="dead", observed_at=high, deleted=True, body="")
+        post_file(self.public, "live.md", id="live", observed_at=high)
+        self.assertEqual(len(self.load()[0]), 2)
+        post_file(self.public, "dead.md", id="dead", observed_at=low, body="resurrect")
+        post_file(self.public, "live.md", id="live", observed_at=low, deleted=True, body="")
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        before = ledger.read_bytes()
+        code, out = self.reconcile("--reconcile-older")
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("確認番号:", out)
+        self.assertEqual(ledger.read_bytes(), before)
+
+    def test_reconcile_deleted_to_deleted_preserves_high_rank_and_privacy(self):
+        high = "2026-12-21T10:00:00Z"
+        low = "2026-12-20T10:00:00Z"
+        private = post_file(self.private, "x.md", id="x", observed_at=high, deleted=True, body="", title="old")
+        post_file(self.public, "same.md", id="same", observed_at=high, deleted=True, title="before")
+        self.load()
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        original = json.loads(ledger.read_bytes())["versions"]
+        private.unlink()
+        post_file(self.public, "x.md", id="x", deleted=low, body="", title="rebuilt")
+        post_file(self.public, "same.md", id="same", deleted=high, title="after", body="")
+        code, out = self.reconcile("--reconcile-older")
+        self.assertEqual(code, 0, out)
+        self.assertIn("再受理候補: 2 件", out)
+        token = out.split("確認番号: ")[1].splitlines()[0]
+        self.assertEqual(self.reconcile("--reconcile-older", "--confirm-reconcile", token)[0], 0)
+        items, warnings = self.load()
+        self.assertFalse([w for w in warnings if w["kind"] in ("stale", "conflict")])
+        self.assertEqual({r["external_id"] for r in items}, {"x", "same"})
+        self.assertTrue(all(r["deleted"] and not r["body"] for r in items))
+        self.assertEqual(next(r["visibility"] for r in items if r["external_id"] == "x"), "private")
+        records = json.loads(ledger.read_bytes())["versions"]
+        self.assertEqual(records["teams:general:x"]["rank"], original["teams:general:x"]["rank"])
+        self.assertTrue(records["teams:general:x"]["reaccepted_rank"][1])
+        self.assertNotIn("reaccepted_deletion", records["teams:general:x"])
+        post_file(self.public, "x.md", id="x", observed_at=high, body="not restored")
+        self.assertFalse(any(r["external_id"] == "x" for r in self.load()[0]))
+
+    def test_identical_older_tombstone_is_not_a_new_change(self):
+        high = "2026-12-21T10:00:00Z"
+        low = "2026-12-20T10:00:00Z"
+        post_file(self.public, "x.md", id="x", observed_at=high, deleted=True, body="")
+        self.load()
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        original = json.loads(ledger.read_bytes())["versions"]
+        post_file(self.public, "x.md", id="x", deleted=low, body="")
+        items, warnings = self.load()
+        self.assertEqual(warnings, [])
+        self.assertTrue(items[0]["deleted"])
+        self.assertEqual(json.loads(ledger.read_bytes())["versions"], original)
+        self.assertIn("再受理候補: 0 件", self.reconcile("--reconcile-older")[1])
+
+    def test_explicit_deletion_recovery_is_pinned_and_rejects_ordinary_replay(self):
+        high = "2026-12-21T10:00:00Z"
+        low = "2026-12-20T10:00:00Z"
+        newer = "2026-12-22T10:00:00Z"
+        old = post_file(self.private, "restore.md", id="restore", observed_at=high, deleted=True, body="")
+        post_file(self.public, "remove.md", id="remove", observed_at=high, body="old live")
+        self.load()
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        before = ledger.read_bytes()
+        old.unlink()
+        post_file(self.public, "restore.md", id="restore", observed_at=low, body="confirmed live")
+        post_file(self.public, "remove.md", id="remove", deleted=low, body="")
+        self.assertNotIn("確認番号:", self.reconcile("--reconcile-older")[1])
+        self.assertEqual(ledger.read_bytes(), before)
+        code, out = self.reconcile("--reconcile-older", "--reconcile-deletion")
+        self.assertEqual(code, 0, out)
+        self.assertIn("復元 1 件", out)
+        self.assertIn("削除 1 件", out)
+        self.assertIn("再受理候補: 2 件", out)
+        token = out.split("確認番号: ")[1].splitlines()[0]
+        self.assertEqual(self.reconcile("--reconcile-older", "--confirm-reconcile", token)[0], 1)
+        self.assertEqual(ledger.read_bytes(), before)
+        # 確認後に内容が変われば、以前の番号では一件も変更できない。
+        post_file(self.public, "restore.md", id="restore", observed_at=low, body="changed")
+        self.assertEqual(self.reconcile("--reconcile-older", "--reconcile-deletion", "--confirm-reconcile", token)[0], 1)
+        self.assertEqual(ledger.read_bytes(), before)
+        post_file(self.public, "restore.md", id="restore", observed_at=low, body="confirmed live")
+        code, out = self.reconcile("--reconcile-older", "--reconcile-deletion")
+        token = out.split("確認番号: ")[1].splitlines()[0]
+        self.assertEqual(self.reconcile("--reconcile-older", "--reconcile-deletion", "--confirm-reconcile", token)[0], 0)
+        original = json.loads(before)["versions"]
+        current = json.loads(ledger.read_bytes())["versions"]
+        for ident in ("restore", "remove"):
+            key = "teams:general:" + ident
+            self.assertEqual(current[key]["rank"], original[key]["rank"])
+            self.assertTrue(current[key]["reaccepted_deletion"])
+            self.assertNotEqual(current[key]["reaccepted_rank"][1], current[key]["rank"][1])
+        items, warnings = self.load()
+        self.assertFalse([w for w in warnings if w["kind"] in ("stale", "conflict")])
+        states = {row["external_id"]: row for row in items}
+        self.assertFalse(states["restore"]["deleted"])
+        self.assertEqual(states["restore"]["visibility"], "private")
+        self.assertTrue(states["remove"]["deleted"])
+        visible = posts.model_items(self.hub)
+        self.assertEqual([(row["external_id"], row["deleted"], row["body"]) for row in visible],
+                         [("remove", True, "")])  # 復元しても非共有は拡張しない
+        self.assertEqual(posts.guard(self.hub, ["teams:general:restore"], shared=True), "private")
+        self.assertEqual(posts.guard(self.hub, ["teams:general:remove"]), "stale")
+        post_file(self.public, "restore.md", id="restore", observed_at=high, deleted=True, body="")
+        post_file(self.public, "remove.md", id="remove", observed_at=high, body="old live")
+        self.assertEqual(self.load()[0], [])
+        self.assertNotIn("確認番号:", self.reconcile("--reconcile-older")[1])
+        post_file(self.public, "restore.md", id="restore", observed_at=newer, body="new edition")
+        post_file(self.public, "remove.md", id="remove", observed_at=newer, body="new edition")
+        self.assertEqual(len(self.load()[0]), 2)
+        for record in json.loads(ledger.read_bytes())["versions"].values():
+            self.assertNotIn("reaccepted_rank", record)
+            self.assertNotIn("reaccepted_deletion", record)
+
+    def test_older_identical_content_is_read_without_resetting_highest_rank(self):
+        high = "2026-12-19T10:00:00Z"
+        low = "2026-12-18T10:00:00Z"
+        post_file(self.public, "x.md", id="x", observed_at=high)
+        self.load()
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        before = json.loads(ledger.read_text())["versions"]
+        post_file(self.public, "x.md", id="x", observed_at=low)
+        rows, warnings = self.load()
+        self.assertEqual(len(rows), 1)
+        self.assertFalse([w for w in warnings if w["kind"] == "stale"])
+        self.assertEqual(json.loads(ledger.read_text())["versions"], before)
+        self.assertIn("再受理候補: 0 件", self.reconcile("--reconcile-older")[1])
+
+    def test_reconcile_older_confirmation_refuses_changed_snapshot_and_hash_migration_keeps_ceiling(self):
+        high = "2026-12-19T10:00:00Z"
+        low = "2026-12-18T10:00:00Z"
+        post_file(self.public, "x.md", id="x", observed_at=high, body="old high")
+        self.load()
+        post_file(self.public, "x.md", id="x", observed_at=low, body="new")
+        code, out = self.reconcile("--reconcile-older")
+        self.assertEqual(code, 0, out)
+        token = out.split("確認番号: ")[1].splitlines()[0]
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        before = ledger.read_bytes()
+        post_file(self.public, "x.md", id="x", observed_at=low, body="changed before apply")
+        self.assertEqual(self.reconcile("--reconcile-older", "--confirm-reconcile", token)[0], 1)
+        self.assertEqual(ledger.read_bytes(), before)
+        _, out = self.reconcile("--reconcile-older")
+        token = out.split("確認番号: ")[1].splitlines()[0]
+        self.assertEqual(self.reconcile("--reconcile-older", "--confirm-reconcile", token)[0], 0)
+        record = json.loads(ledger.read_text())
+        record["hash_version"] = 1
+        ledger.write_text(json.dumps(record))
+        post_file(self.public, "x.md", id="x", observed_at=high, body="old high")
+        rows, warnings = self.load()
+        self.assertEqual(rows, [])
+        self.assertTrue(any(w["kind"] == "stale" for w in warnings))
+        migrated = json.loads(ledger.read_text())
+        self.assertEqual(migrated["versions"]["teams:general:x"], record["versions"]["teams:general:x"])
+
+    def test_check_summarizes_old_versions(self):
+        for i in range(12):
+            post_file(self.public, f"{i}.md", id=str(i), observed_at="2026-12-19T09:00:00Z")
+        self.load()
+        for i in range(12):
+            post_file(self.public, f"{i}.md", id=str(i), observed_at="2026-12-18T09:00:00Z", body="older different")
+        code, out = self.check_output()
+        self.assertEqual(code, 1)
+        self.assertIn("古い版を無視しました: 12 件", out)
+        self.assertLessEqual(out.count("古い版を無視しました"), 4)
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(io.StringIO()):
+            self.assertEqual(posts.main(["check", "--dir", str(self.hub), "--all-warnings"]), 1)
+        self.assertEqual(out.getvalue().count("古い版を無視しました"), 12)
+
     def test_conflict_warning_is_only_for_latest_rank_independent_of_scan_order(self):
         old = "2026-12-19T09:00:00Z"
         new = "2026-12-19T10:00:00Z"
@@ -1052,6 +1634,81 @@ body
         [row], warnings = self.load()
         self.assertTrue(row["deleted"])
         self.assertFalse(warnings)
+
+    def test_deleted_timestamp_formats_and_minimal_records(self):
+        deleted_at = "2026-12-20T10:00:00+09:00"
+        original_at = "2026-12-19T09:00:00+09:00"
+        stamp = posts._moment(deleted_at)
+        path = self.comment_note(self.public, "delete.md", [
+            ("削除", {"id": "dated", "deleted": deleted_at, "author": "", "at": original_at}, "原文の残り"),
+            ("最小", {"id": "minimal", "deleted": deleted_at, "author": None, "at": ""}, ""),
+            ("真偽", {"id": "bool", "deleted": True, "author": "", "at": original_at}, ""),
+            ("生存", {"id": "live", "deleted": False}, "本文"),
+        ], count=False)
+        # 取得・集約時刻が新しくても、削除の実時刻を版として使う。
+        before = path.read_bytes()
+        single = post_file(self.public, "single.md", id="single", posted_at="", author="", deleted=deleted_at, body="")
+        rows = [{"id": "array", "deleted": deleted_at}]
+        array = self.write(self.public, "array.md",
+            "---\nschema_version: 1\nsource: teams\nscope: general\nposts: " + json.dumps(rows) +
+            "\n---\n## [post:1] a\n")
+        items, warnings = self.load()
+        self.assertEqual(warnings, [])
+        found = {row["external_id"]: row for row in items}
+        self.assertEqual(set(found), {"dated", "minimal", "bool", "live", "single", "array"})
+        for ident in ("dated", "minimal", "single", "array"):
+            self.assertIs(found[ident]["deleted"], True)
+            self.assertEqual(found[ident]["body"], "")
+            self.assertEqual(posts._moment(found[ident]["observed_at"]), stamp)
+        self.assertEqual(found["dated"]["posted_at"], original_at)
+        self.assertEqual(found["minimal"]["posted_at"], deleted_at)
+        self.assertTrue(found["bool"]["deleted"])
+        self.assertFalse(found["live"]["deleted"])
+        self.assertEqual(self.check_output()[0], 0)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_deleted_timestamp_is_not_promoted_by_later_observation(self):
+        live = "2026-12-21T09:00:00+09:00"
+        early = "2026-12-20T09:00:00+09:00"
+        late_observation = "2026-12-22T09:00:00+09:00"
+        path = post_file(self.public, "x.md", id="x", observed_at=live, body="新版")
+        self.assertEqual(self.load()[0][0]["body"], "新版")
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        saved = json.loads(ledger.read_text())["versions"]
+        post_file(self.public, "x.md", id="x", deleted=early, observed_at=late_observation, body="")
+        items, warnings = self.load()
+        self.assertEqual(items, [])
+        self.assertEqual([w["kind"] for w in warnings], ["stale"])
+        self.assertEqual(json.loads(ledger.read_text())["versions"], saved)
+        code, out = self.reconcile("--reconcile-older")
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("確認番号:", out)
+        # 同時刻なら従来どおり削除を優先し、生存版の再送で復活しない。
+        post_file(self.public, "x.md", id="x", deleted=live, observed_at=late_observation, body="")
+        [row], warnings = self.load()
+        self.assertTrue(row["deleted"])
+        self.assertEqual(warnings, [])
+        saved = json.loads(ledger.read_text())["versions"]
+        post_file(self.public, "x.md", id="x", observed_at=live, body="新版")
+        items, warnings = self.load()
+        self.assertEqual(items, [])
+        self.assertEqual([w["kind"] for w in warnings], ["stale"])
+        self.assertEqual(json.loads(ledger.read_text())["versions"], saved)
+        # 本当に新しい版は通常どおり受け取る。
+        post_file(self.public, "x.md", id="x", observed_at=late_observation, body="復元")
+        self.assertEqual(self.load()[0][0]["body"], "復元")
+
+    def test_invalid_deleted_timestamp_does_not_remove_items(self):
+        # 日付だけ、タイムゾーンなし、認識不能、投稿より前を削除確定としない。
+        for i, value in enumerate(("2026-12-20", "2026-12-20T00:00:00",
+                                    "not-a-date", "2026-12-18T00:00:00Z")):
+            post_file(self.public, f"{i}.md", id=f"bad-{i}", deleted=value)
+        items, warnings = self.load()
+        self.assertEqual(items, [])
+        self.assertEqual(len(warnings), 4)
+        self.assertTrue(all(w["kind"] == "deleted" for w in warnings))
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        self.assertEqual(json.loads(ledger.read_text())["versions"], {})
 
     def test_unknown_intake_keys_warn_only_on_check(self):
         post_file(self.public, "ok.md", id="ok")
@@ -1342,12 +1999,12 @@ body
         self.assertEqual(posts.guard(self.hub, [identity]), "private")
 
     def test_private_declaration_with_incomplete_post_still_stops_shared_copy(self):
-        # 公開で取り込んだ投稿を、同じ ID のまま kind: dm にして author を欠落させても、欠落ではなく非共有で止める。
+        # 公開で取り込んだ投稿を、同じ ID のまま kind: dm にして posted_at を欠落させても、欠落ではなく非共有で止める。
         at = "2026-12-19T09:00:00+09:00"
         identity = "teams:general:sec"
         path = thread_file(self.public, "t.md", [{"id": "sec", "posted_at": at, "author": "a", "body": "共有"}])
         self.assertEqual(posts.guard(self.hub, [identity]), "ok")
-        thread_file(self.public, "t.md", [{"id": "sec", "posted_at": at, "kind": "dm", "body": "秘密の本文"}])
+        thread_file(self.public, "t.md", [{"id": "sec", "kind": "dm", "body": "秘密の本文"}])
         items, warnings = self.load()
         self.assertEqual(items, [])
         self.assertIn(identity, [w["identity"] for w in warnings if w["kind"] == "misplaced"])

@@ -329,6 +329,7 @@ def discipline_check(box):
     folders = [folder for folder in wizard.hook_folders(hub, routines, targets) if folder.is_dir()]
     require(folders, "フックを置くフォルダが見つかりません")
     from goalie import hook_file_problem
+    hub_hook = None
     for folder in folders:
         hook_file = folder / wizard.HOOK_FILE
         require(hook_file.is_file(), f"{hook_file} がありません。ウィザードを再実行してフックを置いてください")
@@ -336,7 +337,11 @@ def discipline_check(box):
         require(problem is None, f"{hook_file}: {problem}")
         hooks = runner.read_export_json(hook_file).get("hooks")
         require(isinstance(hooks, dict), f"{hook_file} に hooks がありません")
-        discipline_hook_commands(hooks, state)
+        hook_script = discipline_hook_commands(hooks, state)
+        if folder.resolve() == hub.resolve():
+            hub_hook = hook_script
+    require(hub_hook is not None, "ハブのフックを確認できません")
+    hub_next_check(hub, settings, hub_hook)
     print(f"情報 作法フック — {len(folders)} フォルダに配置済み。稼働済みかは、各フォルダの Copilot セッションで"
           "禁止したダミー操作が断られ deny が記録されることで確かめてください。")
     installed = setup_home() / ".copilot/installed-plugins/goalie/goalie"
@@ -345,8 +350,26 @@ def discipline_check(box):
               "copilot plugin uninstall goalie@goalie で外してください（二重に動くため）。")
 
 
+def hub_next_check(hub, settings, hook_script):
+    """未割当時に生成済み next が許可されるか。仕事の取得・ログ記録は行わない。"""
+    from goalie import evaluation_job_command, find_workspace_from, load_policy
+    hub = hub.resolve()
+    require(find_workspace_from(hub) == hub, "ハブの workspace.json と policy.json を確認してください")
+    tools = load_policy(hub).get("tools") or {}
+    require(isinstance(tools, dict), "policy.json の tools が不正です")
+    require(tools.get("shell") != "deny", "policy.json の tools.shell が deny のため next を実行できません")
+    for name in ("shell", "powershell"):
+        require(name not in (tools.get("deny") or []), f"policy.json の tools.deny が {name} を拒否しています")
+    command = expected_prompt(hub, settings, None).splitlines()[1].strip()
+    reason = []
+    require(evaluation_job_command(hub, hub, command, {}, workspace=True, reason=reason, hook_script=hook_script),
+            "ハブの next を許可できません: " + (reason[0] if reason else "コマンドの形式を確認してください"))
+    print("情報 作法フック — 未割当時の next 許可判定は正常（ジョブの取得なし）。")
+
+
 def discipline_hook_commands(hooks, state):
     from goalie import hook_command
+    pre_hook = None
     for event in HOOK_EVENTS:
         handlers = hooks.get(event)
         require(isinstance(handlers, list) and len(handlers) == 1 and isinstance(handlers[0], dict),
@@ -361,6 +384,8 @@ def discipline_hook_commands(hooks, state):
                 and Path(parts[7]) == state and Path(parts[1]).name == "goalie.py",
                 f"goalie フック {event} のコマンドまたは状態フォルダが不正です")
         python, hook = map(Path, parts[:2])
+        if event == "preToolUse":
+            pre_hook = hook
         require(handler.get("powershell") == hook_command(hook, str(python), "powershell", event, state),
                 f"goalie フック {event} の PowerShell 設定が不正です")
         access(python, os.R_OK | os.X_OK)
@@ -368,6 +393,7 @@ def discipline_hook_commands(hooks, state):
         access(hook.parent / "discipline.py", os.R_OK)
         for name in ("discipline.pack.json", "discipline.rules.json"):
             access(hook.parent / "setup_assets" / "discipline" / name, os.R_OK)
+    return pre_hook
 
 
 def dag_steps(document):
@@ -783,7 +809,7 @@ def doctor(args):
     check("Copilot プロンプト鮮度",
           "記録した待機時間（または --stay の指定）で job prompt を再生成し、ファイルとアプリの自動実行を更新してください。",
           prompt_check)
-    check("作法フック", "ウィザードを再実行して、各フォルダの .github/hooks/goalie.json を置き直してください。",
+    check("作法フック", "表示された設定・パスを確認し、配置の異常はウィザードで修復してください。",
           lambda: discipline_check(box))
     try:
         wizard = load_wizard()

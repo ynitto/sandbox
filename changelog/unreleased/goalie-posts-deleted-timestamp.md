@@ -1,0 +1,1 @@
+- Goalie: 集約Markdownの deleted を従来の true/false に加え、タイムゾーン付き ISO 8601 削除日時の文字列でも読み取り。日時は削除版の正本とし、集約の新しい取得時刻で過去の削除を繰り上げない。元Markdownは変更せず、posts format に明記。

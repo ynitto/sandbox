@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { maskSecrets, hasSecret } = require("../src/mask");
-const { convertPaths } = require("../src/paths");
+const { convertPaths, convertWindowsSlashPaths } = require("../src/paths");
 
 // Joined here so that no scanner mistakes a sample for a real key.
 const key = (prefix, size) => prefix + "aB3".repeat(size).slice(0, size);
@@ -99,4 +99,37 @@ test("paths are converted in both directions, and other text is left alone", () 
 
 test("text with an embedded line separator is not converted as a single path", () => {
   assert.equal(convertPaths("C:\\a\u2028説明"), null);
+});
+
+
+test("Windows slash paths are explicit alternatives to the existing WSL conversion", () => {
+  for (const [input, expected] of [
+    ["C:\\work\\sync\\inbox", "C:/work/sync/inbox"],
+    ["d:\\", "d:/"],
+    ["C:/work\\月次 レポート", "C:/work/月次 レポート"],
+    ['"C:\\a b\\report.md"\r\n"/mnt/d/資料"', '"C:/a b/report.md"\n"D:/資料"'],
+    ["/mnt/c", "C:/"],
+    ["/mnt/d/work/a b.txt", "D:/work/a b.txt"],
+    ["C:/already\nD:\\change", "C:/already\nD:/change"],
+    ["C:\\foo¥bar", "C:/foo¥bar"],
+  ]) assert.equal(convertWindowsSlashPaths(input), expected, input);
+  assert.deepEqual(convertPaths("C:\\work\\sync\\inbox"), {target: "WSL", text: "/mnt/c/work/sync/inbox"});
+});
+
+test("Windows slash copy leaves unclear input alone and is not offered when unchanged", () => {
+  for (const input of [null, undefined, "", "C:/already", "C:relative", "C:¥work", "/home/me",
+    "\\\\server\\share", "\\\\?\\C:\\x", "https://a.example/x", "/mnt/c/a\\b",
+    "C:\\a\u2028説明", "C:\\a\tb", "C:\\a\n説明", "C:\\a\n\nD:\\b", "C:\\a\"b",
+    "/mnt/c/a?b", "c:\\x".repeat(20001)]) assert.equal(convertWindowsSlashPaths(input), null, String(input).slice(0, 60));
+});
+
+test("Windows slash copy is contextual, uses copyResult and does not auto-paste", () => {
+  const fs = require("node:fs");
+  const html = fs.readFileSync(require.resolve("../src/renderer/index.html"), "utf8");
+  const renderer = fs.readFileSync(require.resolve("../src/renderer/renderer.js"), "utf8");
+  assert.match(html, /id="copy-slash-path"[^>]*hidden/);
+  assert.match(renderer, /byId\("copy-slash-path"\)\.hidden = several \|\| !convertWindowsSlashPaths\(pathInput\)/);
+  const handler = renderer.split('byId("copy-slash-path").onclick =')[1].split('byId("paste-path").onclick')[0];
+  assert.match(handler, /await copyResult\(text\)/);
+  assert.doesNotMatch(handler, /editOrPaste|pasteSelected|api\.paste/);
 });

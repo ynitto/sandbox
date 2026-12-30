@@ -4409,35 +4409,41 @@ def kind_of(name: str, args: dict) -> str:
     return "other"
 
 
-def evaluation_job_command(d: Path, cwd: Path, command: str, inflight: dict, *, workspace=False) -> bool:
+def evaluation_job_command(d: Path, cwd: Path, command: str, inflight: dict, *, workspace=False, reason=None, hook_script=None) -> bool:
     # 受け箱の実行ファイルと目標内の引数だけを許す。
+    # 診断には固定された理由だけを返す。コマンド本文や個人情報は転記しない。
+    def refuse(message):
+        if reason is not None:
+            reason.append(message)
+        return False
+
     body = command.strip().removeprefix("&").strip()
     if re.search(r"[;&|`<>\r\n$%!*?^'()]", body):
-        return False
+        return refuse("コマンドに許可しないシェル構文があります")
     tokens = re.findall(r'"[^"]*"|[^"\s]+', body)
     if " ".join(tokens) != re.sub(r'\s+(?=(?:[^"]*"[^"]*")*[^"]*$)', " ", body):
-        return False
+        return refuse("コマンドの引用符または区切りが不正です")
     tokens = [token.strip('"') for token in tokens]
     goalie_job = len(tokens) >= 2 and Path(tokens[1]).name == "goalie.py"
     if goalie_job:
         if tokens[2:3] != ["job"]:
-            return False
+            return refuse("goalie.py の job サブコマンドではありません")
         del tokens[2]
     if len(tokens) < 5:
-        return False
+        return refuse("コマンドの引数が不足しています")
     python, script, action, *options = tokens
     if python.lower() not in ("python", "python3", "py", "python.exe", "python3.exe", "py.exe") and (
         not Path(python).is_absolute() or Path(python).resolve() != Path(sys.executable).resolve()
     ):
-        return False
-    default_script = Path(__file__).resolve()
+        return refuse("Python の実行パスがフックと一致しません")
+    default_script = Path(hook_script or __file__).resolve()
     if not goalie_job:
         default_script = default_script.with_name("runner.py")
     expected = Path(inflight.get("job_script") or default_script)
     actions = (("next", "dispatched", "finish", "route", "step", "start", "report") if workspace
                else ("next", "done", "dispatched", "finish", "start", "report"))
     if (cwd / script).resolve() != expected.resolve() or action not in actions:
-        return False
+        return refuse("runner.py のパスまたは操作がフックと一致しません")
     args = {}
     while options:
         key = options.pop(0)
@@ -4445,25 +4451,25 @@ def evaluation_job_command(d: Path, cwd: Path, command: str, inflight: dict, *, 
             args[key] = True
             continue
         if not options:
-            return False
+            return refuse("引数に値がありません")
         value = options.pop(0)
         if not key.startswith("--") or not value or value.startswith("--"):
-            return False
+            return refuse("引数の形式が不正です")
         if key == "--artifact" and action in ("done", "finish"):
             if not inside(d, cwd / value):
-                return False
+                return refuse("成果物のパスが作業先の外です")
             continue
         if key in args:
-            return False
+            return refuse("引数が重複しています")
         args[key] = value
     if "--dir" not in args or (cwd / args.pop("--dir")).resolve() != d.resolve():
-        return False
+        return refuse("--dir がハブのパスと一致しません")
     box = d.resolve() / JOB_BOX
     box_arg = args.pop("--box", str(box))
     if (cwd / box_arg).resolve() != box or any(
         (box / part).resolve() != box / part for part in ("tmp", "pending", "running", "dispatched", "done", "results")
     ):
-        return False
+        return refuse("受け箱のパスが一致しないか、状態フォルダにリンクがあります")
     if action == "report":
         import report_ticket
 
@@ -4546,8 +4552,10 @@ def evaluation_job_command(d: Path, cwd: Path, command: str, inflight: dict, *, 
                 return False
     if "--python" in args and args.pop("--python") != python:
         return False
-    return all(key in ("--until", "--chunk", "--stale", "--stay", "--poll", "--dispatch-stale") and
-               re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value) for key, value in args.items())
+    if not all(key in ("--until", "--chunk", "--stale", "--stay", "--poll", "--dispatch-stale") and
+               re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value) for key, value in args.items()):
+        return refuse("待機時間などのオプションが不正です")
+    return True
 
 
 def hub_report_job(d: Path, job: str, *, include_done=False) -> bool:
@@ -5099,11 +5107,16 @@ def _decide(d: Path, cwd: Path, payload: dict, state: dict, policy: dict, *,
         return None
     if workspace:
         if work is None and kind in ("write", "shell", "other"):
-            if kind == "shell" and tools.get("shell") != "deny":
+            if kind == "shell":
                 command = next((str(args[k]) for k in SHELL_KEYS if isinstance(args.get(k), str)), str(args.get("_raw") or ""))
-                if (evaluation_job_command(d, cwd, command, {}, workspace=True)
-                        or bound_hub_search(d, cwd, command, payload)):
+                reason = []
+                if tools.get("shell") == "deny":
+                    reason.append("policy.json の tools.shell が deny です")
+                elif (evaluation_job_command(d, cwd, command, {}, workspace=True, reason=reason)
+                      or bound_hub_search(d, cwd, command, payload)):
                     return None
+                if reason and re.search(r'(?:runner\.py"?|goalie\.py"?\s+job)\s+next(?:\s|$)', command):
+                    return "担当の仕事が特定できないため読み取りのみ（next の拒否理由: " + reason[0] + "）"
             if kind == "write":
                 paths = arg_paths(args)
                 if paths and all(hub_report_path(d, cwd, path) or hub_discovery_proposal_path(d, cwd, path) for path in paths):

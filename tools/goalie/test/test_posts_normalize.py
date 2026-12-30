@@ -95,6 +95,84 @@ class PostsNormalizeTest(unittest.TestCase):
         self.assertEqual(self.path.stat().st_mtime_ns, mtime)
         self.assertEqual(self.run_cli("--apply", action="migrate").returncode, 2)
 
+    def test_normalize_checks_and_repairs_unclosed_final_fence(self):
+        for marker in (b"```", b"~~~~", b"````"):
+            with self.subTest(marker=marker):
+                raw = DATA.replace(b"count: 1\n", b"").replace(b"```md\n<!-- post", marker + b"md\n<!-- post")
+                # 末尾のフェンスだけ未終端。別投稿を含まない実本文。
+                raw = raw[:raw.index(b"<!-- post {\"id\":\"fake\"} -->")] + b"code"
+                self.path.write_bytes(raw)
+                preview = self.run_cli()
+                self.assertEqual(preview.returncode, 0, preview.stderr)
+                self.assertIn("コードフェンス補完候補: 1", preview.stdout)
+                self.assertEqual(self.path.read_bytes(), raw)
+                self.assertTrue(any(op[0] == "warn" for op in self.read_record()["ops"]))
+                self.assertEqual(self.run_cli("--apply").returncode, 0)
+                expected = raw + b"\n" + marker + b"\n"
+                self.assertEqual(self.path.read_bytes(), expected)
+                rows = self.read_record()["ops"]
+                self.assertFalse(any(op[0] == "warn" for op in rows))
+                self.assertEqual(len([op for op in rows if op[0] == "item"]), 1)
+                self.assertEqual(self.run_cli("--apply").returncode, 0)
+                self.assertEqual(self.path.read_bytes(), expected)
+
+    def test_normalize_ambiguous_cross_post_fence_holds_entire_file(self):
+        raw = BOM + DATA.replace(b"```\n", b"").replace(b"count: 1\n", b"") + b'\n# next\n<!-- post {"id":"next"} -->\nbody\n'
+        self.path.write_bytes(raw)
+        for args in ((), ("--apply",)):
+            result = self.run_cli(*args, "--details")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("コードフェンス保留: 1", result.stdout)
+            self.assertIn("a.md", result.stdout)
+            self.assertNotIn('{"id":"next"}', result.stdout)
+            self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_normalize_never_repairs_across_other_boundary_formats(self):
+        prefix = b"---\nschema_version: 1\nsource: teams\nscope: general\n---\n# old\n```md\ncode\n"
+        for tail in (b"## [post:2] next\nbody", b"## next\nid: b\n\nbody"):
+            data = prefix + tail
+            with self.subTest(tail=tail), self.assertRaises(posts_normalize.FenceHeld):
+                posts_normalize.normalize(data)
+        # Frontmatter fields may contain a literal fence; do not modify those bytes.
+        header = b"---\ntitle: ```\n---\nbody\n"
+        self.assertIsNone(posts_normalize.normalize(header))
+        with self.assertRaises(posts_normalize.FenceHeld):
+            posts_normalize.normalize(b"---\nmissing end\n```md\nbody")
+        # Truly closed fences with a quoted example are not affected.
+        self.assertIsNone(posts_normalize.normalize(DATA))
+
+    def test_html_comment_internal_fence_is_ignored_by_normalize(self):
+        raw = DATA + b"<!-- comment\n```md\ntext\n-->\n"
+        self.path.write_bytes(raw)
+        preview = self.run_cli("--details")
+        self.assertEqual(preview.returncode, 0, preview.stdout)
+        self.assertIn("コードフェンス補完候補: 0", preview.stdout)
+        self.assertIn("コードフェンス保留: 0", preview.stdout)
+        self.assertEqual(self.run_cli("--apply").returncode, 0)
+        self.assertEqual(self.path.read_bytes(), raw)
+        # コメント終了後の本物のフェンスは補完される。
+        tail = raw + b"~~~~js\ncode"
+        self.path.write_bytes(tail)
+        self.assertEqual(self.run_cli("--apply").returncode, 0)
+        self.assertEqual(self.path.read_bytes(), tail + b"\n~~~~\n")
+        broken = raw + b"<!-- not closed\n```md\n"
+        self.path.write_bytes(broken)
+        self.assertEqual(self.run_cli("--apply").returncode, 1)
+        self.assertEqual(self.path.read_bytes(), broken)
+
+    def test_normalize_wizard_repairs_fence_but_preserves_metadata(self):
+        raw = DATA.replace(b"count: 1\n", b"")
+        raw = raw[:raw.index(b"<!-- post {\"id\":\"fake\"} -->")] + b"code\n"
+        self.path.write_bytes(raw)
+        code, out = self.run_wizard(str(self.root), "")
+        self.assertEqual(code, 130)
+        self.assertIn("コードフェンス補完候補: 1", out)
+        self.assertEqual(self.path.read_bytes(), raw)
+        code, out = self.run_wizard(str(self.root), "y")
+        self.assertEqual(code, 0)
+        self.assertIn("コードフェンス補完済み: 1", out)
+        self.assertEqual(self.path.read_bytes(), raw + b"```\n")
+
     def test_wizard_apply_holds_bad_utf8_and_invalid_root(self):
         self.path.write_bytes(BOM + DATA)
         broken = self.root / "bad.md"

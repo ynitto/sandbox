@@ -36,7 +36,7 @@ CHANGE_WATCH = REPO / "tools/change-watch"
 SKILL_INSTALLER = REPO / "tools/skill-installer/install_external.py"
 GOALIE = HERE / "goalie.py"
 GOALIE_MODULES = (
-    "goalie.py", "setup_wizard.py", "runner.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
+    "goalie.py", "setup_wizard.py", "runner.py", "job_sweep.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
     "personal_ops.py", "posts.py", "posts_normalize.py", "posts_mark.py", "feed_events.py",
     "stages.py", "auto_update.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py", "knowledge_digest.py",
@@ -719,7 +719,7 @@ MODES = (
     ("wiki-migrate", "Wiki の移行・保存先変更"),
     ("approve-checks", "検査・設定コマンドを承認・登録する"),
     ("legacy", "旧設定・旧経路の点検と削除"),
-    ("posts-normalize", "集約MarkdownのBOM除去・改行LF統一"),
+    ("posts-normalize", "集約Markdownの正規化（BOM・LF・コードフェンス）"),
 )
 # 確認画面の項目の並び。番号はここから決まり、案内の文もこの番号を使う。
 GROUPS = (
@@ -1737,6 +1737,36 @@ class Wizard:
             self.note(f"現在の force_copilot は {json.dumps(config.get('force_copilot', False))}、ハブの工程指定は {json.dumps(config.get('stage_engines', {}), ensure_ascii=False)} です。")
         return self.configured("engine_switch", str(path), ready, configure)
 
+    def review_missing_scopes(self) -> None:
+        """通常設定の読み込み段でだけ、欠落した旧取得範囲の監視解除を確認する。"""
+        candidates = posts.missing_scope_candidates(self.hub)
+        if not candidates:
+            return
+        if self.read_only or not self.confirming:
+            self.note(f"旧取得範囲の監視解除候補が {len(candidates)} 件あります。通常の対話設定で確認できます。")
+            return
+        entries = sorted(candidates.items(), key=lambda row: (row[1][1], row[1][2], row[1][0]))
+        print("\n現在の集約に見つからない取得範囲（使わなくなったものだけ監視解除できます）")
+        for number, (_, (root, source, scope)) in enumerate(entries, 1):
+            # 端末上で示すだけ。投稿本文も ID も表示・記録しない。
+            print(f"  {number}. {source!r} / {scope!r} （{root!r}）")
+        print("取得・集約とDaguを停止し、廃止した範囲だけを選んでください。原文・投稿履歴・既読・印は保持します。")
+        while True:
+            answer = input("解除する番号（カンマ区切り / all: 全件 / Enter: 何もしない） > ").strip().lower()
+            if not answer:
+                return
+            parts = [part.strip() for part in answer.split(",")]
+            if answer == "all":
+                selected = dict(entries)
+            elif all(n.isdecimal() and 1 <= int(n) <= len(entries) for n in parts):
+                selected = dict(entries[int(n) - 1] for n in parts)
+            else:
+                print("表示された番号か all を入力してください。")
+                continue
+            count = posts.retire_missing_scopes(self.hub, selected)
+            self.note(f"旧取得範囲の監視を {count} 件解除しました（原文・版台帳・投稿履歴はそのまま）。", alert=True)
+            return
+
     def aggregate_markdown(self) -> str:
         public, private = self.posts_places["posts_public"], self.posts_places["posts_private"]
         if public or private:
@@ -1760,6 +1790,8 @@ class Wizard:
                 if place is not None and path.resolve().is_relative_to(place.resolve()):
                     self.note(f"非共有の置き場所 {path.as_posix()} が{label}の中にあります。同期・検索の索引の外に置いてください。",
                               alert=True)
+        if not overlap:
+            self.review_missing_scopes()
         # 設定に反映しない重複指定で、共有フォルダを除外しない。
         privacy_rules = {path: posts.INBOX_IGNORE for path in self.written_places()[1] if path.is_dir()}
         if self.knowledge_wiki:
@@ -3315,7 +3347,7 @@ def normalize_aggregate_posts() -> int:
         return 130
     root = Path(answer).expanduser().absolute()
     print(f"対象フォルダ: {root}")
-    print("配下のMarkdownのBOMと改行を再帰的に確認します（保護対象のパス・リンクは除外）。")
+    print("配下のMarkdownのBOM・改行・未終端コードフェンスを再帰的に確認します（保護対象のパス・リンクは除外）。")
     preview = posts_normalize.normalize_tree(root)
     if preview is None:
         return 1
@@ -3334,7 +3366,7 @@ def normalize_aggregate_posts() -> int:
     if result is None or result[2]:
         print("保留があります。元のファイル・控えを確認してください。")
         return 1
-    print("変換が完了しました。BOMと改行以外の内容は変更していません。集約処理を再開できます。")
+    print("変換が完了しました。BOM・改行・安全な末尾のコードフェンス補完以外は変更していません。集約処理を再開できます。")
     return 0
 
 
