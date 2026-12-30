@@ -115,6 +115,25 @@ test("whole-text tools and devkit commands return text", async () => {
   assert.match(failed.text, /usage: devkit cert/);
 });
 
+test("Markdown TOC is available without typing a command and preserves the document", async () => {
+  const tool = listTools(devkit).find(({ id }) => id === "markdown-toc");
+  assert.equal(tool.kind, "whole");
+  assert.deepEqual(tool.fields, []);
+  assert.equal(tool.live, true);
+  const text = "# 設計\r\n\r\n## 手順\r\n本文\r\n\r\n```md\r\n## コード例\r\n```\r\n\r\n## 手順\r\n### 補足\r\n";
+  const expected = "# 設計\r\n\r\n<!-- toc -->\r\n- [手順](#手順)\r\n- [手順](#手順-1)\r\n  - [補足](#補足)\r\n<!-- /toc -->\r\n" + text.slice("# 設計\r\n".length);
+  const result = await run({ id: tool.id, text });
+  assert.equal(result.text, expected);
+  assert.equal((await run({ id: tool.id, text: result.text })).text, expected);
+  const updated = (await run({ id: tool.id, text: result.text.replace("### 補足", "### 確認") })).text;
+  assert.ok(updated.includes("  - [確認](#確認)"));
+  assert.ok(!updated.includes("[補足](#補足)"));
+  assert.equal(updated.match(/<!-- toc -->/g).length, 1);
+  await assert.rejects(run({ id: tool.id, text: "普通の文章" }), /使えない入力/);
+  await assert.rejects(run({ id: tool.id, text: "# title\n<!-- toc -->\n## heading" }), /使えない入力/);
+  assert.equal((await run({ id: tool.id, text: "# title\n## section" })).text.endsWith("## section"), true);
+});
+
 test("a finished table is copied in every format without losing columns", () => {
   const table = [{ label: "id", cells: ["001", "002"] }, { label: "id", cells: ["a\tb", "c"] }];
   assert.equal(formatTable(table, "raw"), 'id\tid\r\n001\t"a\tb"\r\n002\tc');

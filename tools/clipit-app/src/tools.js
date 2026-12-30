@@ -72,6 +72,8 @@ const TOOLS = [
   { id: "url-parts", kind: "whole", label: "URLを分解", words: "クエリ パラメーター query host", command: "url", argv: (_, input) => [input.trim()] },
   { id: "subnet", kind: "whole", label: "サブネットを計算", words: "ip cidr ネットワーク アドレス network", command: "ip", argv: (_, input) => ["info", input.trim()] },
   { id: "qr", kind: "whole", label: "QRコード（SVG）", words: "qr 二次元 バーコード", command: "qr", stdin: lastLine },
+  { id: "markdown-toc", kind: "whole", label: "Markdownの目次を作成・更新", words: "toc 見出し アウトライン もくじ",
+    command: "toc", argv: () => ["--create", "--stdout", "-"], read: (out) => out },
 
   ...["hex", "rgb", "hsl"].map((id) => ({
     id: "color-" + id, kind: "each", label: `色を${id.toUpperCase()}に変換`, column: id.toUpperCase(), words: "color カラー カラーコード",
@@ -252,7 +254,7 @@ async function runTool(devkit, { id, text = "", table = null, source = 0, byLine
     if (!text.trim()) return { empty: true };
     const result = await execute(devkit, tool.command, tool.argv?.(options, text) ?? [], tool.stdin?.(text) ?? text);
     if (result.code !== 0) throw new Error(`「${tool.label}」に使えない入力です。`);
-    return { text: lastLine(result.stdout) };
+    return { text: tool.read ? tool.read(result.stdout) : lastLine(result.stdout) };
   }
 
   const { code, stdout, stderr } = await execute(devkit, tool.command, splitArguments(options.argv), text);
