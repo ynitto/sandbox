@@ -893,6 +893,56 @@ def version_hash(post: dict, body: str) -> str:
     return _hash(json.dumps(data, ensure_ascii=False, sort_keys=True))
 
 
+# 欄別指紋は競合時にどの欄が違うかを示す観測用。受理の判断には使わない（判断は content_hash だけ）。
+# 台帳を膨らませないよう 64 bit に切り詰める。衝突しても相違項目の表示が 1 欄欠けるだけ。
+FIELD_HASH_LENGTH = 16
+
+
+def field_hashes(item: dict) -> dict[str, str]:
+    """版に含める欄ごとの指紋（欄の集合と本文の正規化は content_hash と同じ）。
+
+    投稿 ID と欄名も混ぜ、別の欄・別の投稿の同じ値が同じ指紋にならないようにする。"""
+    values = {key: item[key] for key in VERSIONED}
+    values["body"] = item["body"].replace("\r\n", "\n").strip()
+    # 宛先は有無自体を台帳から読めないよう、無い場合も空の指紋を常に入れる。
+    values["to"] = item.get("to") or []
+    return {key: _hash(json.dumps([item["identity"], key, value], ensure_ascii=False,
+                                  sort_keys=True))[:FIELD_HASH_LENGTH]
+            for key, value in values.items()}
+
+
+def _valid_fields(record: dict) -> dict[str, str] | None:
+    """台帳の欄別指紋。旧台帳や壊れた値は「指紋なし」（None）とし、読み取りは止めない。"""
+    fields = record.get("fields")
+    if (isinstance(fields, dict) and fields.keys() == {*VERSIONED, "body", "to"}
+            and all(isinstance(value, str) and re.fullmatch(rf"[0-9a-f]{{{FIELD_HASH_LENGTH}}}", value)
+                    for value in fields.values())):
+        return fields
+    return None
+
+
+def changed_fields(record: dict, item: dict) -> list[str]:
+    """受理済みの指紋と違う欄の名前だけを返す。指紋が無ければ空。"""
+    accepted = _valid_fields(record)
+    if accepted is None:
+        return []
+    current = field_hashes(item)
+    return [key for key in (*VERSIONED, "body", "to") if accepted.get(key) != current.get(key)]
+
+
+def _matched_record(prior: dict, item: dict) -> dict:
+    """受理済みの内容と一致した投稿の記録。指紋はこの内容のものに揃える。
+
+    旧台帳の補完に加え、形式だけ正しい古い指紋（旧版 goalie の再受理や指紋の
+    式変更で残ったもの）もここで置き換わる。受理済みハッシュと一致しない
+    内容の指紋を基準にすると次の競合で誤った相違項目を出すので、その場合は
+    触らない。"""
+    record = dict(prior, visibility=item["visibility"])
+    if prior.get("hash") in (None, item["content_hash"]):
+        record["fields"] = field_hashes(item)
+    return record
+
+
 def scoped_key(source: str, scope: str, ident: str) -> str:
     return _joined_key(_source_name(source), scope, ident)
 
@@ -1870,6 +1920,8 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
         if ledger.get("hash_version") != HASH_VERSION:
             # 版の式が変わった。古い式のハッシュと比べると全投稿が「同じ版の競合」になるので、版の日時と区分だけ残す。
             for record in versions.values():
+                if isinstance(record, dict):
+                    record.pop("fields", None)   # 古い式の指紋と比べると、違わない欄まで相違項目に出る
                 if isinstance(record, dict) and "reaccepted_rank" not in record:
                     record.pop("hash", None)
                 # ハッシュに固定した古い版の例外は旧ハッシュのまま保持する。
@@ -1898,26 +1950,31 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
             item["visibility"] = visibility(prior, item)
             current = _accepted_rank(prior)
             if rank == current and prior.get("hash", item["content_hash"]) != item["content_hash"]:
-                warnings.append(dict(path=item["path"], post=key, kind="conflict", identity=key,
-                                     sensitive=item["visibility"] == "private",
-                                     reason="同じ版の内容が競合しています（前回受理した版台帳との比較）"))
+                warning = dict(path=item["path"], post=key, kind="conflict", identity=key,
+                               sensitive=item["visibility"] == "private",
+                               reason="同じ版の内容が競合しています（前回受理した版台帳との比較）")
+                if fields := changed_fields(prior, item):
+                    warning["different_fields"] = fields
+                warnings.append(warning)
+                # 基準は受理済みの版のまま。保留した内容の指紋で上書きしない（古い版も同じ）。
                 record = dict(prior, visibility=item["visibility"])
             elif rank == current and "reaccepted_rank" in prior:
                 # 再生成後に人が明示的に確認した版だけを読む。到達済みの最高版は下げない。
                 accepted.append(item)
-                record = dict(prior, visibility=item["visibility"])
+                record = _matched_record(prior, item)
             elif (rank <= prior.get("rank", []) and item["deleted"] == prior["rank"][1]
                   and prior.get("hash") == item["content_hash"] and "reaccepted_deletion" not in prior):
                 # 古い日時でも、削除状態・本文・有効属性が受理済みの版と完全一致するなら変更ではない。
                 # 最高到達版と共有上限はそのまま。削除状態を変えた特例は固定版だけ受理する。
                 accepted.append(item)
-                record = dict(prior, visibility=item["visibility"])
+                record = _matched_record(prior, item)
             elif rank < prior.get("rank", []) or (rank == prior.get("rank") and current != rank):
                 warnings.append(dict(path=item["path"], post=key, kind="stale", identity=key, reason="古い版を無視しました"))
                 record = dict(prior, visibility=item["visibility"])
             else:
                 accepted.append(item)
-                record = dict(rank=rank, visibility=item["visibility"], hash=item["content_hash"])
+                record = dict(rank=rank, visibility=item["visibility"], hash=item["content_hash"],
+                              fields=field_hashes(item))
             if prior != record:
                 versions[key] = record
                 changed = True
@@ -2234,6 +2291,8 @@ def reconcile_versions(hub: Path, source: str, scope: str | None = None, confirm
         for key, row in candidates.items():
             record = dict(versions[key], hash=row["new_hash"], visibility=row["visibility"])
             record.pop("reaccepted_deletion", None)
+            # 指紋は再受理前の内容のもの。残すと次の競合で誤った相違項目を出すので消し、次の一致した読み取りで補完する。
+            record.pop("fields", None)
             if row["rank"] < record["rank"]:
                 record["reaccepted_rank"] = row["rank"]
                 if row["rank"][1] != record["rank"][1]:
@@ -2387,6 +2446,8 @@ def describe_warning(warning: dict) -> str:
         # この詳細は端末上の posts check だけ。Today・台帳へは従来どおり固定の種別と件数のみ。
         fields = ", ".join(warning.get("different_fields", ())) or "版のハッシュ"
         detail += f" / 比較先: {warning['other_path']} / 相違項目: {fields}"
+    elif warning.get("different_fields"):
+        detail += f" / 相違項目: {', '.join(warning['different_fields'])}"
     return detail
 
 

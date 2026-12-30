@@ -1205,6 +1205,197 @@ body
         ledger = self.hub / ".goalie/discovery/intake-versions.json"
         self.assertNotIn("secret-", ledger.read_text(encoding="utf-8"))
 
+    FIELD_STAMP = "2026-12-19T09:00:00Z"
+
+    def field_post(self, **changes):
+        values = dict(id="x", observed_at=self.FIELD_STAMP, title="secret-title", author="secret-author",
+                      body="secret-body")
+        return post_file(self.public, "x.md", **(values | changes))
+
+    def field_ledger(self):
+        path = self.hub / ".goalie/discovery/intake-versions.json"
+        return path, json.loads(path.read_text(encoding="utf-8"))
+
+    def field_record(self):
+        return self.field_ledger()[1]["versions"]["teams:general:x"]
+
+    def set_fields(self, value):
+        """台帳の指紋を差し替える。None は旧台帳（fields なし）。"""
+        path, ledger = self.field_ledger()
+        record = ledger["versions"]["teams:general:x"]
+        record.pop("fields", None)
+        if value is not None:
+            record["fields"] = value
+        path.write_text(json.dumps(ledger, ensure_ascii=False), encoding="utf-8")
+
+    def test_ledger_records_field_fingerprints_without_values(self):
+        self.field_post()
+        self.assertEqual(len(self.load()[0]), 1)
+        fields = self.field_record()["fields"]
+        self.assertEqual(set(fields), set(posts.VERSIONED) | {"body", "to"})
+        for digest in fields.values():
+            self.assertRegex(digest, r"\A[0-9a-f]{16}\Z")
+        # 値が同じ欄（空の status と assignee）や別の投稿の同じ値も、同じ指紋にならない。
+        self.assertEqual(len(set(fields.values())), len(fields))
+        post_file(self.public, "y.md", id="y", observed_at=self.FIELD_STAMP, author="secret-author")
+        self.load()
+        path, ledger = self.field_ledger()
+        self.assertNotEqual(ledger["versions"]["teams:general:y"]["fields"]["author"], fields["author"])
+        self.assertNotIn("secret-", path.read_text(encoding="utf-8"))
+
+    def test_ledger_conflict_names_only_changed_fields(self):
+        self.field_post()
+        self.load()
+        for changes, expected in (({"author": "other-secret"}, ["author"]),
+                                  ({"body": "other-secret"}, ["body"]),
+                                  ({"body": "other-secret", "author": "other-secret", "title": "other-secret"},
+                                   ["title", "author", "body"])):
+            with self.subTest(expected=expected):
+                self.field_post(**changes)
+                items, warnings = self.load()
+                self.assertEqual(items, [])
+                self.assertEqual([w["kind"] for w in warnings], ["conflict"])
+                self.assertEqual(warnings[0]["different_fields"], expected)
+                self.assertNotIn("other_path", warnings[0])
+                self.assertIn("版台帳との比較）: 1 件", posts.warning_counts(warnings))
+                line = posts.describe_warning(warnings[0])
+                self.assertTrue(line.endswith(" / 相違項目: " + ", ".join(expected)), line)
+                self.assertNotIn("比較先", line)
+                self.assertNotIn("secret", line)
+                today = "\n".join(posts.warning_lines(self.hub))
+                self.assertNotIn("相違項目", today)
+                self.assertNotIn("different_fields", today)
+                for name in expected:
+                    self.assertNotIn(name, today)
+                self.assertNotIn("secret", self.field_ledger()[0].read_text(encoding="utf-8"))
+
+    def test_ledger_conflict_reports_added_recipient(self):
+        def note(**fields):
+            self.comment_note(self.public, "x.md", [
+                ("題", {"id": "x", "observed_at": self.FIELD_STAMP, "share": "public", **fields}, "本文")])
+
+        note()
+        self.assertEqual(len(self.load()[0]), 1)
+        # 宛先の有無自体が台帳から読めないよう、無い場合も指紋の欄はある。
+        self.assertIn("to", self.field_record()["fields"])
+        note(to=["a"])
+        self.assertEqual(self.load()[1][0]["different_fields"], ["to"])
+        note(to=["a"])
+        self.field_ledger()[0].unlink()
+        self.assertEqual(len(self.load()[0]), 1)
+        note()
+        self.assertEqual(self.load()[1][0]["different_fields"], ["to"])
+
+    def test_old_or_broken_field_fingerprints_are_ignored_then_refilled(self):
+        self.field_post()
+        self.load()
+        good = self.field_record()["fields"]
+        broken = (None, [], "x", {}, {"author": good["author"]}, {**good, "author": 1},
+                  {**good, "author": "secret"}, {**good, "unknown": good["author"]})
+        for value in broken:
+            with self.subTest(value=value):
+                # 競合時は相違項目を推測せず、台帳の指紋も作らない。
+                self.set_fields(value)
+                self.field_post(author="changed")
+                items, warnings = self.load()
+                self.assertEqual(items, [])
+                self.assertNotIn("different_fields", warnings[0])
+                self.assertNotIn("相違項目", posts.describe_warning(warnings[0]))
+                self.assertEqual(self.field_record().get("fields"), value)
+                # 受理済みの内容と一致した読み取りだけで補完する。
+                self.field_post()
+                items, warnings = self.load()
+                self.assertEqual((len(items), warnings), (1, []))
+                self.assertEqual(self.field_record()["fields"], good)
+
+    def test_stale_but_wellformed_fingerprints_are_replaced_on_match(self):
+        self.field_post()
+        self.load()
+        good = self.field_record()["fields"]
+        self.set_fields({**good, "author": "0" * 16})
+        items, warnings = self.load()
+        self.assertEqual((len(items), warnings), (1, []))
+        self.assertEqual(self.field_record()["fields"], good)
+
+    def test_held_reads_keep_accepted_field_fingerprints(self):
+        self.field_post()
+        self.load()
+        accepted = self.field_record()
+        for changes, kind in (({"author": "changed"}, "conflict"),
+                              ({"author": "changed", "observed_at": "2026-12-18T09:00:00Z"}, "stale")):
+            with self.subTest(kind=kind):
+                self.field_post(**changes)
+                items, warnings = self.load()
+                self.assertEqual((items, [w["kind"] for w in warnings]), ([], [kind]))
+                self.assertEqual(self.field_record(), accepted)
+        self.field_post()
+        items, warnings = self.load()
+        self.assertEqual((len(items), warnings), (1, []))
+        # 新しい版を受理したときは指紋も新しい版へ進む。
+        self.field_post(author="changed", observed_at="2026-12-20T09:00:00Z")
+        self.assertEqual(len(self.load()[0]), 1)
+        changed = self.field_record()["fields"]
+        self.assertEqual([k for k in changed if changed[k] != accepted["fields"][k]], ["author"])
+
+    def test_reconcile_drops_old_field_fingerprints_until_next_read(self):
+        for stamp, flags in ((self.FIELD_STAMP, ()), ("2026-12-18T09:00:00Z", ("--reconcile-older",))):
+            with self.subTest(flags=flags):
+                self.field_post(observed_at="2026-12-19T09:00:00Z")
+                self.load()
+                self.field_post(author="rebuilt", observed_at=stamp)
+                self.load()
+                _, out = self.reconcile(*flags)
+                token = out.split("確認番号: ")[1].splitlines()[0]
+                self.assertEqual(self.reconcile(*flags, "--confirm-reconcile", token)[0], 0)
+                # 適用の最後に通常の読み取りが走っても、指紋は再受理した内容のものだけになる。
+                self.assertEqual(len(self.load()[0]), 1)
+                self.assertEqual("reaccepted_rank" in self.field_record(), bool(flags))
+                self.field_post(author="rebuilt", body="changed", observed_at=stamp)
+                self.assertEqual(self.load()[1][0]["different_fields"], ["body"])
+                self.field_ledger()[0].unlink()
+
+    def test_reaccepted_change_before_refill_does_not_become_baseline(self):
+        # 再受理後の変更は競合として保留され、指紋の基準は作られない。
+        self.field_post()
+        self.load()
+        self.field_post(author="rebuilt", observed_at="2026-12-18T09:00:00Z")
+        self.load()
+        token = self.reconcile("--reconcile-older")[1].split("確認番号: ")[1].splitlines()[0]
+        with patch("derivatives.on_restricted"):
+            self.assertEqual(self.reconcile("--reconcile-older", "--confirm-reconcile", token)[0], 0)
+        self.field_post(author="rebuilt", body="changed", observed_at="2026-12-18T09:00:00Z")
+        items, warnings = self.load()
+        self.assertEqual((items, [w["kind"] for w in warnings]), ([], ["conflict"]))
+        self.assertNotIn("different_fields", warnings[0])
+        self.assertNotIn("fields", self.field_record())
+        self.field_post(author="rebuilt", observed_at="2026-12-18T09:00:00Z")
+        self.assertEqual(len(self.load()[0]), 1)
+        self.assertIn("fields", self.field_record())
+        self.field_post(author="rebuilt", body="changed", observed_at="2026-12-18T09:00:00Z")
+        self.assertEqual(self.load()[1][0]["different_fields"], ["body"])
+
+    def test_reconciled_record_has_no_stale_field_fingerprints(self):
+        self.field_post()
+        self.load()
+        self.field_post(author="rebuilt")
+        self.load()
+        token = self.reconcile()[1].split("確認番号: ")[1].splitlines()[0]
+        with patch("derivatives.on_restricted"):   # 適用直後の読み取りで補完される前の台帳を見る
+            self.assertEqual(self.reconcile("--confirm-reconcile", token)[0], 0)
+        self.assertNotIn("fields", self.field_record())
+
+    def test_hash_version_change_drops_field_fingerprints(self):
+        self.field_post()
+        self.load()
+        path, ledger = self.field_ledger()
+        ledger["hash_version"] = posts.HASH_VERSION - 1
+        ledger["versions"]["teams:general:gone"] = dict(ledger["versions"]["teams:general:x"])
+        path.write_text(json.dumps(ledger), encoding="utf-8")
+        self.assertEqual(len(self.load()[0]), 1)
+        versions = self.field_ledger()[1]["versions"]
+        self.assertNotIn("fields", versions["teams:general:gone"])
+        self.assertIn("fields", versions["teams:general:x"])
+
     def reconcile(self, *args):
         out = io.StringIO()
         err = io.StringIO()
