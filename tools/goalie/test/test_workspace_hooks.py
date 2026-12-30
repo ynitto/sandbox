@@ -98,6 +98,38 @@ class WorkspaceHooksTest(unittest.TestCase):
         self.assertIsNone(self.hook("shell", finish))
         self.assertIsNotNone(self.hook("edit", report))
 
+    def test_idle_next_denial_reasons_are_specific_and_do_not_claim(self):
+        box = self.ws / goalie.JOB_BOX
+        command = runner.self_command("python", self.ws, None).replace("<CMD>", "next") + " --stay 3000"
+        ident = runner.submit(box, "作業")
+        self.assertIsNone(self.hook("shell", command))
+        policy = goalie.load_policy(self.ws)
+        policy["tools"] = {"shell": "deny"}
+        goalie.write_json(self.ws / "policy.json", policy)
+        self.assertIn("tools.shell が deny", self.hook("shell", command)["permissionDecisionReason"])
+        policy["tools"] = {}
+        goalie.write_json(self.ws / "policy.json", policy)
+        for bad, reason in ((command.replace("runner.py", "wrong/runner.py"), "runner.py のパス"),
+                            (command.replace("--stay 3000", "--stay wrong"), "オプション"),
+                            (command + " && git push", "シェル構文")):
+            with self.subTest(reason=reason):
+                self.assertIn(reason, self.hook("shell", bad)["permissionDecisionReason"])
+        self.assertTrue((box / "pending" / f"{ident}.md").exists())
+        self.assertFalse((box / "running" / f"{ident}.md").exists())
+
+    def test_idle_next_rejects_linked_queue_with_reason(self):
+        box = self.ws / goalie.JOB_BOX
+        other = self.ws.parent / "other"
+        other.mkdir()
+        pending = box / "pending"
+        pending.rmdir()
+        try:
+            pending.symlink_to(other, target_is_directory=True)
+        except OSError:
+            self.skipTest("ディレクトリリンクを作れません")
+        command = runner.self_command("python", self.ws, None).replace("<CMD>", "next") + " --stay 3000"
+        self.assertIn("状態フォルダにリンク", self.hook("shell", command)["permissionDecisionReason"])
+
     def test_scoped_implicit_hub_jobs_only_allow_actual_queue_lifecycle(self):
         box = self.ws / goalie.JOB_BOX
         ident = runner.submit(box, "作業", scoped=True, stale_sec=60)
