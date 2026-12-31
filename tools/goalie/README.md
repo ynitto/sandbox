@@ -1422,7 +1422,7 @@ Copilot アプリはセッションを開いたフォルダの `.github/hooks/*.
 ウィザードと `system hooks --dir` はフォルダごとに `.github/hooks/goalie.json` を置きます（`~/.copilot/hooks` の個人フックは Copilot CLI だけが読みます）。
 
 初期設定ウィザードは権限・作法のフックを、ハブ・業務係・`targets.json` の各振り先のフォルダに置き、状態フォルダのパスを
-受け箱の `targets.json` の `discipline.state_dir` に記録します。個別の hookpack は不要です。
+受け箱の `targets.json` の `discipline.state_dir` に記録します。
 既存の状態フォルダ・プロファイルは移動せず再利用します。複数ハブを使う場合は全ハブの `discipline.state_dir` を
 同じ共有状態フォルダにそろえます。
 
@@ -1484,6 +1484,17 @@ Copilot のフックは `goalie policy hook --event sessionStart|preToolUse|post
   「作業の記録」として写し、印を消します。印があるのに台帳がなければ「フック未稼働」と書きます。
   `job run --machine <名前>` で指名したマシンの終端も確認します。理由を残して省略する場合は
   `goalie policy ack knowledge-skip --reason "省略する理由（10字以上）"` のように記録します。
+  種類は `knowledge-skip`（検索しない）・`sm-skip`（指名のマシンを使わない）・`sm-none`（作成候補を出さない）・
+  `record-none`（記録しない）です。
+
+  | 確認 | 内容 |
+  |---|---|
+  | E1 | ナレッジを検索した（または理由を残して省いた） |
+  | E2 | 報告に `ナレッジ:` の行があり、記録したと書いたなら記録のコマンドを打った（記録しなければ「記録なし」） |
+  | E3 | 依頼が指名したマシンを終端まで回した（途中でやめたなら失敗として報告し、最後のステートを書く） |
+  | E4 | 報告の `マシン:` の行が、回したマシンと合う |
+  | E5 | このフォルダにマシンが無く、マシンを使わなかったなら、報告に「作成候補」がある |
+
 - 直接のナレッジ実行を goalie が制御する `job step` の依頼は、作法フックと重複して検査しません。
 - 状態フォルダの `profile.json` で `packs.discipline.enabled` を有効にすると作法フックが動きます。
   quiet で記録を確認してから必要に応じて active に変更します。
