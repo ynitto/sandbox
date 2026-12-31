@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -244,7 +245,8 @@ class ApprovalFlowTest(Base):
         self.sync()
         note = self.note()
         for text in ("## 承認待ち（1 件）", "見積りツールの修正", "github.com/example/app", PUSH, "1 回だけ許可して再開する",
-                     "この送信先を今後も許可して再開する", "却下して依頼を終える"):
+                     "この作業場所では、この送信先を90日間確認せずに許可して再開する", "却下して依頼を終える",
+                     "までに選ばないと期限切れになります"):
             self.assertIn(text, note)
         self.assertIn("要確認: 作業が承認待ちで止まっています（1 件）", aa.today_line(self.box))
         sent = list(self.outbox.glob("*.approval.json"))
@@ -283,7 +285,7 @@ class ApprovalFlowTest(Base):
         ident = self.dispatch()
         self.shell(PUSH, cwd=self.app)
         self.sync()
-        self.tick("この送信先を今後も")
+        self.tick("この作業場所では、この送信先を90日間")
         self.sync()
         self.hand_over(ident)
         self.assertEqual(self.shell("git push git@github.com:example/app.git topic", cwd=self.app, sid="s2"), "")
@@ -390,6 +392,141 @@ class ApprovalFlowTest(Base):
         self.assertIn("承認待ち", self.shell("git status", sid="worker"))
         report = re.search(r"結果を (\S+?\.md) に書きます", text)[1]
         self.assertEqual(self.hook("create", {"path": report, "content": "OK"}, sid="other"), "")
+
+
+class ApprovalLifetimeTest(Base):
+    def ledger(self):
+        return json.loads((self.box / aa.LEDGER).read_text(encoding="utf-8"))
+
+    def write_ledger(self, data):
+        (self.box / aa.LEDGER).write_text(json.dumps(data), encoding="utf-8")
+
+    def grant_always(self):
+        ident = self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        self.sync()
+        self.tick("この作業場所では、この送信先を90日間")
+        self.sync()
+        self.hand_over(ident)
+        return ident
+
+    def ago(self, days):
+        return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+
+    def test_always_needs_same_cwd_and_unexpired(self):
+        self.grant_always()
+        grant = self.ledger()["always"][0]
+        self.assertEqual(grant["cwd"], str(self.app))
+        self.assertTrue(grant["id"] and grant["ticket"] and grant["expires_at"])
+        self.assertEqual(self.shell(PUSH, cwd=self.app, sid="s2"), "")
+        data = self.ledger()
+        data["always"][0]["cwd"] = str(self.vault)
+        self.write_ledger(data)
+        self.assertIn("承認待ち", self.shell("git push git@github.com:example/app.git topic", cwd=self.app, sid="s3"))
+
+    def test_always_expires_back_to_approval(self):
+        self.grant_always()
+        self.assertEqual(self.shell(PUSH, cwd=self.app, sid="s2"), "")
+        data = self.ledger()
+        data["always"][0]["expires_at"] = self.ago(1)
+        self.write_ledger(data)
+        self.assertIn("承認待ち", self.shell("git push git@github.com:example/app.git topic", cwd=self.app, sid="s3"))
+
+    def test_legacy_always_is_migrated_then_expires(self):
+        ident = self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        aa.choose(self.box, aa.waiting(self.box)[0]["id"], "always")
+        aa.settle(self.box)
+        self.hand_over(ident)
+        self.assertEqual(self.shell(PUSH, cwd=self.app, sid="s2"), "")
+        data = self.ledger()
+        data["always"] = [{"kind": "push", "value": "github.com/example/app", "at": aa._now()}]
+        self.write_ledger(data)
+        self.assertEqual(self.shell(PUSH, cwd=self.app, sid="s2"), "")
+        self.sync()
+        grant = self.ledger()["always"][0]
+        self.assertTrue(grant["expires_at"] and grant["id"] and grant["ticket"])
+        self.assertNotIn("cwd", grant)
+        self.assertEqual(self.shell(PUSH, cwd=self.app, sid="s3"), "")
+        data = self.ledger()
+        data["always"][0]["expires_at"] = self.ago(1)
+        self.write_ledger(data)
+        self.assertIn("承認待ち", self.shell("git push git@github.com:example/app.git topic", cwd=self.app, sid="s4"))
+
+    def test_revoke_tick_drops_always(self):
+        self.grant_always()
+        self.assertEqual(self.shell(PUSH, cwd=self.app, sid="s2"), "")
+        self.sync()
+        self.assertIn("90日間の操作許可", self.note())
+        self.assertIn("90日間の操作許可", aa.today_line(self.box))
+        self.tick("取り消す")
+        self.sync()
+        self.assertEqual(self.ledger()["always"], [])
+        history = (self.box / aa.HISTORY).read_text(encoding="utf-8")
+        self.assertIn('"event": "revoke"', history)
+        self.assertIn("承認待ち", self.shell("git push git@github.com:example/app.git topic", cwd=self.app, sid="s3"))
+
+    def test_waiting_expires_after_fourteen_days(self):
+        ident = self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        row = aa.waiting(self.box)[0]
+        data = self.ledger()
+        data["rows"][row["id"]]["at"] = self.ago(15)
+        self.write_ledger(data)
+        self.assertIn(ident, aa.held_jobs(self.box))
+        self.sync()
+        result = (self.box / "results" / f"{ident}.md").read_text(encoding="utf-8")
+        self.assertIn("status: failed", result)
+        self.assertIn("14日間選択がなかったため", result)
+        self.assertNotIn("承認されなかったため", result)
+        self.assertNotIn(ident, aa.held_jobs(self.box))
+        self.assertEqual(aa.waiting(self.box), [])
+        self.assertFalse(aa.choose(self.box, row["id"], "once"))
+        history = (self.box / aa.HISTORY).read_text(encoding="utf-8")
+        self.assertIn('"event": "expired"', history)
+        self.assertNotIn('"event": "reject"', history)
+
+    def test_waiting_is_overdue_at_exactly_fourteen_days(self):
+        stamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        row = {"at": stamp.isoformat(timespec="seconds")}
+        boundary = stamp + timedelta(days=aa.WAIT_DAYS)
+        clock = type("Clock", (), {"now": staticmethod(lambda tz=None: boundary),
+                                   "fromisoformat": staticmethod(datetime.fromisoformat)})
+        with patch.object(aa, "datetime", clock):
+            self.assertTrue(aa._overdue(row))
+            clock.now = staticmethod(lambda tz=None: boundary - timedelta(seconds=1))
+            self.assertFalse(aa._overdue(row))
+
+    def test_listing_does_not_expire_waiting(self):
+        ident = self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        row = aa.waiting(self.box)[0]
+        data = self.ledger()
+        data["rows"][row["id"]]["at"] = self.ago(15)
+        self.write_ledger(data)
+        listing = io.StringIO()
+        with contextlib.redirect_stdout(listing):
+            self.assertEqual(goalie.main(["system", "jobs", "approvals", "--dir", str(self.ws)]), 0)
+        self.assertIn(row["id"], listing.getvalue())
+        held = self.ledger()["rows"][row["id"]]
+        self.assertEqual(held["status"], "waiting")
+        self.assertNotIn("decision", held)
+        self.assertTrue((self.box / "dispatched" / f"{ident}.md").exists())
+        self.assertFalse((self.box / "results" / f"{ident}.md").exists())
+        self.assertIn(ident, aa.held_jobs(self.box))
+
+    def test_migrate_fills_missing_id_and_ticket_without_extending(self):
+        until = (datetime.now(timezone.utc) + timedelta(days=10)).isoformat(timespec="seconds")
+        self.write_ledger({"version": 1, "rows": {}, "sessions": {},
+                           "always": [{"kind": "push", "value": "github.com/example/app",
+                                       "at": aa._now(), "expires_at": until}]})
+        aa.migrate_always(self.box)
+        grant = self.ledger()["always"][0]
+        self.assertEqual(grant["expires_at"], until)
+        self.assertTrue(grant["id"] and grant["ticket"])
+        self.assertNotIn("cwd", grant)
+        self.assertTrue(aa.choose(self.box, grant["id"], "revoke", grant["ticket"]))
+        self.assertEqual(self.ledger()["always"], [])
 
 
 if __name__ == "__main__":

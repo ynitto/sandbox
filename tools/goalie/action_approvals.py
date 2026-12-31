@@ -22,7 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import discipline
@@ -35,9 +35,12 @@ DETAIL_LIMIT = 2000      # 全文を見せられない操作は、承認の対�
 NOTICE_KEEP = 20         # 止めた操作の知らせを残す件数
 CLOSED_KEEP = 50         # 済んだ承認を台帳に残す件数（経緯は HISTORY に残る）
 GRACE_SEC = 10           # 同じ呼び出しにフックが 2 回動いても、1 回分の許可で通す秒数
+ALWAYS_DAYS = 90         # always 許可の寿命（設定項目は持たない）
+WAIT_DAYS = 14           # 承認待ちのまま選べる日数
 DECISIONS = ("once", "always", "reject")
 CHOICES = {"once": "1 回だけ許可して再開する", "reject": "却下して依頼を終える"}
-ALWAYS = {"push": "この送信先を今後も許可して再開する", "tool": "このツールを今後も許可して再開する"}
+ALWAYS = {"push": "この作業場所では、この送信先を90日間確認せずに許可して再開する",
+          "tool": "この作業場所では、このツールを90日間確認せずに許可して再開する"}
 STOPPED = ("この依頼は承認待ちです。別の方法で同じ操作をせず、報告も書かずに、このセッションを終えてください。"
            "承認されると、goalie が続きから再開します。")
 BEGIN, END = "<!-- goalie-resume -->", "<!-- /goalie-resume -->"
@@ -50,6 +53,43 @@ def assist(policy: dict) -> bool:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _stamp(value: str) -> datetime:
+    stamp = datetime.fromisoformat(value)
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+
+
+def _until(days: int) -> str:
+    return (datetime.now(timezone.utc) + timedelta(days=days)).isoformat(timespec="seconds")
+
+
+def _always_ok(entry: dict, cwd=None) -> bool:
+    """期限内で、作業場所が合う always だけを有効とする。cwd の無い旧形式はどの場所でも有効。"""
+    expires = entry.get("expires_at")
+    if expires and _stamp(expires) <= datetime.now(timezone.utc):
+        return False
+    recorded = entry.get("cwd")
+    return cwd is None or not recorded or runner.norm(recorded) == runner.norm(cwd)
+
+
+def _same_grant(entry: dict, kind: str, value: str, cwd: str) -> bool:
+    if entry.get("kind") != kind or entry.get("value") != value:
+        return False
+    left, right = entry.get("cwd") or "", cwd or ""
+    if not left or not right:
+        return left == right
+    return runner.norm(left) == runner.norm(right)
+
+
+def live_always(box: Path) -> list[dict]:
+    if not (Path(box) / LEDGER).exists():
+        return []
+    return [entry for entry in load(box)["always"] if _always_ok(entry)]
+
+
+def _overdue(row: dict) -> bool:
+    return datetime.now(timezone.utc) - _stamp(row["at"]) >= timedelta(days=WAIT_DAYS)
 
 
 # ---------------------------------------------------------------- 台帳
@@ -427,7 +467,8 @@ def decide(hub: Path, box: Path, cwd: Path, payload: dict, policy: dict, name: s
                            why="設定や承認のコマンドは人が実行します", **ask)
         remotes: list[str] = []
         why = goalie.git_push_guard(command, cwd, tools, found=remotes,
-                                    approved={row["value"] for row in ledger["always"] if row["kind"] == "push"})
+                                    approved={row["value"] for row in ledger["always"]
+                                              if row["kind"] == "push" and _always_ok(row, cwd)})
         if why:
             keys = sorted({key for key in map(remote_key, remotes) if key})
             where = "・".join(keys)
@@ -443,7 +484,7 @@ def decide(hub: Path, box: Path, cwd: Path, payload: dict, policy: dict, name: s
                 return _notice(kind="protected", title="設定や記録の変更", detail=str(raw),
                                why=f"このファイルは変えられません（設定・承認の記録・受け箱）: {raw}", **ask)
     if name in (tools.get("confirm") or []) and not (kind == "shell" and goalie.JOB_COMMAND.search(command)):
-        if not any(row["kind"] == "tool" and row["value"] == name for row in ledger["always"]):
+        if not any(row["kind"] == "tool" and row["value"] == name and _always_ok(row, cwd) for row in ledger["always"]):
             return _request(kind="tool", title=f"{name} の使用", target=f"ツール: {name}",
                             detail=command or json.dumps(args, ensure_ascii=False, sort_keys=True), values=[name], **place,
                             **ask)
@@ -521,8 +562,19 @@ def choose(box: Path, ident: str, decision: str, ticket: "str | None" = None) ->
     """人の選択を記録する。依頼を動かすのは settle。"""
     with _locked(box):
         data = load(box)
+        if decision == "revoke":
+            entry = next((item for item in data["always"] if item.get("id") == ident), None)
+            if entry is None or (ticket is not None and ticket != entry.get("ticket")):
+                return False
+            data["always"] = [item for item in data["always"] if item is not entry]
+            _history(box, {"id": ident, "title": entry.get("value", ""), "detail": entry.get("value", ""),
+                           "cwd": entry.get("cwd") or ""}, "revoke")
+            _save(box, data)
+            return True
         row = data["rows"].get(ident)
         if row is None or (ticket is not None and ticket != row["ticket"]):
+            return False
+        if row["status"] == "waiting" and _overdue(row):
             return False
         if row["status"] == "notice" and decision == "ack":
             row.update(status="closed", closed_at=_now())
@@ -530,8 +582,15 @@ def choose(box: Path, ident: str, decision: str, ticket: "str | None" = None) ->
             row.update(status="decided", decision=decision, decided_at=_now())
             row.pop("conflict", None)
             if decision == "always":
-                data["always"] += [{"kind": row["kind"], "value": value, "at": _now()} for value in row["values"]
-                                   if not any(r["kind"] == row["kind"] and r["value"] == value for r in data["always"])]
+                now, until = _now(), _until(ALWAYS_DAYS)
+                for value in row["values"]:
+                    if any(_same_grant(item, row["kind"], value, row["cwd"]) and _always_ok(item, row["cwd"])
+                           for item in data["always"]):
+                        continue
+                    data["always"] = [item for item in data["always"]
+                                      if not _same_grant(item, row["kind"], value, row["cwd"])]
+                    data["always"].append({"kind": row["kind"], "value": value, "at": now, "id": secrets.token_hex(6),
+                                           "ticket": secrets.token_hex(8), "cwd": row["cwd"], "expires_at": until})
         else:
             return False
         _history(box, row, decision)
@@ -543,10 +602,50 @@ def can_always(row: dict) -> bool:
     return row["kind"] in ALWAYS and bool(row["values"])
 
 
+def expire_waiting(box: Path) -> None:
+    """waiting のまま期限を過ぎた承認を、却下と同じ経路で終える印にする。"""
+    if not (Path(box) / LEDGER).exists():
+        return
+    with _locked(box):
+        data = load(box)
+        changed = False
+        for row in data["rows"].values():
+            if row.get("status") == "waiting" and _overdue(row):
+                row.update(status="decided", decision="expired", decided_at=_now())
+                row.pop("conflict", None)
+                _history(box, row, "expired")
+                changed = True
+        if changed:
+            _save(box, data)
+
+
+def migrate_always(box: Path) -> None:
+    """欠けている expires_at・id・ticket を個別に補う。既存の期限は延ばさず、cwd は補わない。"""
+    if not (Path(box) / LEDGER).exists():
+        return
+    with _locked(box):
+        data = load(box)
+        changed = False
+        until = _until(ALWAYS_DAYS)
+        for entry in data["always"]:
+            if not entry.get("expires_at"):
+                entry["expires_at"] = until
+                changed = True
+            if not entry.get("id"):
+                entry["id"] = secrets.token_hex(6)
+                changed = True
+            if not entry.get("ticket"):
+                entry["ticket"] = secrets.token_hex(8)
+                changed = True
+        if changed:
+            _save(box, data)
+
+
 def settle(box: Path) -> None:
     """選択の済んだ依頼を再開・終了し、もう無い依頼の承認待ちを片付ける。途中で止まっても、次の回に続きを行う。"""
     if not (box / LEDGER).exists():
         return
+    expire_waiting(box)
     for row in list(load(box)["rows"].values()):
         if row["status"] not in ("waiting", "decided"):
             continue
@@ -579,9 +678,12 @@ def _apply(box: Path, row: dict) -> bool:
     if row["status"] == "waiting" or meta.get("approval_id") == row["id"]:
         return row["status"] != "waiting"
     state = path.parent.name
-    if row["decision"] == "reject":
+    if row["decision"] in ("reject", "expired"):
         runner._write_result(box, job_id, "failed",
-                             f"承認されなかったため、依頼を終えました（{row['title']}）。途中の変更は作業フォルダに残っています。", state)
+                             f"承認されなかったため、依頼を終えました（{row['title']}）。途中の変更は作業フォルダに残っています。"
+                             if row["decision"] == "reject" else
+                             f"14日間選択がなかったため、承認待ちを期限切れとして依頼を終えました（{row['title']}）。"
+                             "途中の変更は作業フォルダに残っています。必要な場合は改めて依頼してください。", state)
         runner._finish_cleanup(box, job_id, meta)
     else:
         with runner.result_export_lock(box / ".finish.lock", blocking=True):
@@ -604,14 +706,16 @@ def _resume_text(row: dict) -> str:
 def today_line(box: Path) -> str:
     """「今日」に出す件数だけの行。無ければ空。"""
     try:
-        asks, stops = len(waiting(box)), len(notices(box))
+        asks, stops, grants = len(waiting(box)), len(notices(box)), len(live_always(box))
     except (OSError, ValueError):
         return "- **要確認: 承認待ちを確認できません**（承認待ちの記録が壊れています）"
     from execution_exceptions import NOTE_NAME
 
     note = f"「{Path(NOTE_NAME).stem}」"
     lines = [f"- **要確認: 作業が承認待ちで止まっています（{asks} 件）** → {note}"] if asks else []
-    return "\n".join(lines + ([f"- 止めた操作 {stops} 件 → {note}"] if stops else []))
+    extra = ([f"- 止めた操作 {stops} 件 → {note}"] if stops else []) + (
+        [f"- 90日間の操作許可 {grants} 件 → {note}"] if grants else [])
+    return "\n".join(lines + extra)
 
 
 def _when(value: str) -> str:
@@ -628,12 +732,14 @@ def _one(text: str) -> str:
 
 def render(box: Path) -> list[str]:
     """「実行の確認待ち」ノートの先頭に置く節。無ければ空。"""
-    asks, stops = waiting(box), notices(box)
+    asks, stops, grants = waiting(box), notices(box), live_always(box)
     lines: list[str] = []
     if asks:
         lines += [f"## 承認待ち（{len(asks)} 件）", ""]
     for row in asks:
+        until = (_stamp(row["at"]) + timedelta(days=WAIT_DAYS)).isoformat(timespec="seconds")
         lines += [f"### {_one(row['title'])}", f"- 依頼: {_one(row['heading'])} ／ {_when(row['at'])} から停止",
+                  f"- {_when(until)} までに選ばないと期限切れになります。",
                   f"- {_one(row['target'])}", "- 操作:", *_block(row["detail"])]
         if not row.get("released"):
             lines.append("- 途中の変更が混ざらないよう、同じフォルダの次の依頼も待っています。")
@@ -650,10 +756,19 @@ def render(box: Path) -> list[str]:
         times = f"（{row['count']} 回）" if row.get("count", 1) > 1 else ""
         lines += [f"### {_one(row['title'])}", f"- {_when(row['at'])}{times}", *_block(row["detail"]),
                   f"- [ ] 確認した <!-- goalie-action:{row['id']}:{row['ticket']}:ack -->", ""]
+    shown_grants = [entry for entry in grants if entry.get("id") and entry.get("ticket")]
+    if shown_grants:
+        lines += [f"## 90日間の操作許可（{len(shown_grants)} 件）", ""]
+    for entry in shown_grants:
+        place = _one(entry["cwd"]) if entry.get("cwd") else "作業場所の記録なし"
+        until = _when(entry["expires_at"]) if entry.get("expires_at") else "移行待ち"
+        kind = "送信先" if entry.get("kind") == "push" else "ツール"
+        lines += [f"### {_one(entry.get('value', ''))}", f"- {kind} ／ 作業場所: {place} ／ 期限: {until}",
+                  f"- [ ] 取り消す <!-- goalie-action:{entry['id']}:{entry['ticket']}:revoke -->", ""]
     return lines
 
 
-TICK = re.compile(r"^- \[[xX]\].*<!--\s*goalie-action:([0-9a-f]{12}):([0-9a-f]{16}):(once|always|reject|ack)\s*-->\s*$")
+TICK = re.compile(r"^- \[[xX]\].*<!--\s*goalie-action:([0-9a-f]{12}):([0-9a-f]{16}):(once|always|reject|ack|revoke)\s*-->\s*$")
 
 
 def take(box: Path, text: "str | None") -> int:
@@ -728,6 +843,8 @@ def sync(hub: Path, box: Path, outbox: "Path | None" = None) -> dict:
         return {"waiting": 0, "stopped": 0, "taken": 0, "notified": 0}
     import execution_exceptions
 
+    migrate_always(box)
+    expire_waiting(box)
     text = execution_exceptions.read_note(hub)
     taken = take(box, text)
     settle(box)
@@ -751,24 +868,37 @@ def command(args) -> int:
         if bool(args.id) != bool(args.decision):
             raise ValueError("--id と --decision は一緒に指定してください")
         if args.id:
+            migrate_always(box)
             if not choose(box, args.id, args.decision):
                 raise ValueError("その承認待ちはありません。一覧で番号と選べる操作を確かめてください")
             settle(box)
             sync(hub, box)
-            print("反映しました。" if args.decision == "ack" else "依頼を終えました。" if args.decision == "reject"
+            print("取り消しました。" if args.decision == "revoke" else
+                  "反映しました。" if args.decision == "ack" else "依頼を終えました。" if args.decision == "reject"
                   else "依頼を受け箱に戻しました。次の取り出しで再開します。")
             return 0
         rows = [*waiting(box), *notices(box)]
-        if not rows:
+        grants = live_always(box)
+        if not rows and not grants:
             print("承認待ち・止めた操作はありません。")
         for row in rows:
             ask = row["status"] == "waiting"
             print(f"{row['id']}  {'承認待ち' if ask else '止めた操作'}  {row['title']}（{_when(row['at'])}）")
             if ask:
-                print(f"  依頼: {row['heading']}\n  {row['target']}")
+                until = (_stamp(row["at"]) + timedelta(days=WAIT_DAYS)).isoformat(timespec="seconds")
+                print(f"  依頼: {row['heading']}\n  {row['target']}\n  期限: {_when(until)}")
             print("\n".join("    " + line for line in shown(row["detail"]).splitlines()))
             choices = [d for d in DECISIONS if d != "always" or can_always(row)] if ask else ["ack"]
             print(f"  --id {row['id']} --decision <{'|'.join(choices)}>")
+        if grants:
+            print("90日間の操作許可:")
+        for entry in grants:
+            place = entry.get("cwd") or "作業場所の記録なし"
+            until = _when(entry["expires_at"]) if entry.get("expires_at") else "移行待ち"
+            ident = entry.get("id") or "-"
+            print(f"{ident}  {entry.get('value', '')}  作業場所: {place}  期限: {until}")
+            if entry.get("id"):
+                print(f"  --id {entry['id']} --decision revoke")
         return 0
     except (OSError, ValueError, TimeoutError, runner.ClaimLockBusy, runner.FinishLockError) as error:
         print(f"system jobs {args.action}: {error}", file=sys.stderr)
