@@ -457,12 +457,23 @@ body[data-view="history"][data-history-mode="minimal"] #quick-actions { border: 
 #minimal-panel-controls #workspaces { position-area: top span-left; margin: 0 0 .22rem; }
 body[data-view="history"][data-history-mode="minimal"] #history #clips { gap: .35rem; }
 body[data-view="history"][data-history-mode="minimal"] #history .clip { flex-basis: clamp(100px, 24vw, 135px); }
-body[data-view="history"][data-history-mode="minimal"] #history .clip-body:not(:has(img)) {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 1;
+body[data-view="history"][data-history-mode="minimal"] #history .clip-heading {
+  padding: .08rem .4rem 0;
+  font-size: .72rem;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
+body[data-view="history"][data-history-mode="minimal"] #history .clip-body {
+  padding: .08rem .4rem;
+  font-size: .85rem;
+  line-height: 1.25;
+}
+body[data-view="history"][data-history-mode="minimal"] #history .clip-body img { width: 85%; margin-inline: auto; object-fit: cover; }
 body[data-view="history"][data-history-mode="minimal"] #history .clip-tags { display: none; }
+/* The window is short, so let the filter menu use the full space under its button. */
+body[data-view="history"][data-history-mode="minimal"] .popover { max-height: 75vh; }
 #minimal-actions-button { anchor-name: --minimal-actions-button; }
 #minimal-actions { position-anchor: --minimal-actions-button; position-area: top span-right; margin-bottom: .22rem; }
 #minimal-actions [data-minimal-unavailable] { display: none; }
