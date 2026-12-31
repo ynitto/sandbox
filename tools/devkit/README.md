@@ -148,6 +148,8 @@ IPv6 では範囲内の全アドレスがホスト範囲で、ブロードキャ
 devkit env .env.example .env
 devkit env --json .env.example .env
 devkit env --show-values .env.example .env
+devkit env --check-required .env.example .env
+devkit env --check-required --json .env.example .env
 ```
 
 第1引数が A、第2引数が B です。片方だけにあるキー、値が異なるキー、
@@ -157,6 +159,15 @@ CI ログに秘密情報を残さないよう、既定では値をマスクし�
 `--show-values` を併用すると値も含まれます。比較には重複キーの最後の定義を使います。
 
 終了コード: 0=差分なし／1=差分あり（重複だけの場合を含む）／2=入力エラー。
+
+`--check-required` は起動前の設定チェック用です。A のキーをすべて必須とみなし、
+B の未定義・空値（空白だけも含む）と両ファイルの重複キーだけを報告します。
+A のダミー値との違いや B の追加キーは問題にしません。JSON のキーは
+`missing`、`empty`、`duplicates_a`、`duplicates_b` です。値は出力せず、
+`--show-values` との併用も拒否します。終了コードは 0=不足なし／1=不足・空値・重複あり／2=入力エラー。
+1行1定義（UTF-8、引用符と行末コメントに対応）を対象とし、複数行の値やシェル展開には
+対応しません。実行環境の変数への展開・資格情報の有効性は検証せず、ファイルは変更しません。
+任意のキーは必須キー一覧に含めないでください。
 
 ### cron
 
