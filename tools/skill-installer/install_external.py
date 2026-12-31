@@ -1299,6 +1299,7 @@ def _skill_findings(skill: Path, errors: list):
     pending = [skill]
     has_scripts = False
     candidate = None
+    hidden = None
     while pending:
         for path, mode in _skill_entries(pending.pop(), errors):
             rel = path.relative_to(skill.parent)
@@ -1326,15 +1327,21 @@ def _skill_findings(skill: Path, errors: list):
                                     yield kind, f"{rel}:{number}"
                             if candidate is None and _SCRIPT_CANDIDATE.search(line):
                                 candidate = f"{rel}:{number}"
+                            if hidden is None:
+                                tags = sum(1 for ch in line if 0xE0000 <= ord(ch) <= 0xE007F)
+                                if tags:
+                                    hidden = f"{rel}:{number}（タグ文字 {tags} 文字）"
                 except (OSError, ValueError) as exc:
                     errors.append(path)
                     print(f"警告: {path} を読み取れません: {exc}", file=sys.stderr)
+    if hidden:
+        yield "hidden-unicode", hidden
     if candidate and not has_scripts:
         yield "script-candidate", candidate
 
 
 def audit_skills(agents: list[str], only: list[str], skip: list[str]) -> int:
-    counts = {"install-time-exec": 0, "suspicious-source": 0, "bundled-exec": 0}
+    counts = {"install-time-exec": 0, "suspicious-source": 0, "bundled-exec": 0, "hidden-unicode": 0}
     candidates = 0
     errors: list = []
     print("導入済みスキルの中身の点検（読み取り専用）")
