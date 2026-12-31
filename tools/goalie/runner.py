@@ -403,6 +403,7 @@ class ClaimLockBusy(QueueLockBusy):
 
 
 CLAIM_LOCK_WAIT = 60
+BLOCKING_LOCK_WAIT = 60   # Windows で blocking=True のロックを待つ秒数
 LOCK_CONTENTION = {errno.EACCES, errno.EAGAIN, errno.EDEADLK, errno.EWOULDBLOCK}
 
 
@@ -419,12 +420,24 @@ def result_export_lock(path: Path, *, blocking: bool = False, classify_contentio
                 lock.write(b"\0")
                 lock.flush()
             lock.seek(0)
-            try:
-                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
-            except OSError as error:
-                if classify_contention and error.errno in LOCK_CONTENTION:
-                    raise QueueLockBusy(error.errno, str(error), str(path)) from error
-                raise
+            # LK_LOCK は約 10 秒で諦めて errno 36（Resource deadlock avoided）を返すので、待つのもここで行う。
+            deadline = time.monotonic() + BLOCKING_LOCK_WAIT
+            while True:
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as error:
+                    if error.errno not in LOCK_CONTENTION:
+                        raise
+                    if blocking and (remaining := deadline - time.monotonic()) > 0:
+                        time.sleep(min(0.2, remaining))
+                        continue
+                    if blocking:
+                        raise QueueLockBusy(f"ほかの goalie の処理が使用中です（{BLOCKING_LOCK_WAIT} 秒待ちました）。"
+                                            f"終わってからやり直してください: {path}") from error
+                    if classify_contention:
+                        raise QueueLockBusy(error.errno, str(error), str(path)) from error
+                    raise
         else:
             import fcntl
 
