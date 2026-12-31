@@ -311,7 +311,7 @@ def today() -> str:
 
 def _yaml_scalar(v) -> str:
     s = str(v)
-    if s == "" or re.search(r'[:#\[\]{},&*!|>\'"%@`]|^\s|\s$|^[-?]', s):
+    if s == "" or re.search(r'[\n:#\[\]{},&*!|>\'"%@`]|^\s|\s$|^[-?]', s):
         return json.dumps(s, ensure_ascii=False)
     return s
 
@@ -349,7 +349,10 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
         nested = {}
     if nested.get("kind") == "memory":
         return nested, text[end + 4:].lstrip("\n")
-    for line in fields:
+    pos = 0
+    while pos < len(fields):
+        line = fields[pos]
+        pos += 1
         m = re.match(r"""^([A-Za-z_][\w-]*|"[A-Za-z_][\w-]*"|'[A-Za-z_][\w-]*'):[ \t]*(.*)$""", line)
         if not m:
             item = re.match(r"^\s*-\s+(.*)$", line)
@@ -361,7 +364,13 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
                 key = None
             continue
         key, val = _unquote(m[1]), _without_yaml_comment(m[2]).strip()
-        if val.startswith("[") and val.endswith("]"):
+        if knowledge_store.BLOCK.fullmatch(val):   # summary: | など。字下げした行までが値
+            start = pos
+            while pos < len(fields) and (not fields[pos].strip() or fields[pos][0].isspace()):
+                pos += 1
+            meta.update(knowledge_store.parse_fields([f"{key}: {val}", *fields[start:pos]]))
+            key = None
+        elif val.startswith("[") and val.endswith("]"):
             meta[key] = [_unquote(x) for x in _split_list(val[1:-1])]
             key = None
         else:
@@ -500,7 +509,7 @@ def list_notes(folder: Path, limit: int = 5) -> list[dict]:
             m = re.search(r"^- (?:回避|やること|内容|決めたこと): (.+)$", body, re.M)
             line = m.group(1) if m else ""
         out.append({"title": meta.get("title") or p.stem, "path": p, "kind": meta.get("memo_kind", meta.get("kind", "")),
-                    "name": meta.get("memo", ""), "line": line})
+                    "name": meta.get("memo", ""), "line": " ".join(str(line).split())})
     return out
 
 
@@ -679,7 +688,11 @@ def list_wiki_notes(cfg: dict, kind: str | None, *, absolute_paths: bool = False
     for path in _wiki_notes(cfg):
         if path.resolve() == index:
             continue
-        meta, _ = parse_frontmatter(path.read_text(encoding="utf-8-sig"))
+        try:
+            meta, _ = parse_frontmatter(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError) as exc:
+            print(f"読めないノートを飛ばしました: {path}（{exc}）", file=sys.stderr)
+            continue
         if kind and meta.get("kind") != kind:
             continue
         fields = "title kind type tags summary created updated id status".split()

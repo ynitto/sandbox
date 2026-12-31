@@ -29,7 +29,7 @@
 | `get` | `--title` または `--id` で1件取得する。folder で同じ値が複数ある場合や該当がない場合はエラー | `{"path": "...", "frontmatter": {...}, "body": "..."}` |
 | `search` | `--query` は必須。`--kind` で絞れる。`--limit` は正整数、既定10。大文字小文字を区別せず、最高一致点で降順に並べる。title 完全100、部分80、aliases 60、tags 40、summary 20、本文10 | `[{"title": "...", "kind": "...", "path": "...", "score": 100, "summary": "..."}]` |
 | `list` | `--kind`・`--tag` で絞れる。タグは完全一致 | title / kind / type / tags / summary / created / updated / id / status / path を持つオブジェクトの配列。未設定値は null |
-| `links` | `--title` は必須。本文の wikilink を調べ、出リンク、被リンク、存在しない宛先を返す。宛先のパス、拡張子 .md、表示名、見出しを除いて題を比較する | `{"outgoing": [...], "backlinks": [...], "broken": [...]}`。各配列は題の文字列 |
+| `links` | `--title` は必須。本文の wikilink を調べ、出リンク、被リンク、存在しない宛先を返す。宛先のパス、拡張子 .md、表示名、見出しを除いて題を比較する。コードの中の `[[ ]]` は数えない | `{"outgoing": [...], "backlinks": [...], "broken": [...]}`。各配列は題の文字列 |
 | `log` | `--message` は必須。空白を1文字ずつにまとめ、ローカル日時で `- YYYY-MM-DD HH:MM メッセージ` を追記する。meta は自動作成 | `{"path": "..."}` |
 | `distill` | [蒸留候補の棚卸し](#蒸留候補の棚卸し)を参照 | `{"candidates": [...]}` |
 | `index` | 索引を再構築し、`<root>/index.md` に生成コメントと kind ごとの一覧（`- [[題]] — summary`）を出す。summary が空の場合は題のみ | `{"index": ".../index.json", "notes": 1, "listing": ".../index.md"}` |
@@ -60,6 +60,7 @@
 ## Obsidian バックエンド
 
 - `search` は `vault.py search --json --paths` に委譲し、返されたファイルから契約のメタ情報を組み立てる。kind を指定した場合は Vault 側で絞ってから limit を適用する。Vault の順序を保持し、score は null。Obsidian CLI が使えない場合は vault.py の文字列一致を使い、stderr に通知する。
+- `search` と `list` は、読めないノートを飛ばして stderr に知らせる。
 - `get` は `vault.py note --read` に委譲し、返されたファイルを共通規約で読む。
 - `links` は `vault.py links --contract`、`log` は `vault.py log --json` に委譲する。
 - `put` は `vault.py note` に委譲する。memory は `note --json` の書き込み結果からパスと frontmatter を返す。他の kind は `note --read` で取得し、本文の追記やタグ等の統合は Vault の規則に従う。

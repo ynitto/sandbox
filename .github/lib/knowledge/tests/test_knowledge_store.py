@@ -135,6 +135,12 @@ class KnowledgeStoreTest(unittest.TestCase):
         self.assertEqual(self.cli("links", "--title", "題"),
                          {"outgoing": ["題", "無い", "見出し付き"], "backlinks": [], "broken": ["無い", "見出し付き"]})
 
+    def test_links_ignore_code(self):
+        self.cli("put", "--title", "題", "--kind", "atom", "--summary", "概要",
+                 "--body", "`[[例]]` と [[本物]]\n\n```bash\nif [[ -f a ]]; then :; fi\n```\n")
+        self.assertEqual(self.cli("links", "--title", "題"),
+                         {"outgoing": ["本物"], "backlinks": [], "broken": ["本物"]})
+
     def test_links_do_not_resolve_untitled_notes(self):
         self.fixture("atom/題.md", "---\ntitle: 題\n---\n[[none]]")
         path = self.fixture("atom/無題.md", "---\nkind: atom\n---\n")
