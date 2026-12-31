@@ -1065,6 +1065,38 @@ class TodayPilot(unittest.TestCase):
                 self.assertFalse(self.waiting())
                 self.assertEqual(self.p.state().get(job.job_id).status, "queued")
 
+    def test_sync_reads_posts_once_before_taking_the_lock(self):
+        self.post()
+        real, held = tp.posts.guard_snapshot, []
+
+        def snapshot(hub):
+            try:
+                with tp.runner.result_export_lock(self.p.path / ".pilot.lock"):
+                    held.append(False)
+            except OSError:
+                held.append(True)
+            return real(hub)
+
+        with patch.object(tp.posts, "guard_snapshot", side_effect=snapshot):
+            self.assertEqual(self.p.sync(project=True)["candidates"]["state"], "submitted")
+        self.assertEqual(held, [False])
+
+    def test_sync_rereads_posts_when_candidates_changed_before_the_lock(self):
+        self.post()
+        real, calls = tp.posts.guard_snapshot, []
+
+        def snapshot(hub):
+            calls.append(1)
+            result = real(hub)
+            if len(calls) == 1:   # 読んだ後、ロックを取る前に別のコマンドが新しい投稿で候補を作る
+                self.post("新しい本文です。調べてください。")
+                tp.Pilot(self.hub, NOW).prepare()
+            return result
+
+        with patch.object(tp.posts, "guard_snapshot", side_effect=snapshot):
+            result = self.p.sync()
+        self.assertEqual(result["candidates"]["state"], "submitted")
+
     def test_duplicate_snapshot_not_sent(self):
         self.post()
         self.p.prepare()

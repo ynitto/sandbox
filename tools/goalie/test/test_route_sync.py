@@ -65,6 +65,26 @@ class RouteSyncTest(unittest.TestCase):
         self.assertEqual(self.targets.read_bytes(), before)
         self.assertEqual(list(self.box.iterdir()), [self.targets])
 
+    def test_scan_runs_without_the_lock_and_restarts_when_targets_change(self):
+        self.config()
+        self.machine()
+        real, calls = route_sync.Scan.discover, []
+
+        def discover(scan, *args):
+            with runner.result_export_lock(self.box / runner.TARGETS_LOCK):   # ほかのコマンドが待たずに取れる
+                if not calls:
+                    data = json.loads(self.targets.read_text(encoding="utf-8"))
+                    data["added_during_scan"] = True
+                    self.write(self.targets, json.dumps(data))
+            calls.append(1)
+            return real(scan, *args)
+
+        with patch.object(route_sync.Scan, "discover", discover):
+            self.sync()
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(json.loads(self.targets.read_text(encoding="utf-8"))["added_during_scan"])
+        self.assertTrue(self.index.is_file())
+
     def test_common_index_and_prompts(self):
         docs, ops = self.root / "docs", self.root / "ops"
         self.machine()

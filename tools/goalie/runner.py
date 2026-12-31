@@ -4747,8 +4747,7 @@ def cmd_route_sync(args: argparse.Namespace) -> int:
     try:
         roots, _, _, store = route_sync.settings(load_targets(box))
         if roots or store is not None or (box / route_sync.INDEX_NAME).is_file():
-            with result_export_lock(box / TARGETS_LOCK, blocking=True):
-                summary.update(sync_routes(work_dir, box))
+            summary.update(sync_routes(work_dir, box))
         import tool_directives
         tool_directives.catalog(box, load_targets(box)["targets"], tool_directives.load(box / route_sync.INDEX_NAME))
     except ValueError as error:
@@ -4761,13 +4760,26 @@ def cmd_route_sync(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+ROUTE_SCAN_TRIES = 3
+
+
 def sync_routes(hub: Path, box: Path) -> dict:
-    original = load_targets(box)
-    roots, depth, mode, store = route_sync.settings(original)
-    if not roots and store is None and not (box / route_sync.INDEX_NAME).is_file():
-        return {}
-    scan = route_sync.Scan(hub, depth)
-    index = scan.discover(roots, store)
+    """探索は時間がかかるのでロックの外で行い、反映だけをロックの中で行う。間に設定が変わったら探索し直す。"""
+    for _ in range(ROUTE_SCAN_TRIES):
+        original = load_targets(box)
+        roots, depth, mode, store = route_sync.settings(original)
+        if not roots and store is None and not (box / route_sync.INDEX_NAME).is_file():
+            return {}
+        scan = route_sync.Scan(hub, depth)
+        index = scan.discover(roots, store)
+        with result_export_lock(box / TARGETS_LOCK, blocking=True):
+            if load_targets(box) == original:
+                return apply_routes(box, original, scan, index, roots, mode)
+    raise OSError("探索中に targets.json が変更されました")
+
+
+def apply_routes(box: Path, original: dict, scan, index: dict, roots, mode) -> dict:
+    """探索の結果を targets.json と索引に反映する。呼び出し元が TARGETS_LOCK を持つ。"""
     try:
         previous = route_sync.read_index(box)
     except ValueError:
