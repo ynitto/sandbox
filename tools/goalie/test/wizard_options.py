@@ -31,6 +31,7 @@ def parse(argv) -> system_setup.Options:
         parser.add_argument(flag)
     parser.add_argument("--feed", choices=tuple(system_setup.FEED_MODES))
     parser.add_argument("--today", choices=tuple(system_setup.TODAY_MODES))
+    parser.add_argument("--session-tool", choices=tuple(system_setup.SESSION_TOOL_MODES))
     return system_setup.Options(**vars(parser.parse_args([str(value) for value in argv])))
 
 

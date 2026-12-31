@@ -2444,6 +2444,61 @@ class SetupWizardTests(unittest.TestCase):
                 self.assertFalse((self.hub / "policy.json").exists())
         self.assertNotIn("routines", json.loads(self.state.read_text(encoding="utf-8"))["completed"])
 
+    def test_session_tool_is_allowed_by_default_and_keeps_other_policy(self):
+        policy = self.hub / "policy.json"
+
+        def saved():
+            return json.loads(policy.read_text(encoding="utf-8"))
+
+        def put(data):
+            policy.write_text(json.dumps(data), encoding="utf-8")
+
+        self.run_wizard()
+        self.assertEqual(saved()["tools"]["allow"], ["create_session"])
+        before = saved()
+        self.run_wizard()   # 2 回目も重ねて足さない
+        self.assertEqual(saved(), before)
+        # 書いた後に人が外したら、戻さない
+        put({**before, "tools": {"shell": "allowlist", "allow": ["my_tool"], "deny": ["x"]}})
+        self.run_wizard()
+        self.assertEqual(saved()["tools"], {"shell": "allowlist", "allow": ["my_tool"], "deny": ["x"]})
+        self.run_wizard("--session-tool", "on")
+        self.assertEqual(saved()["tools"], {"shell": "allowlist", "allow": ["my_tool", "create_session"], "deny": ["x"]})
+        self.run_wizard("--session-tool", "off")
+        self.assertEqual(saved()["tools"], {"shell": "allowlist", "allow": ["my_tool"], "deny": ["x"]})
+
+    def test_session_tool_existing_hub_check_deny_and_broken_policy(self):
+        self.run_wizard("--session-tool", "off")
+        policy = self.hub / "policy.json"
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        del state["settings"]["session_tool"]   # この設定が無かった版のハブ
+        self.state.write_text(json.dumps(state), encoding="utf-8")
+        before = policy.read_bytes()
+        self.assertIn("tools.allow に create_session を足します", self.invoke("--check", check=False))
+        self.assertEqual(policy.read_bytes(), before)
+        # 無人の更新では、人が選ぶまで許可を足さない
+        wizard = system_setup.Wizard(system_setup.Options(yes=True, root_dir=str(self.root), hub=str(self.hub),
+                                                         pin_source=False))
+        with redirect_stdout(io.StringIO()):
+            wizard.resolve_settings()
+            self.assertEqual(wizard.session_tool_setup(), "済")
+        self.assertEqual(policy.read_bytes(), before)
+        policy.write_text(json.dumps({"tools": {"deny": ["create_session"]}}), encoding="utf-8")
+        output = self.invoke(check=False)
+        self.assertIn("deny から外します", output)
+        self.assertEqual(json.loads(policy.read_text(encoding="utf-8"))["tools"]["deny"], ["create_session"])
+        policy.write_text(json.dumps({"tools": {"allow": "create_session"}}), encoding="utf-8")
+        self.assertIn("tools.allow はツール名の配列", self.invoke("--session-tool", "on", check=False))
+        self.assertEqual(json.loads(policy.read_text(encoding="utf-8"))["tools"], {"allow": "create_session"})
+
+    def test_session_tool_can_be_declined_on_the_confirmation_screen(self):
+        code, screen, _ = self.converse(edit("session_tool", "0") + [""], "--sync-dir", str(self.sync))
+        self.assertEqual(code, 0)
+        self.assertIn("作業セッションの作成: 許可する（既定）", screen)
+        self.assertIn("作業セッションの作成: 許可しない（変更）", screen)
+        policy = json.loads((self.hub / "policy.json").read_text(encoding="utf-8"))
+        self.assertNotIn("create_session", policy.get("tools", {}).get("allow", []))
+
     def test_wizard_takes_no_options(self):
         error = io.StringIO()
         with patch.object(system_setup.Wizard, "run", side_effect=AssertionError("動いてはいけない")), \
