@@ -396,7 +396,7 @@ def check_job(ctx: Context, rec: Record) -> tuple[str, str]:
     if runner.is_today_job(job_id):
         # 取り下げると Today 側が「実行不明」になるので触らない。claim は Today の may_claim が止める。
         # 非共有化・削除で止まっている分は、反映待ちとして保留に数える。
-        if rec.ids and state == "pending" and ctx.guard(rec.ids, recorded="public") in ("private", "stale"):
+        if rec.ids and state == "pending" and ctx.guard(rec.ids) in ("private", "stale"):
             return HELD, "awaiting_sync"
         return OK, ""
     if rec.ids == [] and not runner._posts_related(box, rec.path):

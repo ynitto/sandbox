@@ -696,7 +696,9 @@ def export_job_result(box: Path, outbox: Path, request_id: str, job_id: str,
         summary["conflicts"].append(request_id)
         return
     if result is None:
-        summary["pending"].append(request_id)
+        # 書き出し済みの結果は、受け箱の控えが時限削除された後も「未着」に戻さない。
+        done = ledger.get(request_id, {}).get("job_id") == job_id and not (box / "results" / f"{job_id}.md").exists()
+        summary["skipped" if done else "pending"].append(request_id)
         return
 
     status, report = result

@@ -83,7 +83,6 @@ class PostsTests(unittest.TestCase):
                "me": ["A"], "allow_private_copilot": True, "unused": 1}
         path.write_text(json.dumps({"intake": old}))
         self.assertIsNone(posts.read_roots(self.hub))
-        self.assertFalse(posts.allowed(self.hub, {"visibility": "private"}))
         self.assertEqual(posts.read_config(self.hub), {"me": ["A"], "sources": {"teams": "private"}})
         for a, b in ((True, False), (False, True), (True, True)):
             old["allow_private_copilot"] = a
@@ -168,7 +167,9 @@ class PostsTests(unittest.TestCase):
         data = json.loads(config.read_text())
         data["posts"]["allow_private_copilot"] = True
         config.write_text(json.dumps(data))
-        for key, recorded in [(a, "private"), (b, "public")]:
+        # 共有として作ったものは、渡す設定でも出典が非共有に変われば止める。
+        self.assertEqual(posts.guard(self.hub, [b], recorded="public"), "private")
+        for key, recorded in [(a, "private"), (b, "private"), (b, None)]:
             self.assertEqual(posts.guard(self.hub, [key], recorded=recorded), "ok")
             self.assertEqual(posts.guard(self.hub, [key], recorded=recorded, shared=True), "private")
         self.assertEqual(posts.guard(self.hub, [b], hashes={b: "wrong"}), "stale")
@@ -1936,7 +1937,7 @@ body
         self.assertIn("bad.md", out.getvalue())
         self.assertIn("source・scope がありません", out.getvalue())
 
-    # ------------------------------------------------------------ 書式の棚卸し・種類（kind）の契約
+    # ------------------------------------------------------------ 書式の棚卸し・種類（kind）は見ない
 
     def check_output(self):
         out = io.StringIO()
@@ -1975,7 +1976,7 @@ body
         # 非共有の置き場の未知のキーは名前を出さず、区分の件数だけ。
         self.assertEqual(report["unknown_attributes"], {posts.PRIVATE_NAMES: 1})
         self.assertEqual(report["aliases"], {"post_id": 1, "date": 1})
-        self.assertEqual(report["kinds"], {"channel": 1, "(非共有固定)": 2, "(なし)": 1})
+        self.assertNotIn("kinds", report)
         self.assertEqual(report["sources"], {"teams": 3, "mail": 1})
         self.assertEqual(report["schema"], {"1": 4})
         self.assertEqual(report["shapes"], {"1ファイル1投稿": 2, "複数投稿": 1, "投稿なし": 1})
@@ -2000,7 +2001,6 @@ body
         report = posts.inventory(self.hub)
         self.assertEqual(report["unknown_attributes"], {})
         self.assertEqual(report["shapes"], {"誤配置（本文は読まない）": 1, "投稿なし": 1})   # 投稿なしは heartbeat
-        self.assertEqual(report["kinds"], {})
         self.assertEqual(report["sources"], {"teams": 2})
         self.assertEqual([(row["label"], row["files"], row["posts"]) for row in report["roots"]],
                          [("共有1", 1, 0), ("非共有1", 1, 0)])
@@ -2018,7 +2018,6 @@ body
             "secret_reaction: like\n\n本文\n"))
         report = posts.inventory(self.hub)
         self.assertEqual(report["unknown_attributes"], {})
-        self.assertEqual(report["kinds"], {})
         self.assertEqual(report["shapes"]["誤配置（本文は読まない）"], 1)
         self.assertNotIn("secret_reaction", "\n".join(posts.inventory_lines(report)))
 
@@ -2039,7 +2038,7 @@ body
         for secret in ("secret-id", "note-secret"):
             self.assertNotIn(secret, text)
 
-    def test_inventory_shows_only_identifier_like_values_and_kind_groups(self):
+    def test_inventory_shows_only_identifier_like_values(self):
         post_file(self.private, "a.md", id="a1", source="秘密の取得元", schema_version="版 1", kind="whiteboard-secret")
         post_file(self.private, "b.md", id="b1", source="mail.v2", kind="ＭＡＩＬ")
         post_file(self.private, "c.md", id="c1", source="x" * 41, kind="secret-dm-room")
@@ -2048,11 +2047,9 @@ body
         # 未登録の source は識別子の形（mail.v2 など）でも名前を出さない。teams の 1 件は heartbeat。
         self.assertEqual(report["sources"], {"(未登録)": 3, "teams": 2})
         self.assertEqual(report["schema"], {"(その他)": 1, "1": 4})
-        self.assertEqual(report["kinds"], {"(未知・非共有として扱う)": 1, "mail": 1, "(非共有固定)": 1, "email": 1})
         text = "\n".join(posts.inventory_lines(report) + [posts.inventory_summary(report)])
         for secret in ("秘密", "版", "whiteboard", "secret", "x" * 41, "mail.v2"):
             self.assertNotIn(secret, text)
-        self.assertIn("未知の種類 1 件", posts.inventory_summary(report))
 
     def test_check_exit_code_ignores_format_drift_but_not_unknown_settings(self):
         post_file(self.public, "ok.md", id="ok", extra_key="揺れ")
@@ -2080,164 +2077,75 @@ body
         items = {item["external_id"]: item["visibility"] for item in self.load()[0]}
         self.assertEqual(items["w1"], "private")
 
-    def test_chat_kind_follows_sharing_boundaries_in_all_post_formats(self):
+    def test_kind_is_ignored_in_all_post_formats(self):
+        """種類（kind）は書いてあってもなくても、何であっても、共有区分・属性の読み取り・棚卸しに影響しない。"""
         configure(self.hub, [self.public], [self.private], sources={"teams": "public", "mail": "private"})
         at = "2026-12-19T09:00:00+09:00"
-        post_file(self.public, "chat.md", id="chat", kind="chat")
-        post_file(self.public, "inherited.md", id="inherited", kind="CHAT", visibility="")
-        post_file(self.private, "private.md", id="private", kind="chat")
-        post_file(self.public, "explicit.md", id="explicit", kind="chat", visibility="private")
-        post_file(self.public, "ceiling.md", id="ceiling", kind="chat", source="mail")
-        post_file(self.public, "unknown.md", id="unregistered-chat", kind="chat", source="other")
-        post_file(self.public, "restricted.md", id="restricted", kind="chat", scope="chat/person")
-        thread_file(self.public, "sections.md", [
-            {"id": "section", "posted_at": at, "kind": "group-chat", "body": "共有"},
-            {"id": "secret", "posted_at": at, "kind": "chat", "visibility": "private", "body": "秘密"},
-        ], kind="chat")
+        post_file(self.public, "dm.md", id="dm", kind="dm")
+        post_file(self.public, "inherited.md", id="inherited", kind="whiteboard", visibility="")
+        post_file(self.private, "private.md", id="private", kind="channel")
+        post_file(self.public, "explicit.md", id="explicit", kind="channel", visibility="private")
+        post_file(self.public, "ceiling.md", id="ceiling", kind="channel", source="mail")
+        post_file(self.public, "restricted.md", id="restricted", kind="channel", scope="chat/person")
         header = "---\nschema_version: 1\nsource: teams\nscope: general\nvisibility: public\n"
-        comment = {"id": "comment", "at": at, "kind": "chat", "share": "public"}
+        # 投稿節の kind は属性の並びを途切れさせず、重ねて書いても本文に混ざらない。
+        self.write(self.public, "sections.md", header + (
+            f"kind: meeting\nKind: chat\ncount: 2\n---\n\n## a\nkind: dm\nkind: 会議\nid: section\nposted_at: {at}\n"
+            f"author: a\n\n共有\n\n## b\nid: secret\nkind: channel\nvisibility: private\nposted_at: {at}\nauthor: a\n\n秘密\n"))
+        comment = {"id": "comment", "at": at, "kind": "meeting", "share": "public"}
         self.write(self.public, "comment.md", header + "---\n# 投稿\n<!-- post " + json.dumps(comment) + " -->\n本文\n")
-        front = {"id": "array", "posted_at": at, "kind": "chat", "visibility": "public"}
+        front = {"id": "array", "posted_at": at, "kind": "dm", "visibility": "public"}
         self.write(self.public, "array.md", header + "posts: " + json.dumps([front]) + "\n---\n## [post:1] 投稿\n本文\n")
         items, warnings = self.load()
-        expected = {"chat", "inherited", "section", "comment", "array"}
-        self.assertEqual({r["external_id"] for r in posts.model_items(self.hub)}, expected)
+        shared = {"dm", "inherited", "section", "comment", "array"}
         self.assertEqual({r["external_id"]: r["visibility"] for r in items},
-                         {**dict.fromkeys(expected, "public"), "private": "private", "unregistered-chat": "private"})
+                         {**dict.fromkeys(shared, "public"), "private": "private"})
+        self.assertEqual(next(r["body"] for r in items if r["external_id"] == "section"), "共有")
         self.assertEqual({w["identity"] for w in warnings if w["kind"] == "misplaced"},
                          {"teams:general:explicit", "mail:general:ceiling", "teams:chat/person:restricted", "teams:general:secret"})
-        self.assertEqual(posts.guard(self.hub, ["teams:general:chat"]), "ok")
-        self.assertEqual(posts.guard(self.hub, ["teams:general:secret"]), "private")
-        self.assertTrue(posts.inventory(self.hub)["kinds"]["chat"])
+        self.assertEqual(posts.guard(self.hub, ["teams:general:dm"]), "ok")
+        report = posts.inventory(self.hub)
+        self.assertEqual((report["unknown_front"], report["unknown_attributes"]), ({}, {}))
+        self.assertNotIn("kind", report["duplicates"])
 
-    def test_kind_contract_allows_chat_but_keeps_dm_meeting_and_unknown_kinds_private(self):
-        configure(self.hub, [self.public], [self.private], sources={"teams": "public", "notes": "public"})
-        at = "2026-12-19T09:00:00+09:00"
-        post_file(self.public, "ok.md", id="ok", kind="channel")
-        post_file(self.public, "plain.md", id="plain")                      # kind なしは従来どおり
-        post_file(self.public, "meet.md", id="m1", source="notes", kind="MeetingNotes", body="会議の本文")
-        post_file(self.public, "jp.md", id="j1", kind="定例会議")
-        post_file(self.public, "odd.md", id="u1", kind="whiteboard")
-        thread_file(self.public, "mixed.md", [
-            {"id": "c1", "posted_at": at, "author": "a", "kind": "group-chat", "body": "チャット"},
-            {"id": "c2", "posted_at": at, "author": "a", "kind": "Teams_DM", "body": "DM"},
-            {"id": "s1", "posted_at": at, "author": "a", "body": "共有"},
-        ])
-        thread_file(self.public, "inherit.md", [{"id": "i1", "posted_at": at, "author": "a", "body": "継ぐ"}],
-                    kind="dm")
-        items, warnings = self.load()
-        self.assertEqual(sorted(item["external_id"] for item in items), ["c1", "ok", "plain", "s1"])
-        self.assertEqual(sorted(item["external_id"] for item in posts.model_items(self.hub)), ["c1", "ok", "plain", "s1"])
-        misplaced = [w for w in warnings if w["kind"] == "misplaced"]
-        self.assertEqual(len(misplaced), 5)
-        self.assertEqual(len([w for w in misplaced if "未知の種類" in w["reason"]]), 1)
-        self.assertEqual(len([w for w in misplaced if "チャット・DM・会議" in w["reason"]]), 4)
-        self.assertNotIn("本文", json.dumps(warnings, ensure_ascii=False))
+    def test_private_posts_reach_the_model_unless_turned_off(self):
+        post_file(self.private, "dm.md", id="d1", visibility="private", body="非共有の本文")
+        path = self.hub / posts.CONFIG
+        data = json.loads(path.read_text(encoding="utf-8"))
+        identity = "teams:general:d1"
+        for value, allowed in ((None, True), (True, True), (False, False), ("yes", False), (1, False)):
+            with self.subTest(value):
+                data["posts"].pop("allow_private_copilot", None)
+                if value is not None:
+                    data["posts"]["allow_private_copilot"] = value
+                path.write_text(json.dumps(data), encoding="utf-8")
+                self.assertEqual([item["identity"] for item in posts.model_items(self.hub)], [identity] if allowed else [])
+                self.assertEqual(posts.guard(self.hub, [identity]), "ok" if allowed else "private")
+                self.assertIs(posts.allowed(self.hub, {"visibility": "private"}), allowed)
 
-        # 非共有の置き場では読み、区分の記載にかかわらず非共有として扱う。
-        post_file(self.private, "meet.md", id="m2", kind="meeting", visibility="public")
-        post_file(self.private, "odd.md", id="u2", kind="whiteboard", visibility="public")
-        private = {item["external_id"]: item["visibility"] for item in self.load()[0]}
-        self.assertEqual((private["m2"], private["u2"]), ("private", "private"))
-        self.assertEqual(posts.kind_state("Meeting_Minutes"), "private")
-        self.assertEqual(posts.kind_state("ミーティング"), "private")
-        self.assertEqual(posts.kind_state("Announcement"), "known")
-        self.assertEqual(posts.kind_state(""), "")
-        # DM・meeting は非共有固定、chat は種類だけでは区分を決めない。
-        for kind in ("meeting", "dm", "ＤＭ", " Meeting "):
-            self.assertEqual(posts.kind_state(kind), "private", kind)
-        self.assertFalse(posts.PRIVATE_KINDS & posts.KINDS)
-        for kind in ("mail", "email", "EMAIL", "chat", "CHAT", "group-chat", "チャット"):
-            self.assertEqual(posts.kind_state(kind), "known", kind)
-
-    def test_previous_private_chat_record_is_not_automatically_promoted(self):
-        post_file(self.public, "chat.md", id="legacy-chat", kind="chat")
-        identity = "teams:general:legacy-chat"
-        old_kind_state = posts.kind_state
-        with patch.object(posts, "kind_state", side_effect=lambda kind: "private" if kind == "chat" else old_kind_state(kind)):
-            self.assertEqual(self.load()[0], [])
-            self.assertEqual(posts.guard(self.hub, [identity]), "private")
-        [item], warnings = self.load()
-        self.assertEqual(item["visibility"], "private")
-        self.assertEqual(warnings, [])
-        self.assertEqual(posts.model_items(self.hub), [])
-
-    def test_chat_kind_moved_to_shared_place_as_channel_stays_private(self):
-        # kind: chat で非共有に置いた投稿を、同じ ID・同じ版のまま kind: channel として共有へ移しても戻さない。
+    def test_private_post_moved_to_shared_place_stays_private(self):
+        # 非共有に置いた投稿を、同じ ID のまま共有へ移しても戻さない。
         stamp = "2026-12-19T09:00:00Z"
-        chat = post_file(self.private, "chat.md", id="x", kind="chat", observed_at=stamp, updated_at=stamp)
+        chat = post_file(self.private, "chat.md", id="x", observed_at=stamp, updated_at=stamp)
         [item], _ = self.load()
         self.assertEqual(item["visibility"], "private")
         chat.unlink()
         newer = "2026-12-20T09:00:00Z"   # 版を進めても、非共有の記録は緩まない
-        post_file(self.public, "moved.md", id="x", kind="channel", observed_at=newer, updated_at=newer)
+        post_file(self.public, "moved.md", id="x", observed_at=newer, updated_at=newer)
         [item], _ = self.load()
         self.assertEqual(item["visibility"], "private")
-        self.assertEqual(posts.model_items(self.hub), [])
 
-    def test_duplicate_kind_keeps_the_strictest_declaration(self):
-        # 共有の置き場・source=teams（public 登録）・visibility: public でも、kind を重ねたら厳しい方が効く。
-        configure(self.hub, [self.public], [self.private], sources={"teams": "public"})
-        at = "2026-12-19T09:00:00+09:00"
-        front = "---\nschema_version: 1\nsource: teams\nscope: general\nvisibility: public\n"
-        # 1: frontmatter の同じキーの重複（後の緩い値で上書きしない）
-        self.write(self.public, "dup.md", front + f"kind: meeting\nkind: channel\nid: d1\nposted_at: {at}\nauthor: a\n---\n秘密の本文\n")
-        # 2: 大文字小文字の違うキー
-        self.write(self.public, "case.md", front + f"kind: channel\nKind: dm\nid: d2\nposted_at: {at}\nauthor: a\n---\n秘密の本文\n")
-        # 3: 投稿節の重複（同じファイルの重複の無い投稿は読む）
-        self.write(self.public, "section.md", front + (
-            f"count: 2\n---\n\n## a\nid: d3\nposted_at: {at}\nauthor: a\nkind: channel\nkind: dm\n\n秘密の本文\n"
-            f"\n## b\nid: ok\nposted_at: {at}\nauthor: a\nkind: channel\n\n共有\n"))
-        # 4: ファイルの kind=meeting と投稿の kind=channel（投稿の緩い値でファイルの値を上書きしない）
-        self.write(self.public, "inherit.md", front + (
-            f"kind: meeting\ncount: 1\n---\n\n## a\nid: d4\nposted_at: {at}\nauthor: a\nkind: channel\n\n秘密の本文\n"))
-        items, warnings = self.load()
-        self.assertEqual([item["external_id"] for item in items], ["ok"])
-        self.assertEqual([item["external_id"] for item in posts.model_items(self.hub)], ["ok"])
-        misplaced = [w for w in warnings if w["kind"] == "misplaced"]
-        self.assertEqual(len(misplaced), 4)
-        self.assertTrue(all("チャット・DM・会議" in w["reason"] for w in misplaced))
-        self.assertNotIn("秘密の本文", json.dumps(warnings, ensure_ascii=False))
-        # 非共有の置き場でも、ファイルの kind と投稿の kind の厳しい方で非共有になる。
-        self.write(self.private, "inherit.md", front + (
-            f"kind: meeting\ncount: 1\n---\n\n## a\nid: p4\nposted_at: {at}\nauthor: a\nkind: channel\n\n本文\n"))
-        private = {item["external_id"]: item["visibility"] for item in self.load()[0]}
-        self.assertEqual(private["p4"], "private")
-
-        # 棚卸しも同じ判定で数える（frontmatter の重複は誤配置、投稿節の重複は厳しい方の区分）。
-        report = posts.inventory(self.hub)
-        self.assertEqual(report["shapes"][posts.SHAPES["misplaced"]], 3)
-        self.assertEqual(report["kinds"], {"(非共有固定)": 2, "channel": 1})   # 投稿節 d3 と非共有側の p4
-
-        self.assertEqual(posts.strictest("kind", "meeting", "channel"), "meeting")
-        self.assertEqual(posts.strictest("kind", "channel", "Kind-less"), "Kind-less")   # 未知は既知より厳しい
-        self.assertEqual(posts.strictest("kind", "whiteboard", "dm"), "dm")
-        self.assertEqual(posts.strictest("kind", "", "channel"), "channel")
-        self.assertEqual(posts.strictest("visibility", "public", "Private"), "Private")
-        self.assertEqual(posts.strictest("visibility", "private", "public"), "private")
-
-    def test_duplicate_kind_added_later_removes_a_shared_post_from_the_model(self):
-        # すでに共有で取り込んだ投稿に、後から重複の kind: meeting が付いたら、再読み込みでモデル対象から外れる
-        # （識別子が非共有の照合に入り、既存の共有の派生物を止める入口になる）。
-        path = post_file(self.public, "a.md", id="x", kind="channel")
-        identity = "teams:general:x"
-        self.assertEqual([item["identity"] for item in posts.model_items(self.hub)], [identity])
-        self.assertEqual(posts.guard(self.hub, [identity]), "ok")
-        path.write_text(path.read_text(encoding="utf-8").replace('kind: "channel"\n', 'kind: "channel"\nkind: meeting\n'),
-                        encoding="utf-8")
-        items, warnings = self.load()
-        self.assertEqual(items, [])
-        self.assertEqual(posts.model_items(self.hub), [])
-        self.assertIn(identity, [w["identity"] for w in warnings if w["kind"] == "misplaced"])
-        self.assertEqual(posts.guard(self.hub, [identity]), "private")
+    def test_strictest_visibility(self):
+        self.assertEqual(posts.strictest("public", "Private"), "Private")
+        self.assertEqual(posts.strictest("private", "public"), "private")
 
     def test_private_declaration_with_incomplete_post_still_stops_shared_copy(self):
-        # 公開で取り込んだ投稿を、同じ ID のまま kind: dm にして posted_at を欠落させても、欠落ではなく非共有で止める。
+        # 公開で取り込んだ投稿を、同じ ID のまま visibility: private にして posted_at を欠落させても、欠落ではなく非共有で止める。
         at = "2026-12-19T09:00:00+09:00"
         identity = "teams:general:sec"
         path = thread_file(self.public, "t.md", [{"id": "sec", "posted_at": at, "author": "a", "body": "共有"}])
         self.assertEqual(posts.guard(self.hub, [identity]), "ok")
-        thread_file(self.public, "t.md", [{"id": "sec", "kind": "dm", "body": "秘密の本文"}])
+        thread_file(self.public, "t.md", [{"id": "sec", "visibility": "private", "body": "秘密の本文"}])
         items, warnings = self.load()
         self.assertEqual(items, [])
         self.assertIn(identity, [w["identity"] for w in warnings if w["kind"] == "misplaced"])
@@ -2248,20 +2156,20 @@ body
     def test_private_declaration_in_invalid_frontmatter_file_still_stops_shared_copy(self):
         at = "2026-12-19T09:00:00+09:00"
         cases = {
-            # frontmatter の必須欄（schema_version）欠落＋投稿節の kind: dm
+            # frontmatter の必須欄（schema_version）欠落＋投稿節の visibility: private
             "missing": "---\nsource: teams\nscope: general\nvisibility: public\ncount: 1\n---\n"
-                       f"\n## a\nid: {{id}}\nposted_at: {at}\nkind: dm\n\n秘密の本文\n",
+                       f"\n## a\nid: {{id}}\nposted_at: {at}\nvisibility: private\n\n秘密の本文\n",
             # frontmatter の visibility が不正＋投稿節の visibility: private
             "badvis": "---\nschema_version: 1\nsource: teams\nscope: general\nvisibility: maybe\ncount: 1\n---\n"
                       f"\n## a\nid: {{id}}\nposted_at: {at}\nauthor: a\nvisibility: private\n\n秘密の本文\n",
-            # count の不一致＋投稿節の kind: meeting
+            # count の不一致＋投稿節の visibility: private
             "count": "---\nschema_version: 1\nsource: teams\nscope: general\nvisibility: public\ncount: 5\n---\n"
-                     f"\n## a\nid: {{id}}\nposted_at: {at}\nauthor: a\nkind: meeting\n\n秘密の本文\n",
-            # frontmatter の終端なし＋frontmatter の kind: dm（1 ファイル 1 投稿）
-            "unclosed": f"---\nschema_version: 1\nsource: teams\nscope: general\nvisibility: public\nkind: dm\nid: {{id}}\n",
-            # frontmatter の終端なし＋投稿節の visibility: private（kind: chat）
+                     f"\n## a\nid: {{id}}\nposted_at: {at}\nauthor: a\nvisibility: private\n\n秘密の本文\n",
+            # frontmatter の終端なし＋frontmatter の visibility: private（1 ファイル 1 投稿）
+            "unclosed": f"---\nschema_version: 1\nsource: teams\nscope: general\nvisibility: public\nvisibility: private\nid: {{id}}\n",
+            # frontmatter の終端なし＋投稿節の visibility: private
             "unclosed-section": "---\nschema_version: 1\nsource: teams\nscope: general\nvisibility: public\n"
-                                f"\n## a\nid: {{id}}\nposted_at: {at}\nkind: chat\nvisibility: private\n\n秘密の本文\n",
+                                f"\n## a\nid: {{id}}\nposted_at: {at}\nvisibility: private\n\n秘密の本文\n",
         }
         for name, template in cases.items():
             with self.subTest(name):
@@ -2282,7 +2190,7 @@ body
         at = "2026-12-19T09:00:00+09:00"
         post_file(self.public, "ok.md", id="ok")
         self.write(self.public, "t.md", "---\nsource: teams\nscope: general\nvisibility: public\ncount: 1\n---\n"
-                                       f"\n## a\nid: 未確定\nposted_at: {at}\nkind: dm\n\n秘密の本文\n")
+                                       f"\n## a\nid: 未確定\nposted_at: {at}\nvisibility: private\n\n秘密の本文\n")
         items, warnings = self.load()
         self.assertEqual([item["external_id"] for item in items], ["ok"])
         self.assertEqual([w for w in warnings if w["kind"] == "misplaced"], [])
