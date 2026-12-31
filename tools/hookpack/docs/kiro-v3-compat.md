@@ -1,6 +1,8 @@
 # hookpack の Kiro CLI V3 互換
 
-正規イベントは [hooks customizer 設計 §4.2](../../../docs/plans/2026-12-01-hooks-customizer-design.md) の7種。以下の確認状態は2026年12月14日時点の公式資料に基づく。今回の検証は定義変換のテストで、Kiro CLI 実機検証は別途必要。
+正規イベントは [hooks customizer 設計 §4.2](../../../docs/plans/2026-12-01-hooks-customizer-design.md) の7種。以下の確認状態は2026年12月14日時点の公式資料（[CLI changelog 3.10.3](https://kiro.dev/changelog/cli/) を含む）に基づく。今回の検証は定義変換のテストで、Kiro CLI 実機検証は別途必要。
+
+作法フックの実行系（discipline）は goalie に統合済みで、goalie の初期設定が生成するのは Copilot 用の `.github/hooks/goalie.json`。Kiro V3 向けの定義変換と互換表の正本はこのフォルダ（`adapters/kiro_v3.py` と本書）で、goalie 側に Kiro フック定義の生成はない。旧 hookpack の状態フォルダ引き継ぎ（`GOALIE_HOOK_HOME` / `HOOKPACK_HOME`）は goalie 側の扱いで、本書の変換とは別。
 
 ## 互換マトリクス
 
@@ -11,12 +13,16 @@
 | `session_start` | `SessionStart` | v1 | v2 の `agentSpawn` オブジェクト形式。stdin のイベント名を定義上の名前と同一視する前提 | `SessionStart` と command アクションへ。定義では `agentSpawn` / `AgentSpawn` も互換。終了コード0の stdout は文脈に追加され、それ以外は stderr が警告になる | トリガーは公式確認済み。stdin の公式例は `agentSpawn`、実機表記は未確認。[トリガー](https://kiro.dev/docs/hooks/types/#agent-spawn-cli-2x-and-v3-alias) |
 | `prompt_submit` | `UserPromptSubmit` | v1 | v2 の `userPromptSubmit` オブジェクト形式。プロンプト取得や拒否応答が他クライアント形式に依存する定義 | `UserPromptSubmit` と command アクションへ。プロンプトは `USER_PROMPT` で取得 | 非ゼロ終了による送信ブロックは公式記述あり・CLI 実機未確認。stdout も CLI 実機未確認。[トリガー](https://kiro.dev/docs/hooks/types/#prompt-submit) [アクション](https://kiro.dev/docs/hooks/actions/#shell-command-action) |
 | `prompt_transformed` | 対応なし | — | プロンプト本文の末尾へ動的にヒントを足す定義 | 変換対象から外して警告。代替候補は送信時の stdout による文脈追加、または agent アクションによる指示の追記 | 公式一覧に本文変換専用トリガーなし。代替は本文変換と同じ契約を持たない。[トリガー](https://kiro.dev/docs/hooks/types/) [アクション](https://kiro.dev/docs/hooks/actions/) |
-| `tool_success` | `PostToolUse` | v1 | v2 の `postToolUse` オブジェクト形式。成功時だけ発火する前提 | command アクションへ。変換された定義は成否を絞らないため、成功時限定の処理には成否を判別する実行時処理が必要 | 実行後の発火は公式確認済み。stdin での成否判別は未確認。[トリガー](https://kiro.dev/docs/hooks/types/#post-tool-use) |
-| `tool_failure` | `PostToolUse` | v1 | 失敗専用トリガーや `tool_response.success` を前提にした定義 | command アクションへ変換し警告。失敗時限定の処理には成否を判別する実行時処理が必要 | 失敗専用トリガーなし。stdin での成否判別は未確認。[トリガー](https://kiro.dev/docs/hooks/types/#post-tool-use) |
+| `tool_success` | `PostToolUse` | v1 | v2 の `postToolUse` オブジェクト形式。成功時だけ発火する前提。実行済みの呼び出しを取り消せる前提 | command アクションへ。変換された定義は成否を絞らないため、成功時限定の処理には成否を判別する実行時処理が必要。CLI 3.10.3+ の V3 session では成功後の所見をモデルへ返せ、次ステップで読まれる。実行済みの呼び出しは取り消せない | 実行後の発火と CLI 3.10.3+ の成功後所見返却は公式確認済み。stdin での成否判別、実発火、所見の届き方は未確認。[トリガー](https://kiro.dev/docs/hooks/types/#post-tool-use) [changelog](https://kiro.dev/changelog/cli/) |
+| `tool_failure` | `PostToolUse` | v1 | 失敗専用トリガーや `tool_response.success` を前提にした定義 | command アクションへ変換し警告。失敗時限定の処理には成否を判別する実行時処理が必要。失敗時は従来扱いを維持し、所見が届くかは未確認のまま残す | 失敗専用トリガーなし。stdin での成否判別は未確認。失敗時に所見が届くかは公式未記載・未確認。[トリガー](https://kiro.dev/docs/hooks/types/#post-tool-use) [changelog](https://kiro.dev/changelog/cli/) |
 | `turn_stop` | `Stop` | v1 | v2 の `stop` オブジェクト形式。他クライアント固有の継続応答 | `Stop` と command アクションへ。継続には stdout の `{"decision":"block"}` を使う | 継続は公式記述あり。上限と再発火条件は未確認。CLI 3.6+ は3,000字を超える出力をファイルに保存。[2.x リファレンス](https://kiro.dev/docs/cli/2x-reference/#what-changed-in-v3) [長い出力](https://kiro.dev/docs/hooks/types/#long-hook-output-cli-v3-only) |
 | `session_end` | `SessionEnd` | v1 | CLI 2.x 相当定義なし。終了時の stdout が後で利用できるという前提 | `SessionEnd` と command アクションへ。記録が必要ならコマンド側で保存する | CLI V3 専用。出力はエージェントに渡らず保存もされない。[トリガー](https://kiro.dev/docs/hooks/types/#session-end-cli-v3-only) [出力](https://kiro.dev/docs/hooks/types/#long-hook-output-cli-v3-only) |
 
-`PostToolUse` は実行済みの操作を取り消せない。IDE 1.7.25+ では終了コード0と `{"decision":"block","reason":"所見"}` でエージェントに所見を返せる。文脈追加には `hookSpecificOutput` 内の `hookEventName: "PostToolUse"` と `additionalContext` も公式例にある。[Post Tool Use](https://kiro.dev/docs/hooks/types/#post-tool-use)
+`PostToolUse` は実行済みの操作を取り消せない。公式 changelog の CLI 3.10.3（2026-12-14）は、V3 session で `postToolUse` フックがツール呼び出し成功後に見つけた所見をモデルへ伝えられ、モデルは次ステップで所見を読むと書く。失敗時（`tool_failure`）に所見が届くかは changelog に無く、未確認のまま従来扱いとする。[CLI changelog](https://kiro.dev/changelog/cli/)
+
+IDE 1.7.25+ では終了コード0と `{"decision":"block","reason":"所見"}` でエージェントに所見を返せる。文脈追加には `hookSpecificOutput` 内の `hookEventName: "PostToolUse"` と `additionalContext` も公式例にある。[Post Tool Use](https://kiro.dev/docs/hooks/types/#post-tool-use)
+
+アダプタの `post_tool_use_findings` は、公式例の `hookSpecificOutput`（`hookEventName: "PostToolUse"` と `additionalContext`）で所見返却の応答を生成する。`decision: "block"` は遮断に読めるため、既存の公式例に基づく実装上の選択として文脈追加の形を選んだ。CLI 3.10.3 実機での届き方は未確認。空文字はエラーにする。
 
 ## 配置とスキーマ
 
@@ -83,7 +89,7 @@ moltbook-use と obsidian-use のインストーラが `~/.kiro/hooks/<name>-<tr
 }
 ```
 
-`prompt_transformed` は stderr に警告が出る。正規イベントの `description`、`matcher`、`timeout`、`enabled`、`confirm` は指定値を引き継ぐ。`tool_success` と `tool_failure` の両方がある場合は、どちらも `PostToolUse` になり成否にかかわらず両方実行される旨を警告する。`name` や `event` が欠けた定義と、Kiro では区別できない `name` の重複はエラーにし、何番目の定義かを示す。変換コマンドはフックファイルの JSON を stdout に出力する。
+`prompt_transformed` は stderr に警告が出る。正規イベントの `description`、`matcher`、`timeout`、`enabled`、`confirm` は指定値を引き継ぐ。`tool_success` と `tool_failure` の両方がある場合は、どちらも `PostToolUse` になり成否にかかわらず両方実行される旨と、失敗時に所見が届くかは未確認である旨を警告する。`name` や `event` が欠けた定義と、Kiro では区別できない `name` の重複はエラーにし、何番目の定義かを示す。変換コマンドはフックファイルの JSON を stdout に出力する。
 
 ```sh
 python tools/hookpack/adapters/kiro_v3.py canonical canonical.json > kiro-hooks.json
@@ -122,6 +128,12 @@ stdin は `hook_event_name`、`cwd`、`session_id`、`tool_name`、`tool_input`�
 
 ## 未確認事項
 
+公式 changelog で確認できたのは、CLI 3.10.3 の V3 session で `postToolUse` がツール呼び出し成功後の所見をモデルへ伝え、モデルが次ステップで読み、実行済みの呼び出しは取り消せない、という記述まで。以下は実機では未確認。
+
+- `PostToolUse` の実発火。CLI 3.10.3 の V3 session で実際にフックが動くか。
+- 成功後の所見の届き方。`additionalContext` と `decision: "block"` のどちらが CLI 3.10.3 でモデルへ届くか。
+- `tool_failure`（失敗時）に所見が届くか。公式 changelog は成功後のみを書く。
+- `decision: "block"` 応答に対する CLI の挙動。実行済み呼び出しを取り消せないことは公式確認済みだが、実機で block 応答がどう扱われるかは未確認。
 - `PostToolUse` の stdin でツール成功と失敗を判別できるか。特に `tool_response.success` 等のフィールドの有無と意味。
 - `UserPromptSubmit` の非ゼロ終了で CLI の送信をブロックできるか、および stdout の扱い。アクションの一般説明には記述があるが、トリガー説明は CLI 固有の動作を明記していない。
 - `Stop` の block でセッションを継続した場合の上限と再発火条件。

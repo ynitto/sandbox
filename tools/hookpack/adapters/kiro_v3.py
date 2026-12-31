@@ -29,12 +29,16 @@ CANONICAL_EVENTS: dict[str, EventMapping] = {
         "status": "公式一覧で対応なし",
     },
     "tool_success": {
-        "trigger": "PostToolUse", "note": "実行後に発火し、成功時だけには限定されない。stdin での成否判別は未確認。",
-        "status": "stdin での成否判別は未確認",
+        "trigger": "PostToolUse",
+        "note": "実行後に発火し、成功時だけには限定されない。成否を絞る変換にはならない。"
+                "CLI 3.10.3+ の V3 session では成功後の所見をモデルへ返せ、次ステップで読まれる。"
+                "実行済みの呼び出しは取り消せない。stdin での成否判別は未確認。",
+        "status": "CLI 3.10.3+ の成功後所見返却は公式確認済み。stdin での成否判別と実機での所見の届き方は未確認",
     },
     "tool_failure": {
-        "trigger": "PostToolUse", "note": "失敗専用トリガーがなく、stdin での成否判別は未確認。",
-        "status": "stdin での成否判別は未確認",
+        "trigger": "PostToolUse",
+        "note": "失敗専用トリガーがなく、stdin での成否判別は未確認。失敗時に所見が届くかは未確認。",
+        "status": "stdin での成否判別は未確認。失敗時に所見が届くかは未確認",
     },
     "turn_stop": {
         "trigger": "Stop", "note": "ターン完了時に発火する。",
@@ -103,7 +107,8 @@ def convert_canonical(
     events = [d["event"] for d in definitions]
     if "tool_success" in events and "tool_failure" in events:
         warnings.append("tool_success と tool_failure の両方があります。どちらも PostToolUse になるため、"
-                        "成否にかかわらず両方のコマンドが毎回実行されます。")
+                        "成否にかかわらず両方のコマンドが毎回実行されます。"
+                        "CLI 3.10.3+ の成功後所見返却は失敗時には広げていません。失敗時に所見が届くかは未確認です。")
     for definition in definitions:
         event = definition["event"]
         if event not in CANONICAL_EVENTS:
@@ -144,6 +149,26 @@ def convert_legacy_v2(
                 )
             hooks.append(hook)
     return {"version": "v1", "hooks": hooks}, warnings
+
+
+def post_tool_use_findings(additional_context: str) -> dict[str, Any]:
+    """PostToolUse の所見をモデルへ返す応答を生成する。
+
+    形式は既存ドキュメントが公式例として引いている
+    ``hookSpecificOutput`` の ``hookEventName: "PostToolUse"`` と
+    ``additionalContext``。``decision: "block"`` と ``reason`` も公式例にあるが、
+    公式 changelog は実行済みの呼び出しを取り消せず、所見は次ステップで読まれると
+    書くため、遮断に読める block ではなく文脈追加の形を選んだ。
+    CLI 3.10.3 実機での届き方は未確認。
+    """
+    if not isinstance(additional_context, str) or additional_context == "":
+        raise ValueError("additionalContext には空でない文字列が必要です。")
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": additional_context,
+        }
+    }
 
 
 def permission_decision(behavior: str, message: str | None = None) -> dict[str, Any]:
