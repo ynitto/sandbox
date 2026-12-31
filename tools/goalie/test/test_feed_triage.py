@@ -75,6 +75,57 @@ class TriageTests(Base):
         hidden.rename(source)
         self.assertEqual(self.triage(NOW)["submitted"]["events"], 1)
 
+    def test_missing_pending_expires_only_after_one_day(self):
+        self.prepare()
+        source = self.post("p", "t", "議題を共有します", posted=self.at(-30))
+        self.post("q", "u", "別の議題を共有します", posted=self.at(-25))
+        self.sync()
+        job = self.triage(NOW)["submitted"]["job_id"]
+        source.rename(source.with_suffix(".offline"))
+        self.assertIsNone(runner.claim_next(self.box))
+        marker = self.box / "held/missing" / f"{job}.md"
+        self.assertTrue(marker.is_file())
+        self.assertIn("24 時間", dict(runner.pending_reasons(self.box))[job])
+        deadline = NOW + dt.timedelta(seconds=ft.PENDING_STALE)
+        self.assertEqual(self.triage(deadline)["collected"]["state"], "waiting")
+        later = deadline + dt.timedelta(seconds=1)
+        with mock.patch("job_sweep.os.rename", side_effect=PermissionError):
+            self.assertEqual(self.triage(later)["collected"]["state"], "waiting")
+        self.assertEqual(ft.load_ledger(self.ws)["pending"]["job_id"], job)
+        self.assertTrue(marker.is_file())
+        result = self.triage(later)
+        self.assertEqual(result["collected"]["state"], "unsent")
+        self.assertFalse(marker.exists())
+        self.assertTrue(runner.posts_unsent(self.box, job))
+        self.assertFalse(ft.load_ledger(self.ws)["attempts"])
+        self.assertEqual(result["submitted"]["events"], 1)
+        self.assertEqual(runner.claim_next(self.box), result["submitted"]["job_id"])
+
+    def test_same_version_body_conflict_holds_triage_even_with_file_present(self):
+        self.prepare()
+        source = self.post("p", "t", "議題を共有します", posted=self.at(-30))
+        self.sync()
+        job = self.triage(NOW)["submitted"]["job_id"]
+        original = source.read_bytes()
+        source.write_bytes(original.replace("議題".encode(), "別の議題".encode()))
+        rows, warnings = posts.load(self.ws)
+        self.assertFalse(rows)
+        self.assertEqual([w["different_fields"] for w in warnings if w["kind"] == "conflict"], [["body"]])
+        self.assertTrue(runner.posts_held(self.box, job))
+        self.assertIsNone(runner.claim_next(self.box))
+        source.write_bytes(original)
+        self.assertEqual(runner.claim_next(self.box), job)
+
+    def test_missing_after_claim_still_waits(self):
+        self.prepare()
+        source = self.post("p", "t", "議題を共有します", posted=self.at(-30))
+        self.sync()
+        job = self.triage(NOW)["submitted"]["job_id"]
+        self.assertEqual(runner.claim_next(self.box), job)
+        source.rename(source.with_suffix(".offline"))
+        self.assertEqual(self.triage(NOW + dt.timedelta(days=2))["collected"]["state"], "waiting")
+        self.assertTrue((self.box / "running" / f"{job}.md").exists())
+
     def test_legacy_pending(self):
         self.prepare()
         self.post("p", "t", "共有", posted=self.at(-30))

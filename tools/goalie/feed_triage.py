@@ -369,8 +369,18 @@ def collect(hub: Path, ledger: dict, now: dt.datetime) -> dict:
             return {"state": "unsent", "batch_id": pending["batch_id"]}
     parsed = _result(box, pending["job_id"])
     if parsed is None:
-        age = now.timestamp() - (_parse(pending["submitted_at"]) or now - dt.timedelta(seconds=PENDING_STALE + 1)).timestamp()
-        if not _job_alive(box, pending["job_id"]) or (age > PENDING_STALE and not runner.posts_held(box, pending["job_id"])):
+        job_id = pending["job_id"]
+        submitted = _parse(pending["submitted_at"])
+        overdue = submitted is not None and now.timestamp() - submitted.timestamp() > PENDING_STALE
+        alive = _job_alive(box, job_id)
+        held = alive and overdue and runner.posts_held(box, job_id)
+        if held and (box / "pending" / f"{job_id}.md").is_file():
+            # 出典待ちのまま未送信なら、同じバッチのほかの出来事を巻き込まず選び直す。
+            import job_sweep
+            if job_sweep.withdraw_missing_triage(hub, box, job_id):
+                ledger["pending"] = None
+                return {"state": "unsent", "batch_id": pending["batch_id"]}
+        if not alive or (overdue and not held):
             waiting = box / "pending" / f"{pending['job_id']}.md"
             if waiting.is_file():
                 try:
@@ -458,6 +468,8 @@ def describe(result: dict) -> str:
         out.append(f"{c['batch_id']}: {c['events']} 件の出来事を要約・振り分けた")
     elif c["state"] == "waiting":
         out.append(f"{c['batch_id']}: 結果待ち（{c['job_id']}）")
+    elif c["state"] == "unsent":
+        out.append(f"{c['batch_id']}: 未送信の依頼を取り下げ、現在の投稿から選び直します")
     elif c["state"] in ("failed", "invalid", "expired"):
         out.append(f"{c['batch_id']}: 判定できなかった（{c.get('reason') or c['state']}）。次の回に出し直します")
     if s["state"] == "submitted":

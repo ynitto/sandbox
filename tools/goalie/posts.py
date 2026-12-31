@@ -58,7 +58,7 @@ import time
 import unicodedata
 import zlib
 from collections import Counter
-from itertools import chain
+from itertools import chain, combinations
 from pathlib import Path, PureWindowsPath
 
 CONFIG = Path(".goalie/config/goalie.json")
@@ -2117,13 +2117,37 @@ def _reconcile_blockers(source, scope, ledger, seen_scopes, held, warnings, file
     return block_ids, block_scopes, unknown, problems
 
 
+# 既存の読み取りキャッシュでも集計できるよう、警告文を固定の表示名に引く。
+# --summary に任意の文字列（投稿内容・ID・パス等）は転記しない。
+_FIELD_REASONS = {
+    f"{'・'.join(keys)} がありません": f"{'・'.join(keys)} 不足"
+    for group in (FILE_KEYS, ("posted_at", "本文"))
+    for size in range(1, len(group) + 1) for keys in combinations(group, size)
+}
+_FIELD_REASONS.update({
+    "frontmatter の posts と本文の連番が一致しません": "posts と本文の連番不一致",
+    "frontmatter の posts に未確定または重複した ID があります": "posts の ID 未確定・重複",
+    "連番付き投稿見出しに対応する frontmatter の posts がありません": "連番付き見出しの posts 不足",
+    "HTML コメントの境界・post JSON が不正、または属性行形式と混在しています": "コメント境界・JSON 不正または形式混在",
+    "post JSON コメントに未確定または重複した ID があります": "post JSON の ID 未確定・重複",
+    "閉じていないコードフェンスがあります": "コードフェンス未閉鎖",
+})
+
+
+def _field_breakdown(warnings):
+    counts = Counter(_FIELD_REASONS.get(w.get("reason", "").partition("。")[0], "その他")
+                     for w in warnings if w["kind"] == "fields")
+    return " / ".join(f"{name}: {count} 件" for name, count in counts.most_common())
+
+
 def _print_reconcile_problems(problems, block_ids, block_scopes, unknown):
     """台帳競合で埋めず、現在の集約の保留理由と代表パスだけを表示する。"""
-    from collections import Counter
     counts = Counter(w["kind"] for w in problems)
     print(f"集約側の保留: {len(problems)} 件 / 保留投稿: {len(block_ids)} 件 / 保留範囲: {len(block_scopes)} 件")
     for kind, count in sorted(counts.items()):
         print(f"  {WARNING_LABELS.get(kind, kind)}: {count} 件")
+        if kind == "fields":
+            print(f"    内訳: {_field_breakdown(problems)}")
         shown = set()
         for warning in problems:
             if warning["kind"] != kind or warning["path"] in shown:
@@ -2183,15 +2207,27 @@ def reconcile_versions(hub: Path, source: str, scope: str | None = None, confirm
         versions = ledger["versions"]
         candidates = {}
         older_count = deleted_count = 0
+        scanned = by_scope = by_id = blocked_conflicts = no_history = unchanged = 0
         blocked_changes, accepted_changes = [0, 0], [0, 0]  # 復元、削除
         for item in items:
             if _source_name(item["source"]) != source or (scope is not None and item["scope"] != scope):
                 continue
             key = item["identity"]
-            if key in block_ids or (_source_name(item["source"]), item["scope"]) in block_scopes:
-                continue
+            scanned += 1
             prior = versions.get(key)
+            scope_held = (source, item["scope"]) in block_scopes
+            if scope_held or key in block_ids:
+                if scope_held:
+                    by_scope += 1
+                else:
+                    by_id += 1
+                # 通常の check で台帳競合になっても、保留中は候補に入らない。
+                if (isinstance(prior, dict) and prior.get("hash") and prior["hash"] != item["content_hash"]
+                        and _accepted_rank(prior) == [_moment(item["observed_at"]).timestamp(), item["deleted"]]):
+                    blocked_conflicts += 1
+                continue
             if prior is None or prior == {"visibility": "private"}:
+                no_history += 1
                 continue
             if (not isinstance(prior, dict) or not _valid_rank(prior.get("rank"))
                     or not _valid_reaccepted_rank(prior) or prior.get("visibility") not in VISIBILITIES
@@ -2201,9 +2237,13 @@ def reconcile_versions(hub: Path, source: str, scope: str | None = None, confirm
             rank = [_moment(item["observed_at"]).timestamp(), item["deleted"]]
             current = _accepted_rank(prior)
             older = rank <= prior["rank"] and rank != current
-            if not prior.get("hash") or rank > prior["rank"] or (
+            if not prior.get("hash"):
+                no_history += 1
+                continue
+            if rank > prior["rank"] or (
                     prior["hash"] == item["content_hash"] and (rank == current or
                         (item["deleted"] == prior["rank"][1] and "reaccepted_deletion" not in prior))):
+                unchanged += 1
                 continue
             changed_deletion = item["deleted"] != current[1]
             if changed_deletion and not include_deletion:
@@ -2224,6 +2264,10 @@ def reconcile_versions(hub: Path, source: str, scope: str | None = None, confirm
         # 確認後に別の内容・範囲・共有区分が混ざらないよう、確認番号を固定する。
         token = _hash(json.dumps([str(hub.resolve()), source, scope, block, include_older, include_deletion, candidates],
                                  ensure_ascii=False, sort_keys=True))
+        print(f"対象の読み取り済み投稿: {scanned} 件 / 範囲保留で除外: {by_scope} 件 / 投稿保留で除外: {by_id} 件"
+              f" / 比較できる受理履歴なし: {no_history} 件 / 新しい版または内容一致: {unchanged} 件")
+        if by_scope or by_id:
+            print(f"保留で除外した投稿のうち、前回受理した版台帳との同一版の競合: {blocked_conflicts} 件")
         print(f"再受理候補: {len(candidates)} 件（同一版の競合"
               + ("・古い版" if include_older else "のみ") + "）")
         if deleted_count:
@@ -2817,8 +2861,12 @@ def main(argv: list[str] | None = None) -> int:
         # 台帳との同一版競合や古い版が多数あっても、現在の集約の異常を埋もれさせない。
         shown = warnings
         if warnings or args.summary:
-            print(f"集約マークダウンの警告: {len(warnings)} 件"
-                  + (f"（{warning_counts(warnings)}）" if warnings and args.summary else ""))
+            detail = ""
+            if warnings and args.summary:
+                detail = f"（{warning_counts(warnings)}）"
+                if breakdown := _field_breakdown(warnings):
+                    detail += f" 必須項目不足の内訳: {breakdown}"
+            print(f"集約マークダウンの警告: {len(warnings)} 件{detail}")
         if args.summary:
             shown = []
         elif not args.all_warnings:

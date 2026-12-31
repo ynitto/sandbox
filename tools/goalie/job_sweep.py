@@ -1,4 +1,4 @@
-"""人が明示的に行う、自動生成された未送信バッチの取り下げ。
+"""自動生成された未送信バッチの取り下げ。
 
 投稿・処理済み・判定済みの台帳は変えない。退避が確定した後、収集側が
 未送信として pending を解放し、現在の投稿で次のバッチを作る。
@@ -65,6 +65,33 @@ def _candidate(hub: Path, box: Path, kind: str):
         return None, "未送信の自動生成依頼と確認できない"
     return {"id": job_id, "kind": kind, "sha": hashlib.sha256(raw).hexdigest(),
             "batch": hashlib.sha256(json.dumps(pending, sort_keys=True, ensure_ascii=False).encode()).hexdigest()}, ""
+
+
+def withdraw_missing_triage(hub: Path, box: Path, job_id: str) -> bool:
+    """振り分け台帳のロック中に呼ぶ。照合後に取得された依頼は動かさない。"""
+    try:
+        _path(box / ".claim.lock")
+        _path(layout.at(hub, feed_triage.LEDGER))
+        with runner.claim_lock(box, wait=0):
+            row, _ = _candidate(hub, box, "feed-triage")
+            if not row or row["id"] != job_id:
+                return False
+            path = box / "pending" / f"{job_id}.md"
+            marker = box / "held" / "missing" / path.name
+            _path(marker)
+            target = box / "tmp" / f"{job_id}{runner.MISSING_WITHDRAWN_SUFFIX}"
+            _path(target)
+            if target.exists():
+                return False
+            target.parent.mkdir(exist_ok=True)
+            os.rename(path, target)
+            try:
+                marker.unlink(missing_ok=True)
+            except OSError:
+                pass  # 本体の退避は確定済み。pending がなければ印は無効。
+            return True
+    except (OSError, ValueError):
+        return False  # 退避が確定するまで台帳を解放しない
 
 
 def run(hub: Path, kind: str = "auto", confirm: str | None = None) -> int:

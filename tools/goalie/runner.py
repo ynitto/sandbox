@@ -1032,6 +1032,8 @@ def _pending_reason(box: Path, path: Path, hub: str, now: float, holders: dict) 
     if path.stem.endswith(POSTS_MARK_LABELS) and _marks_split(box):
         return "新旧の印台帳が併存している（旧設定・旧経路の点検で整理）"
     verdict = _posts_status(box, meta, path.stem)
+    if verdict == "missing" and path.stem.endswith(FEED_TRIAGE_LABEL):
+        return "出典の投稿を照合できない（依頼から 24 時間を過ぎた未送信分は振り分け時に選び直す）"
     if verdict != "ok":
         return POSTS_WAIT.get(verdict, f"出典の照合で保留（{verdict}）")
     return None
@@ -1150,6 +1152,7 @@ def can_claim_today(box: Path, job_id: str, now: float) -> bool:
 INTAKE_LABELS = ("-feed-draft", "-feed-triage", "-posts-mark", "-intake-mark")
 FEED_TRIAGE_LABEL = "-feed-triage"
 POSTS_MARK_LABELS = ("-posts-mark", "-intake-mark")
+MISSING_WITHDRAWN_SUFFIX = ".missing-withdrawn.md"
 OPERATOR_WITHDRAWN_SUFFIX = ".operator-withdrawn.md"
 
 
@@ -1249,6 +1252,8 @@ def posts_held(box: Path, job_id: str) -> bool:
 
 
 def posts_unsent(box: Path, job_id: str) -> bool:
+    if job_id.endswith(FEED_TRIAGE_LABEL) and (box / "tmp" / f"{job_id}{MISSING_WITHDRAWN_SUFFIX}").is_file():
+        return True
     # 人が取り下げた自動バッチも、失敗回数を増やさず収集側で再生成する。
     return (any((box / "held" / reason / f"{job_id}.md").is_file() for reason in ("unguarded", "invalid"))
             or job_id.endswith((*POSTS_MARK_LABELS, FEED_TRIAGE_LABEL))
