@@ -1781,7 +1781,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in self.dag.parent.glob("*.yaml")), ["agent-batch.yaml", "agent-cycle.yaml"])
         self.assertNotIn("posts", json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8")))
         self.assertEqual(json.loads(policy.read_text(encoding="utf-8")),
-                         {**before, "tools": {"allow": ["create_session"]}})
+                         {**before, "tools": {"allow": ["create_session"], "mode": "assist"}})
 
     def test_posts_mark_and_collector_are_configured(self):
         self.install_files("--root-dir", self.root)
@@ -1819,7 +1819,7 @@ class SetupWizardTests(unittest.TestCase):
         data["discovery"].pop("collectors")
         original.get("discovery", {}).pop("enabled", None)
         self.assertEqual(data, {**original, "discovery": {**original.get("discovery", {})},
-                                "tools": {"allow": ["create_session"]}})   # 作業セッションの作成は既定で足す
+                                "tools": {"allow": ["create_session"], "mode": "assist"}})   # 作業セッションの作成とフックの補助は既定で入る
 
         # 共有の上限は本人が明示して登録する（ウィザードは自動で足さない）。
         self.register_sources()
@@ -2133,7 +2133,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("ハブをワークスペースにしました", output)
         self.assertTrue(system_setup.is_workspace(self.hub))
         self.assertEqual(json.loads((self.hub / "policy.json").read_text(encoding="utf-8")),
-                         {"custom": 1, "tools": {"allow": ["create_session"]}})
+                         {"custom": 1, "tools": {"allow": ["create_session"], "mode": "assist"}})
         config = json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8"))
         self.assertEqual(config["harvest"], {})
         self.assertFalse(self.harvest.exists())
@@ -2401,7 +2401,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(payload["target"], "hub")
         original_hub_policy["discovery"]["routine_dir"] = str(routines)
         self.assertEqual(json.loads(hub_policy.read_text(encoding="utf-8")),
-                         {**original_hub_policy, "tools": {"allow": ["create_session"]}})
+                         {**original_hub_policy, "tools": {"allow": ["create_session"], "mode": "assist"}})
         del original_hub_policy["discovery"]["routine_dir"]
         hub_policy.write_text(json.dumps(original_hub_policy), encoding="utf-8")
         before = self.snapshot()

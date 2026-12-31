@@ -58,7 +58,7 @@ class RunTests(unittest.TestCase):
                      "--proposal-inbox", str(self.inbox), "--settle-sec", "0"]), goalie)
         self.assertEqual(code, 0, stderr.getvalue())
         self.assertEqual(calls, ["vault import", "system derivatives", "proposal import-decisions", "proposal export",
-                                 "work cycle", "system targets", "system jobs", "vault export"])
+                                 "work cycle", "system targets", "system jobs", "system jobs", "vault export"])
         data = json.loads((self.ws / stages.SCHEDULE).read_text(encoding="utf-8"))
         self.assertEqual(list(data["stages"]), ["vault-import", "derivatives", "proposals", "cycle", "jobs",
                                                 "vault-export"])
