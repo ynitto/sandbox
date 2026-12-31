@@ -37,7 +37,7 @@ GOALIE = HERE / "goalie.py"
 GOALIE_MODULES = (
     "goalie.py", "system_setup.py", "runner.py", "job_sweep.py", "job_unstick.py", "queue_cli.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
-    "personal_ops.py", "posts.py", "posts_normalize.py", "posts_mark.py", "feed_events.py",
+    "personal_ops.py", "posts.py", "posts_doctor.py", "posts_normalize.py", "posts_mark.py", "feed_events.py",
     "stages.py", "auto_update.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py", "knowledge_digest.py",
     "knowledge_curate.py", "feed_switch.py", "derivatives.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py", "layout.py", "report_ticket.py",

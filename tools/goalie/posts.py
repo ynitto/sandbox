@@ -1475,6 +1475,10 @@ def connect_cache(path: Path):
     return connection
 
 
+def _cache_stamp(sources):
+    return _hash(json.dumps([_hash(Path(__file__).read_text(encoding="utf-8")), sorted(sources.items())]))
+
+
 class _Cache:
     """ファイルごとの読み取り結果（_FileReader.record）の控え。
 
@@ -1488,7 +1492,7 @@ class _Cache:
         self.used: set[bytes] = set()
         self.reset = True
         self.now = time.time()
-        self.stamp = _hash(json.dumps([_hash(Path(__file__).read_text(encoding="utf-8")), sorted(sources.items())]))
+        self.stamp = _cache_stamp(sources)
         if not self.path.is_file():
             return
         try:
@@ -1511,12 +1515,15 @@ class _Cache:
 
     def get(self, key: bytes, stat) -> dict | None:
         self.used.add(key)
-        row = self.rows.get(key)
+        return self.reusable(self.rows.get(key), key, stat, self.now)
+
+    @staticmethod
+    def reusable(row, key: bytes, stat, now: float) -> dict | None:
         if row is None or row[:3] != (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size):
             return None
         # 一度に全件の期限が来ないよう、ファイルごとに期限をずらす（半日〜1 日）。
         limit = CACHE_REREAD // 2 + zlib.crc32(key) % (CACHE_REREAD // 2)
-        if not 0 <= self.now - row[3] < limit:
+        if not 0 <= now - row[3] < limit:
             return None
         try:
             return json.loads(row[4])
@@ -1576,14 +1583,15 @@ class _Cache:
 def read_places(places: dict[str, list[Path]] | None, *, seen_scopes=None, held=None,
                 sources: dict[str, str] | None = None,
                 all_private_declared: bool = False, cache: _Cache | None = None,
-                file_scopes: dict | None = None) -> tuple[list[dict], list[dict]]:
+                file_scopes: dict | None = None, compare_record=None) -> tuple[list[dict], list[dict]]:
     """置き場所の集約マークダウンを読み、(項目, 警告) を返す。印は重ねない。
 
     held には保留した投稿の同一性ごとに共有上限と、判明した場合は版の順位を入れる。
     sources はソースごとの共有の上限（read_sources）。
     all_private_declared は明示の {}（すべて非共有と記録済み）で、未登録の注意だけを抑える。
     cache があれば、変わっていないファイルは開かずに前回の読み取り結果を使う。
-    file_scopes は再受理の直接走査で警告の影響範囲を決めるためにだけ使う。"""
+    file_scopes は再受理の直接走査で警告の影響範囲を決めるためにだけ使う。
+    compare_record は doctor の直接走査で、重ねる前の各ファイルを読み取り専用の控えと照合する。"""
     out = _Collector(sources, all_private_declared=all_private_declared)
     for place in PLACES:
         for root in (places or {}).get(place, []):
@@ -1607,6 +1615,8 @@ def read_places(places: dict[str, list[Path]] | None, *, seen_scopes=None, held=
                     if file_scopes is not None:
                         prior_scope = file_scopes.get(str(path), reader.file_scope)
                         file_scopes[str(path)] = reader.file_scope if prior_scope == reader.file_scope else None
+                    if compare_record is not None and not reader.failed:
+                        compare_record(_Cache.key(place, root, path), stat, record)
                     if cache and not reader.failed:
                         cache.put(key, path, stat, record)   # 重ねると中身が変わるので、その前に控える
                 out.merge(path, record)
@@ -1715,6 +1725,10 @@ WARNING_LABELS = {
 }
 
 
+def _warning_id(kind, target):
+    return "iw-" + _hash(kind + "\0" + target)[:20]
+
+
 def _record_warnings(records: dict, warnings: list[dict], places: dict) -> bool:
     """同一走査内の件数をまとめる。検出時刻・ファイルの版は再警告の条件にしない。"""
     now = dt.datetime.now(dt.timezone.utc).isoformat()
@@ -1730,7 +1744,7 @@ def _record_warnings(records: dict, warnings: list[dict], places: dict) -> bool:
         if not target:
             relative = os.path.normcase(os.path.normpath(path.relative_to(root)))
             target = json.dumps([os.path.normcase(os.path.normpath(root)), relative])
-        key = "iw-" + _hash(kind + "\0" + target)[:20]
+        key = _warning_id(kind, target)
         warning["warning_id"] = key
         # 同じ集約ファイルから何万件も警告が出ても、ファイルの状態は走査内で一度だけ確認する。
         if path not in file_versions:

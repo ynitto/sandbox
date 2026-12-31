@@ -7427,7 +7427,10 @@ def build_parser() -> argparse.ArgumentParser:
                          ("artifact-dir", "成果物のフォルダ"), ("prompt", "Copilot の自動実行のプロンプト")):
         doctor.add_argument(f"--{option}", help=f"{text}（既定はウィザードの記録）")
     doctor.add_argument("--stay", type=int, help="Copilot プロンプトの待機時間（分。既定はウィザードの記録）")
-    doctor.add_argument("--trace-test-event", nargs="?", const="setup-wizard-test", metavar="REQUEST_ID",
+    diagnosis = doctor.add_mutually_exclusive_group()
+    diagnosis.add_argument("--posts", action="store_true",
+                           help="投稿だけを診断する。集約を直接読み、台帳・キャッシュ・振り分け待ちとの違いを件数で表示する")
+    diagnosis.add_argument("--trace-test-event", nargs="?", const="setup-wizard-test", metavar="REQUEST_ID",
                         help="テストイベントが同期 inbox から outbox までどこで止まったかを追う（既定 setup-wizard-test）")
 
     e2e = sub.add_parser("system e2e", help="合成データで依頼・フィード・提案の方向性・集約マークダウンの読み取りを確認する")
