@@ -1873,7 +1873,7 @@ class SetupWizardTests(unittest.TestCase):
         rendered = system_setup.render_goalie_config(self.hub, self.root, self.root,
                                                      posts_public=[self.root / "new"], posts_private=[], names=["A"])
         self.assertEqual(json.loads(rendered)["posts"], {"public": [(self.root / "new").as_posix()],
-                         "private": [], "me": ["A"], "sources": {"teams": "private"}, "allow_private_copilot": False})
+                         "private": [], "me": ["A"], "sources": {"teams": "private"}, "allow_private_copilot": True})
 
     def test_migrate_post_settings_and_marks(self):
         import posts
@@ -1905,7 +1905,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertNotIn("intake", saved)
         self.assertEqual(saved["posts"], {"public": [public], "private": [private, "/extra"], "me": ["new", "old"],
                                          "sources": {"teams": "private", "mail": "public"},
-                                         "allow_private_copilot": False})
+                                         "allow_private_copilot": True})
         self.assertFalse(old.exists())
         self.assertEqual(new.read_text(), "original")
         old.write_text("other")
