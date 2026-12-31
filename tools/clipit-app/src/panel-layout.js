@@ -1,7 +1,7 @@
 "use strict";
 
 // Heights for the clipboard shelf, the calculator and the other tools.
-const HEIGHTS = { minimal: [188, 0.55], compact: [224, 0.38], medium: [296, 0.5], expanded: [408, 0.65] };
+const HEIGHTS = { minimal: [139, 0.55], compact: [224, 0.38], medium: [296, 0.5], expanded: [408, 0.65] };
 
 // Electron's workArea uses device-independent coordinates and excludes the taskbar.
 // size is "minimal", "compact", "medium" or "expanded"; true/false mean expanded/compact.
