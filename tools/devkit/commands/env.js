@@ -8,7 +8,25 @@ const path = require("path");
 const { ArgParser, UsageError } = require("../core/args");
 const { pyRepr, pyJsonStringify } = require("../core/py");
 
-function parseEnvText(text, pathLabel) {
+// In required-key mode, accept single-line dotenv values and distinguish
+// a comment from a supplied value. Do not expand or execute anything.
+function requiredValue(value, pathLabel, number) {
+  if (value.startsWith('"') || value.startsWith("'")) {
+    const quote = value[0];
+    let i = 1;
+    for (; i < value.length; i++) {
+      if (quote === '"' && value[i] === "\\") { i++; continue; }
+      if (value[i] === quote) break;
+    }
+    if (i >= value.length || !/^\s*(?:#.*)?$/.test(value.slice(i + 1))) {
+      throw new Error(`${pathLabel}: ${number} 行目の引用符が不正、または複数行の値です`);
+    }
+    return value.slice(1, i);
+  }
+  return value.split("#", 1)[0].trim();
+}
+
+function parseEnvText(text, pathLabel, checkRequired = false) {
   const values = new Map();
   const linesByKey = new Map();
   const lines = text.split(/\r\n|\r|\n/);
@@ -19,11 +37,13 @@ function parseEnvText(text, pathLabel) {
     if (line.startsWith("export ")) line = line.slice("export ".length);
     const eq = line.indexOf("=");
     const key = (eq === -1 ? line : line.slice(0, eq)).trim();
-    if (eq === -1 || !key || /\s/.test(key)) {
+    if (eq === -1 || !key || /\s/.test(key) || (checkRequired && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key))) {
       throw new Error(`${pathLabel}: ${number} 行目が KEY=VALUE 形式ではありません`);
     }
     let value = line.slice(eq + 1).trim();
-    if (
+    if (checkRequired) {
+      value = requiredValue(value, pathLabel, number);
+    } else if (
       value.length >= 2 &&
       (value[0] === '"' || value[0] === "'") &&
       value[value.length - 1] === value[0]
@@ -48,7 +68,7 @@ const STRERROR = {
   ENOTDIR: "Not a directory",
 };
 
-function readInput(pathLabel, cwd) {
+function readInput(pathLabel, cwd, checkRequired = false) {
   let buffer;
   try {
     buffer = fs.readFileSync(path.resolve(cwd, pathLabel));
@@ -63,7 +83,7 @@ function readInput(pathLabel, cwd) {
   }
   if (text.startsWith("\uFEFF")) text = text.slice(1); // utf-8-sig
   try {
-    return parseEnvText(text, pathLabel);
+    return parseEnvText(text, pathLabel, checkRequired);
   } catch (error) {
     throw new UsageError(error.message);
   }
@@ -100,6 +120,16 @@ function compare(a, b, duplicatesA, duplicatesB, showValues) {
   };
 }
 
+function checkRequiredKeys(a, b) {
+  const required = [...a.values.keys()].sort();
+  return {
+    missing: required.filter((key) => !b.values.has(key)).map((key) => ({ key })),
+    empty: required.filter((key) => b.values.has(key) && !b.values.get(key).trim()).map((key) => ({ key })),
+    duplicates_a: a.duplicates,
+    duplicates_b: b.duplicates,
+  };
+}
+
 function formatValue(entry) {
   if (entry.empty) return " (空)";
   if ("value" in entry) return ` = ${pyRepr(entry.value)}`;
@@ -108,6 +138,8 @@ function formatValue(entry) {
 
 function printReport(result, io) {
   const labels = {
+    missing: "B にない必須キー",
+    empty: "B の空の必須キー",
     only_in_a: "A にだけあるキー",
     only_in_b: "B にだけあるキー",
     different: "値が違うキー",
@@ -128,7 +160,7 @@ function printReport(result, io) {
       } else if ("lines" in entry) {
         suffix = ` (${entry.lines.join(", ")} 行目)`;
       } else {
-        suffix = formatValue(entry);
+        suffix = (group === "missing" || group === "empty") ? "" : formatValue(entry);
       }
       io.out(`  ${entry.key}${suffix}\n`);
     }
@@ -138,25 +170,30 @@ function printReport(result, io) {
 function run(argv, io) {
   const parser = new ArgParser({
     prog: "devkit env",
-    usage: "devkit env [--show-values] [--json] ファイルA ファイルB",
+    usage: "devkit env [--show-values | --check-required] [--json] ファイルA ファイルB",
     description: "Compare two .env files. Values are hidden by default to keep secrets out of CI logs.",
   });
   parser.addFlag("--show-values", { key: "show_values", help: "差分に値を表示する" });
+  parser.addFlag("--check-required", { key: "check_required", help: "A の全キーが B に非空であるか検査する（値は出力しない）" });
   parser.addFlag("--json", { key: "json", help: "JSON 形式で出力する" });
   parser.addPositional("file_a", { metavar: "ファイルA" });
   parser.addPositional("file_b", { metavar: "ファイルB" });
   const args = parser.parse(argv);
 
-  const a = readInput(args.file_a, io.cwd);
-  const b = readInput(args.file_b, io.cwd);
-  const result = compare(a.values, b.values, a.duplicates, b.duplicates, args.show_values);
+  if (args.check_required && args.show_values) {
+    throw new UsageError("--check-required と --show-values は併用できません");
+  }
+  const a = readInput(args.file_a, io.cwd, args.check_required);
+  const b = readInput(args.file_b, io.cwd, args.check_required);
+  const result = args.check_required ? checkRequiredKeys(a, b)
+    : compare(a.values, b.values, a.duplicates, b.duplicates, args.show_values);
   const hasDifferences = Object.values(result).some((entries) => entries.length > 0);
   if (args.json) {
     io.out(pyJsonStringify(result, 2) + "\n");
   } else if (hasDifferences) {
     printReport(result, io);
   } else {
-    io.out("差分なし\n");
+    io.out(args.check_required ? "必須キーの不足・空値・重複なし\n" : "差分なし\n");
   }
   return hasDifferences ? 1 : 0;
 }
@@ -164,7 +201,7 @@ function run(argv, io) {
 module.exports = {
   name: "env",
   help: ".env ファイル同士を比較する（値は既定で隠す）",
-  usage: "devkit env [--show-values] [--json] ファイルA ファイルB",
+  usage: "devkit env [--show-values | --check-required] [--json] ファイルA ファイルB",
   example: "devkit env .env .env.example",
   run,
 };

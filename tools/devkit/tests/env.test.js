@@ -126,3 +126,51 @@ test("missing arguments", () => {
   assert.equal(result.status, 2);
   assert.ok(result.stderr.includes("ファイルA"));
 });
+
+test("required keys: placeholders do not have to match actual values, extra keys are allowed", (t) => {
+  const { run, a, b } = setup(t);
+  const template = "\uFEFFTOKEN=\r\nHOST=example.invalid\r\n";
+  const actual = "export TOKEN=private-secret\r\nHOST=production.invalid\r\nEXTRA=value\r\n";
+  const result = run(template, actual, "--check-required", "--json");
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { missing: [], empty: [], duplicates_a: [], duplicates_b: [] });
+  assert.equal(fs.readFileSync(a, "utf8"), template);
+  assert.equal(fs.readFileSync(b, "utf8"), actual);
+  assert.ok(!result.stdout.includes("private-secret"));
+  assert.equal(run(template, actual).status, 1); // comparison still checks differences
+});
+
+test("required keys: missing, blank and comment-only values plus duplicates are separate", (t) => {
+  const { run } = setup(t);
+  const template = "MISSING=placeholder\nEMPTY=\nQUOTED=\nCOMMENT=\nSPACE=\nVALID=\nVALID=\n";
+  const actual = 'EMPTY=\nQUOTED="" # not supplied\nCOMMENT= # not supplied\nSPACE="   "\nVALID="private#secret" # filled\nEXTRA=first\nEXTRA=second\n';
+  const result = run(template, actual, "--check-required", "--json");
+  assert.equal(result.status, 1, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    missing: [{ key: "MISSING" }],
+    empty: ["COMMENT", "EMPTY", "QUOTED", "SPACE"].map(key => ({ key })),
+    duplicates_a: [{ key: "VALID", lines: [6, 7] }],
+    duplicates_b: [{ key: "EXTRA", lines: [6, 7] }],
+  });
+  const report = run(template, actual, "--check-required");
+  assert.equal(report.status, 1);
+  assert.match(report.stdout, /B にない必須キー\n  MISSING/);
+  assert.match(report.stdout, /B の空の必須キー/);
+  for (const value of ["placeholder", "private#secret", "first", "second", "not supplied"]) {
+    assert.ok(!(result.stdout + result.stderr + report.stdout + report.stderr).includes(value));
+  }
+});
+
+test("required keys: no values printed even when requested, malformed or multiline values fail", (t) => {
+  const { run } = setup(t);
+  const conflict = run("KEY=\n", "KEY=private-secret\n", "--check-required", "--show-values");
+  assert.equal(conflict.status, 2);
+  assert.equal(conflict.stdout, "");
+  for (const actual of ['KEY="private-secret\n', 'KEY="private-secret" garbage\n', 'KEY="private-secret\nline"\n']) {
+    const result = run("KEY=\n", actual, "--check-required", "--json");
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /1 行目/);
+    assert.ok(!result.stderr.includes("private-secret"));
+  }
+});
