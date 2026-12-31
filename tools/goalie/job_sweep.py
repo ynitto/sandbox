@@ -61,7 +61,8 @@ def _candidate(hub: Path, box: Path, kind: str):
     guard = meta.get("intake_guard")
     if (meta.get("stage") != "candidate_generation" or not isinstance(guard, dict)
             or guard.get("hashes") != hashes or guard.get("shared") is not False
-            or any(key in meta for key in ("scope", "to", "handoff_target", "handoff_issued", "engine_run", "machine"))):
+            or any(key in meta for key in ("scope", "to", "handoff_target", "handoff_issued", "engine_run",
+                                             "machine", "approval_id", "attempt"))):
         return None, "未送信の自動生成依頼と確認できない"
     return {"id": job_id, "kind": kind, "sha": hashlib.sha256(raw).hexdigest(),
             "batch": hashlib.sha256(json.dumps(pending, sort_keys=True, ensure_ascii=False).encode()).hexdigest()}, ""
@@ -83,7 +84,7 @@ def replacement_inputs(hub: Path, pending: dict, kind: str):
     return items
 
 
-def withdraw_missing(hub: Path, box: Path, job_id: str, kind: str) -> bool:
+def withdraw_unsent(hub: Path, box: Path, job_id: str, kind: str) -> bool:
     """対象の台帳のロック中に呼ぶ。照合後に取得された依頼は動かさない。"""
     try:
         _path(box / ".claim.lock")
@@ -95,7 +96,7 @@ def withdraw_missing(hub: Path, box: Path, job_id: str, kind: str) -> bool:
             path = box / "pending" / f"{job_id}.md"
             marker = box / "held" / "missing" / path.name
             _path(marker)
-            target = box / "tmp" / f"{job_id}{runner.MISSING_WITHDRAWN_SUFFIX}"
+            target = box / "tmp" / f"{job_id}{runner.UNSENT_WITHDRAWN_SUFFIX}"
             _path(target)
             if target.exists():
                 return False

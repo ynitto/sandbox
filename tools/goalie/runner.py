@@ -978,9 +978,23 @@ POSTS_WAIT = {
 }
 
 
-def _pending_order(path: Path):
-    # 通常の依頼、投稿からの提案、印付け・振り分けの順にする。各群で古い順を保つ。
-    return path.stem.endswith(INTAKE_LABELS), path.stem.endswith(POST_BATCH_LABELS), path
+INTAKE_PRIORITY_WAIT = 3600  # 通常依頼が続いても 1 時間後には到着順に戻す。
+
+
+def _pending_order(path: Path, now: float):
+    if path.stem.endswith(INTAKE_LABELS):
+        try:
+            if now - path.stat().st_mtime < INTAKE_PRIORITY_WAIT:
+                return (2 if path.stem.endswith(POST_BATCH_LABELS) else 1), path
+            # 既に出典待ちなら、通常依頼の前で毎回全件を読み直さない。
+            marker = path.parent.parent / "held" / "missing" / path.name
+            if now - marker.stat().st_mtime < 60:
+                return 3, path
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return 3, path
+    return 0, path
 
 
 def pending_reasons(box: Path, hub: str | None = None, now: "float | None" = None, *, stop_on_ready=False) -> "list[tuple[str, str | None]]":
@@ -997,7 +1011,7 @@ def pending_reasons(box: Path, hub: str | None = None, now: "float | None" = Non
     holders = {row["destination"]: row["id"] + ("・承認待ち" if row["approval"] else "") for row in queue_blockers(box, hub, now)
                if row["destination"] is not None and not (is_today_job(row["id"]) and row["age"] >= JOB_STALE)}
     rows = []
-    for path in sorted(folder.glob("*.md"), key=_pending_order):
+    for path in sorted(folder.glob("*.md"), key=lambda p: _pending_order(p, now)):
         try:
             reason = _pending_reason(box, path, hub, now, holders)
             if stop_on_ready and reason is None:
@@ -1136,13 +1150,29 @@ def _expire_one(box: Path, path: Path, now: float, stale: float) -> None:
     clear_job_mark(box, path.stem, meta)
 
 
+class _PostScanRequired:
+    """走査前の受け箱にあった依頼だけを、その走査の結果と照合する。"""
+
+    def __init__(self, pending):
+        self.ids = {p.stem for p in pending if p.stem.endswith(INTAKE_LABELS)}
+
+
 def claim_next(box: Path, stale_sec: float = JOB_STALE, wall=time.time, dispatch_stale: float = DISPATCH_STALE,
                *, skip: "set[str] | None" = None, hub: str | None = None,
                lock_wait: float = CLAIM_LOCK_WAIT) -> "str | None":
     """中断した依頼、通常の依頼、印付け・振り分けの順に、宛先が空いている最も古い依頼を取る。"""
     ensure_box(box)
     with claim_lock(box, lock_wait):
-        return claim_available(box, stale_sec, wall(), dispatch_stale, skip or set(), hub)
+        result = claim_available(box, stale_sec, wall(), dispatch_stale, skip or set(), hub)
+    if not isinstance(result, _PostScanRequired):
+        return result
+    # 投稿はロック外で一度だけ読む。走査中の新着・他の next による取得・宛先の使用を再確認する。
+    # prepare_engine での送信前の照合には、この結果を流用しない。
+    import posts
+    snapshot = posts.guard_snapshot(box.parent)
+    with claim_lock(box, lock_wait):
+        return claim_available(box, stale_sec, wall(), dispatch_stale, skip or set(), hub,
+                               scanned=result.ids, snapshot=snapshot)
 
 
 def is_today_job(job_id: str) -> bool:
@@ -1161,7 +1191,8 @@ INTAKE_LABELS = ("-feed-draft", "-feed-triage", "-posts-mark", "-intake-mark")
 FEED_TRIAGE_LABEL = "-feed-triage"
 POSTS_MARK_LABELS = ("-posts-mark", "-intake-mark")
 POST_BATCH_LABELS = (*POSTS_MARK_LABELS, FEED_TRIAGE_LABEL)
-MISSING_WITHDRAWN_SUFFIX = ".missing-withdrawn.md"
+MISSING_WITHDRAWN_SUFFIX = ".missing-withdrawn.md"  # 更新前に退避して、まだ回収していない分
+UNSENT_WITHDRAWN_SUFFIX = ".unsent-withdrawn.md"
 OPERATOR_WITHDRAWN_SUFFIX = ".operator-withdrawn.md"
 
 
@@ -1261,12 +1292,11 @@ def posts_held(box: Path, job_id: str) -> bool:
 
 
 def posts_unsent(box: Path, job_id: str) -> bool:
-    if job_id.endswith(POST_BATCH_LABELS) and (box / "tmp" / f"{job_id}{MISSING_WITHDRAWN_SUFFIX}").is_file():
-        return True
     # 人が取り下げた自動バッチも、失敗回数を増やさず収集側で再生成する。
     return (any((box / "held" / reason / f"{job_id}.md").is_file() for reason in ("unguarded", "invalid"))
-            or job_id.endswith((*POSTS_MARK_LABELS, FEED_TRIAGE_LABEL))
-            and (box / "tmp" / f"{job_id}{OPERATOR_WITHDRAWN_SUFFIX}").is_file())
+            or job_id.endswith(POST_BATCH_LABELS)
+            and any((box / "tmp" / f"{job_id}{suffix}").is_file()
+                    for suffix in (OPERATOR_WITHDRAWN_SUFFIX, MISSING_WITHDRAWN_SUFFIX, UNSENT_WITHDRAWN_SUFFIX)))
 
 
 def posts_holds(box: Path):
@@ -1286,13 +1316,17 @@ def _hold_intake(box: Path, path: Path, reason: str) -> None:
     target.mkdir(mode=0o700, exist_ok=True)
     if reason in ("unknown", "missing"):
         # 結果不明なら排他と finish、単なる欠落なら同じ版の再照合のために本体を残す。
-        (target / path.name).touch(exist_ok=False)
+        marker = target / path.name
+        if reason == "missing" and marker.is_file() and not marker.is_symlink():
+            os.utime(marker, None)
+        else:
+            marker.touch(exist_ok=False)
     else:
         os.replace(path, target / path.name)
 
 
-def _posts_ready(box: Path, path: Path, meta: dict) -> bool:
-    verdict = _posts_status(box, meta, path.stem)
+def _posts_ready(box: Path, path: Path, meta: dict, *, snapshot=None) -> bool:
+    verdict = _posts_status(box, meta, path.stem, snapshot=snapshot)
     if path.parent.name == "pending" and path.stem.endswith(INTAKE_LABELS) and "intake_guard" in meta:
         try:
             if verdict == "missing":
@@ -1387,7 +1421,7 @@ def _review_intake(box: Path, now: float, stale_sec: float, dispatch_stale: floa
 
 
 def claim_available(box: Path, stale_sec: float, now: float, dispatch_stale: float,
-                    skip: set[str], hub: str | None) -> "str | None":
+                    skip: set[str], hub: str | None, *, scanned=None, snapshot=None) -> str | _PostScanRequired | None:
     hub = norm(hub or box.parent)
     _review_intake(box, now, stale_sec, dispatch_stale)
     expire_dispatched(box, now, dispatch_stale)
@@ -1434,7 +1468,8 @@ def claim_available(box: Path, stale_sec: float, now: float, dispatch_stale: flo
         except FileNotFoundError:
             continue
     busy = busy_targets(box, hub, ignore=ignore_busy)
-    for path in sorted((box / "pending").glob("*.md"), key=_pending_order):
+    pending = sorted((box / "pending").glob("*.md"), key=lambda p: _pending_order(p, now))
+    for path in pending:
         if path.stem in skip:
             continue
         if (box / "results" / path.name).exists():
@@ -1472,7 +1507,13 @@ def claim_available(box: Path, stale_sec: float, now: float, dispatch_stale: flo
             continue                        # 一覧か振り分けが止まっている。消さずに残し、再開したら取る
         if path.stem.endswith(POSTS_MARK_LABELS) and _marks_split(box):
             continue                        # 新旧の印台帳が併存。整理するまで消さずに残す
-        if not _posts_ready(box, path, meta):
+        intake = path.stem.endswith(INTAKE_LABELS) and "intake_guard" in meta
+        if intake:
+            if scanned is None:
+                return _PostScanRequired(pending)
+            if path.stem not in scanned:
+                continue
+        if not _posts_ready(box, path, meta, snapshot=snapshot if intake else None):
             continue
         target = box / "running" / path.name
         try:
