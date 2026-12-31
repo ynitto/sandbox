@@ -2,7 +2,7 @@
 name: obsidian-use
 description: "「Obsidianのノートを作って」「.baseでフィルターを設定して」「キャンバスを作って」「このURLをObsidianのノートに変換して」「PDFをMarkdownに変換して」などのボルトのノート操作・変換と、フックの OBSIDIAN NOTE によるメモで発動する。"
 metadata:
-  version: "1.5.6"
+  version: "1.5.7"
   tier: domain
   category: knowledge-management
   tags:

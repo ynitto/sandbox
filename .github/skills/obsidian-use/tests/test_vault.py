@@ -390,6 +390,32 @@ class LinksTest(VaultTestBase):
         self.assertEqual(code, 1)
 
 
+class BlockScalarTest(VaultTestBase):
+    def test_append_keeps_block_values(self):
+        path = self.vault_dir / "llm-wiki/knowledge/題.md"
+        # rows は共通パーサーが読めない形。それでもブロック値は失わない
+        for extra in ("", "rows:\n  - name: x\n    url: y\n"):
+            with self.subTest(extra=extra):
+                path.write_text("---\ntitle: 題\ntype: concept\nsummary: |-\n  一行目\n\n  tags: 二行目\n"
+                                f"note: >\n  畳む\n  行\ntags: [既存]\n{extra}---\n\n元の本文\n", encoding="utf-8")
+                for _ in range(2):   # 書き直したものを読み直しても変わらない
+                    vault.write_note(self.cfg, "knowledge", "題", "足す本文", tags=["追加"])
+                    meta, body = vault.parse_frontmatter(path.read_text(encoding="utf-8"))
+                    self.assertEqual(meta["summary"], "一行目\n\ntags: 二行目")
+                    self.assertEqual(meta["note"], "畳む 行\n")
+                    self.assertEqual(meta["tags"], ["既存", "追加"])
+                    self.assertIn("元の本文", body)
+
+    def test_multiline_value_stays_quoted(self):
+        path, _ = vault.write_note(self.cfg, "knowledge", "題", "本文", summary="一行目\n二行目")
+        self.assertEqual(vault.parse_frontmatter(path.read_text(encoding="utf-8"))[0]["summary"], "一行目\n二行目")
+
+    def test_note_list_shows_block_summary_on_one_line(self):
+        folder = self.vault_dir / "llm-wiki/knowledge"
+        (folder / "題.md").write_text("---\ntitle: 題\nsummary: |\n  一行目\n  二行目\n---\n", encoding="utf-8")
+        self.assertEqual(vault.list_notes(folder)[0]["line"], "一行目 二行目")
+
+
 class IngestedTest(VaultTestBase):
     def test_ingested_matches_sources_loosely(self):
         code, _ = self.run_main("note", "--title", "注意機構", "--body", "本文", "--sources", "https://arxiv.org/abs/1706.03762/")

@@ -157,6 +157,18 @@ class VaultKindTest(unittest.TestCase):
                          [{"title": "旧ノート", "kind": None, "summary": "元の要約",
                            "path": str(self.legacy), "score": None}])
 
+    def test_unreadable_note_is_skipped_with_warning(self):
+        (self.wiki / "knowledge/壊れ.md").write_text("---\ntitle: 壊れ\n???\n---\n本文\n", encoding="utf-8")
+        (self.wiki / "knowledge/文字化け.md").write_bytes("---\ntitle: 化け\n---\n".encode("cp932") + "本文".encode())
+        for args, skipped in ((("list",), "文字化け.md"), (("search", "--query", "本文"), "壊れ.md")):
+            with self.subTest(args=args):
+                proc = subprocess.run([sys.executable, str(STORE), "--backend", "obsidian", *args], env=self.env,
+                                      capture_output=True, encoding="utf-8")
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn("旧ノート", [note["title"] for note in json.loads(proc.stdout)])
+                self.assertIn("読めないノートを飛ばしました", proc.stderr)
+                self.assertIn(skipped, proc.stderr)
+
     def test_contract_links_fall_back_when_label_is_missing(self):
         spec = importlib.util.spec_from_file_location("knowledge_test_vault", VAULT)
         vault = importlib.util.module_from_spec(spec)

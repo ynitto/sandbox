@@ -25,6 +25,7 @@ BLOCK = re.compile(r"([|>])(?:[1-9][+-]?|[+-][1-9]?)?")
 KEY = re.compile(r"""^([\w.-]+|"(?:\\.|[^"\\])*"|'(?:''|[^'])*'):(?:[ \t]+(.*)|$)""")
 # 表の中では区切りを \| と書く（[[題\|表示名]]）。この \ は題に含めない。
 LINK = re.compile(r"\[\[([^\]|#]+?)(?:#[^\]]*|\\?\|[^\]]*)?\]\]")
+CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)   # コードの中の [[ ]] はリンクではない（vault.py と同じ）
 
 
 class ValidationError(ValueError):
@@ -440,7 +441,7 @@ def link_title(value):
 
 
 def outgoing(note):
-    return list(dict.fromkeys(filter(None, (link_title(match) for match in LINK.findall(note["body"])))))
+    return list(dict.fromkeys(filter(None, (link_title(match) for match in LINK.findall(CODE.sub("", note["body"]))))))
 
 
 def folder_links(notes, title):
@@ -529,6 +530,8 @@ def vault_call(command, operation, *, parse_json=True):
     if result.returncode:
         error = ValidationError if result.returncode == 2 else RuntimeError
         raise error(f"vault.py {operation} が失敗しました: {(result.stderr or result.stdout).strip()}")
+    if result.stderr:   # 「読めないノートを飛ばしました」などの知らせを捨てない
+        print(result.stderr.strip(), file=sys.stderr)
     if parse_json:
         try:
             return json.loads(result.stdout)
@@ -587,9 +590,10 @@ def delegate(args):
             path = Path(name)
             if not path.is_file():
                 continue
-            hit = summary_result(read_note(path), None)
-            hit["title"] = hit["title"] or path.stem
-            hits.append(hit)
+            for note in readable_notes([path])[0]:
+                hit = summary_result(note, None)
+                hit["title"] = hit["title"] or path.stem
+                hits.append(hit)
         return hits
     if args.command == "links":
         return {key: data[key] for key in ("outgoing", "backlinks", "broken")}
