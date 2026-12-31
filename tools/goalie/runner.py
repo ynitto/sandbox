@@ -1583,7 +1583,8 @@ class FinishLockError(RuntimeError):
 
 
 def finish(box: Path, job_id: str, status: str, report: str, state: str = "running", token: str = "",
-           *, artifacts: list[str] | None = None, from_steps: bool = False) -> bool:
+           *, artifacts: list[str] | None = None, from_steps: bool = False,
+           dispatch_failure: bool = False, dispatch_ticket: str = "") -> bool:
     try:
         meta, _ = split_meta((box / state / f"{job_id}.md").read_text(encoding="utf-8", errors="replace"), strict=True)
     except FileNotFoundError:
@@ -1599,17 +1600,20 @@ def finish(box: Path, job_id: str, status: str, report: str, state: str = "runni
         raise ValueError(f"{job_id} は 1 手ずつ渡す依頼です。いまは {steps['at']}/{len(STEP_NAMES)} 手目です。"
                          f"step --id {job_id} --at {steps['at']} を実行して続けます（やめるときは --status failed）")
     if from_steps or not steps_path(box, job_id).exists():
-        return _write_result(box, job_id, status, report, state, artifacts=artifacts)
+        return _write_result(box, job_id, status, report, state, artifacts=artifacts,
+                             dispatch_failure=dispatch_failure, dispatch_ticket=dispatch_ticket)
     # 1 手ずつの依頼の取消・終了は、手の報告と同じ排他の中で書く（記録の報告と並んでも、先に確定した方だけが効く）。
     try:
         with step_job_lock(box, job_id):
-            return _write_result(box, job_id, status, report, state, artifacts=artifacts)
+            return _write_result(box, job_id, status, report, state, artifacts=artifacts,
+                                 dispatch_failure=dispatch_failure, dispatch_ticket=dispatch_ticket)
     except TimeoutError as error:
         raise FinishLockError(f"{error}。少し待ってからやり直します") from None
 
 
 def _write_result(box: Path, job_id: str, status: str | None, report: str, state: str = "running",
-                  *, artifacts: list[str] | None = None, engine_entry: dict | None = None) -> bool:
+                  *, artifacts: list[str] | None = None, engine_entry: dict | None = None,
+                  dispatch_failure: bool = False, dispatch_ticket: str = "") -> bool:
     """結果を書いて依頼を済みへ移す。status が None の場合は確定済みの結果で完了処理だけを行う。"""
     running = box / state / f"{job_id}.md"
     if not running.exists():
@@ -1632,6 +1636,13 @@ def _write_result(box: Path, job_id: str, status: str | None, report: str, state
             return False
         if status is None:
             return False
+        if dispatch_failure:
+            # cmd_start also holds .finish.lock. Recheck here, not before
+            # acquiring the lock: the worker may start while the hub reports.
+            if job_meta(box, state, job_id).get("worker_started") is True:
+                raise ValueError("作業セッションは既に開始されています。起動失敗として終了せず、OK と報告してください")
+            if dispatch_ticket:
+                _stamp(box, state, job_id, "dispatch", dispatch_ticket)
         paths = declared_artifacts(artifacts or [])
         manifest = artifact_manifest(box, job_id)
         tmp = box / "tmp" / f"{job_id}.result.md"
@@ -4040,8 +4051,12 @@ def cmd_dispatched(args: argparse.Namespace) -> int:
 
     if args.failed is not None:
         if running.exists():
-            if not finish(box, args.id, "failed", f"振り先でセッションを起こせませんでした: {args.failed}",
-                          token=args.token):
+            try:
+                if not finish(box, args.id, "failed", f"振り先でセッションを起こせませんでした: {args.failed}",
+                              token=args.token, dispatch_failure=True):
+                    return EXIT_USAGE
+            except ValueError as error:
+                print(error, file=sys.stderr)
                 return EXIT_USAGE
         elif target.exists():
             print(f"{args.id} は既に振り先に引き渡されています", file=sys.stderr)
@@ -4232,9 +4247,12 @@ def _apply_dispatch(box: Path, job_id: str, work_dir: Path, token: str, ticket: 
     def apply(parsed: dict) -> dict:
         if parsed["status"] == "failed":
             if running.exists():
-                _stamp(box, "running", job_id, "dispatch", ticket)
-                if not finish(box, job_id, "failed", f"振り先でセッションを起こせませんでした: {parsed['why']}", token=token):
-                    raise report_ticket.Refused("invalid", f"{job_id} の失敗を記録できませんでした")
+                try:
+                    if not finish(box, job_id, "failed", f"振り先でセッションを起こせませんでした: {parsed['why']}",
+                                  token=token, dispatch_failure=True, dispatch_ticket=ticket):
+                        raise report_ticket.Refused("invalid", f"{job_id} の失敗を記録できませんでした")
+                except ValueError as error:
+                    raise report_ticket.Refused("invalid", str(error)) from None
                 return {"status": "failed", "message": f"{job_id} は振れなかったと記録しました。"}
             if target.exists():
                 raise report_ticket.Refused("invalid", f"{job_id} は既に振り先に引き渡されています")

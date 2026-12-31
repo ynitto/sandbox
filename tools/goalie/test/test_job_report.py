@@ -410,6 +410,48 @@ class ReportTest(unittest.TestCase):
         self.assertTrue((self.box / "dispatched" / f"{job_id}.md").exists())
         self.assertFalse((self.box / "results" / f"{job_id}.md").exists())
 
+    def test_dispatch_explicit_failure_does_not_end_started_worker(self):
+        job_id = job.submit(self.box, "ハブで作業する", stage="candidate_generation")
+        dispatch, _finish = TICKET.findall(call("next", "--dir", str(self.hub))[1])
+        self.assertEqual(call("start", "--dir", str(self.hub), "--id", job_id)[0], 0)
+        self.answer(job_id, dispatch, "FAILED\n応答がありません\n")
+        code, out, _ = self.send(dispatch)
+        self.assertEqual(code, job.EXIT_USAGE)
+        self.assertIn("既に開始", out)
+        self.assertIsNone(self.receipt(dispatch))
+        self.assertTrue((self.box / "running" / f"{job_id}.md").exists())
+        self.assertFalse((self.box / "results" / f"{job_id}.md").exists())
+        self.assertNotIn("dispatch", job.job_meta(self.box, "running", job_id).get("applied", {}))
+        self.answer(job_id, dispatch, "OK\n")
+        self.assertEqual(self.send(dispatch)[0], 0)
+        self.assertTrue((self.box / "dispatched" / f"{job_id}.md").exists())
+
+    def test_dispatch_failure_rechecks_worker_at_result_write(self):
+        job_id = job.submit(self.box, "ハブで作業する", stage="candidate_generation")
+        dispatch, _finish = TICKET.findall(call("next", "--dir", str(self.hub))[1])
+        self.answer(job_id, dispatch, "FAILED\n応答がありません\n")
+        original = job._write_result
+
+        def start_before_write(*args, **kwargs):
+            self.assertEqual(call("start", "--dir", str(self.hub), "--id", job_id)[0], 0)
+            return original(*args, **kwargs)
+
+        with patch.object(job, "_write_result", side_effect=start_before_write):
+            self.assertEqual(self.send(dispatch)[0], job.EXIT_USAGE)
+        self.assertTrue(job.job_meta(self.box, "running", job_id)["worker_started"])
+        self.assertFalse((self.box / "results" / f"{job_id}.md").exists())
+        self.assertIsNone(self.receipt(dispatch))
+
+    def test_legacy_dispatch_failed_does_not_end_started_worker(self):
+        job_id = job.submit(self.box, "ハブで作業する", stage="candidate_generation")
+        call("next", "--dir", str(self.hub))
+        self.assertEqual(call("start", "--dir", str(self.hub), "--id", job_id)[0], 0)
+        code, _, err = call("dispatched", "--dir", str(self.hub), "--id", job_id, "--failed", "応答がありません")
+        self.assertEqual(code, job.EXIT_USAGE)
+        self.assertIn("既に開始", err)
+        self.assertTrue((self.box / "running" / f"{job_id}.md").exists())
+        self.assertFalse((self.box / "results" / f"{job_id}.md").exists())
+
     # ---- 4. 通しの流れ
 
     def test_steps_destination_reports_the_dispatch_and_keeps_step(self):
