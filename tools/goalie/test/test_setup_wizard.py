@@ -1773,14 +1773,15 @@ class SetupWizardTests(unittest.TestCase):
 
     def test_posts_marking_is_opt_in(self):
         policy = self.make_workspace_hub()
-        before = policy.read_bytes()
+        before = json.loads(policy.read_text(encoding="utf-8"))
         output = self.invoke("--feed", "off")
         self.assertIn(f"確認画面の {system_setup.item('posts_me')} で本人の呼び名を指定すると動きます", output)
         self.assertIn(f"確認画面の {system_setup.item('posts_public')}・{system_setup.item('posts_private')} で指定する",
                       output)
         self.assertEqual(sorted(path.name for path in self.dag.parent.glob("*.yaml")), ["agent-batch.yaml", "agent-cycle.yaml"])
         self.assertNotIn("posts", json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8")))
-        self.assertEqual(policy.read_bytes(), before)
+        self.assertEqual(json.loads(policy.read_text(encoding="utf-8")),
+                         {**before, "tools": {"allow": ["create_session"]}})
 
     def test_posts_mark_and_collector_are_configured(self):
         self.install_files("--root-dir", self.root)
@@ -1817,7 +1818,8 @@ class SetupWizardTests(unittest.TestCase):
         data["discovery"].pop("enabled")
         data["discovery"].pop("collectors")
         original.get("discovery", {}).pop("enabled", None)
-        self.assertEqual(data, {**original, "discovery": {**original.get("discovery", {})}})
+        self.assertEqual(data, {**original, "discovery": {**original.get("discovery", {})},
+                                "tools": {"allow": ["create_session"]}})   # 作業セッションの作成は既定で足す
 
         # 共有の上限は本人が明示して登録する（ウィザードは自動で足さない）。
         self.register_sources()
@@ -2130,7 +2132,8 @@ class SetupWizardTests(unittest.TestCase):
         output = self.invoke("--feed", "off")
         self.assertIn("ハブをワークスペースにしました", output)
         self.assertTrue(system_setup.is_workspace(self.hub))
-        self.assertEqual(json.loads((self.hub / "policy.json").read_text(encoding="utf-8")), {"custom": 1})
+        self.assertEqual(json.loads((self.hub / "policy.json").read_text(encoding="utf-8")),
+                         {"custom": 1, "tools": {"allow": ["create_session"]}})
         config = json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8"))
         self.assertEqual(config["harvest"], {})
         self.assertFalse(self.harvest.exists())
@@ -2397,7 +2400,8 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(payload["request_id"], "setup-wizard-test")
         self.assertEqual(payload["target"], "hub")
         original_hub_policy["discovery"]["routine_dir"] = str(routines)
-        self.assertEqual(json.loads(hub_policy.read_text(encoding="utf-8")), original_hub_policy)
+        self.assertEqual(json.loads(hub_policy.read_text(encoding="utf-8")),
+                         {**original_hub_policy, "tools": {"allow": ["create_session"]}})
         del original_hub_policy["discovery"]["routine_dir"]
         hub_policy.write_text(json.dumps(original_hub_policy), encoding="utf-8")
         before = self.snapshot()
