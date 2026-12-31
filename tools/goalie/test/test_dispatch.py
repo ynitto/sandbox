@@ -283,6 +283,9 @@ class DispatchTest(Base):
         a1 = self.submit(self.a, "振る")
         text = self.next()
         dispatch, worker = text.split("--- 渡す依頼 ---\n", 1)
+        # 作業セッションは複製ではなく宛先フォルダそのもので起こす。指示はハブ側にだけ出す。
+        self.assertIn("workspace_type に branch を指定し", dispatch)
+        self.assertNotIn("workspace_type", worker)
         self.assertIn(f"依頼 {plain} は、このセッションでは実行しません。ローカルフォルダ {self.hub}", dispatch)
         self.assertIn("別のエージェントセッション", dispatch)
         self.assertIn("report --dir", dispatch)
