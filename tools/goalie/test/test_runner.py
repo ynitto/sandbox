@@ -149,6 +149,20 @@ class BoxTest(unittest.TestCase):
         self.assertEqual((self.box / "results" / f"{old}.md").read_text(encoding="utf-8"), "status: ok\n\n確認済み")
         self.assertTrue((self.box / "done" / f"{old}.md").exists())
 
+    def test_ordinary_request_does_not_scan_pending_mark_or_triage(self):
+        guard = dict(identities=["x"], hashes={"x": "old"}, visibility="public", shared=False)
+        pending = [job.submit(self.box, "batch", label, intake_guard=guard)
+                   for label in ("posts-mark", "feed-triage", "feed-draft")]
+        other = job.submit(self.box, "other")
+        with patch("posts.guard", side_effect=AssertionError("集約を先に走査しない")):
+            self.assertEqual(job.waiting_lines(self.box), [])
+            self.assertEqual(job.claim_next(self.box), other)
+        self.assertTrue(all((self.box / "pending" / f"{name}.md").is_file() for name in pending))
+        self.assertTrue(job.finish(self.box, other, "ok", "done"))
+        with patch("posts.guard", return_value="missing") as check, patch.object(job, "_feed_triage_active", return_value=True):
+            self.assertIsNone(job.claim_next(self.box))
+            self.assertEqual(check.call_count, 3)
+
     def test_intake_missing_does_not_block_next_job(self):
         check = dict(identities=["x"], hashes={}, visibility="public", shared=False)
         held = job.submit(self.box, "hold", intake_guard=check)
@@ -261,6 +275,20 @@ class BoxTest(unittest.TestCase):
         self.assertEqual(job.claim_next(self.box, stale_sec=600, wall=lambda: 1700.0), job_id)
         # 出し直した直後は、また取りかかり中として扱う
         self.assertIsNone(job.claim_next(self.box, stale_sec=600, wall=lambda: 1800.0))
+
+    def test_wait_skips_repeated_scan_but_checks_new_requests_and_retries(self):
+        guard = dict(identities=["x"], hashes={"x": "old"}, visibility="public", shared=False)
+        batch = job.submit(self.box, "batch", "posts-mark", intake_guard=guard)
+        ids = []
+        fake = FakeClock(lambda now: ids.append(job.submit(self.box, "other")) if now == 3 else None)
+        with patch("posts.guard", return_value="missing") as check:
+            got, _ = job.wait_claim(self.box, until=100, chunk=100, poll=1, wall=fake.clock, sleep=fake.sleep)
+            self.assertEqual((got, fake.now), (ids[0], 3))
+            check.assert_called_once()
+        self.assertTrue(job.finish(self.box, got, "ok", "done"))
+        with patch("posts.guard", side_effect=["missing", "ok"]):
+            got, _ = job.wait_claim(self.box, until=100, chunk=100, poll=1, wall=fake.clock, sleep=fake.sleep)
+        self.assertEqual((got, fake.now), (batch, 63))
 
     def test_wait_claim_waits_in_chunks_until_the_deadline(self):
         job.ensure_box(self.box)

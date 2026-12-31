@@ -125,6 +125,19 @@ class PostsMarkTests(unittest.TestCase):
         self.assertFalse(posts_mark.load_ledger(self.hub)["attempts"])
         self.assertTrue(runner.posts_unsent(self.box, old))
 
+    def test_missing_hold_does_not_block_new_posts(self):
+        source = self.post()
+        job = self.run_batch()["submitted"]["job_id"]
+        source.rename(source.with_suffix(".offline"))
+        self.assertIsNone(runner.claim_next(self.box))
+        self.post("next")
+        result = self.run_batch()
+        self.assertEqual(result["collected"]["state"], "unsent")
+        self.assertTrue(runner.posts_unsent(self.box, job))
+        self.assertEqual([i["identity"] for i in self.pending()["items"]], ["teams:general:next"])
+        self.assertFalse(posts_mark.load_ledger(self.hub)["attempts"])
+        self.assertEqual(runner.claim_next(self.box), result["submitted"]["job_id"])
+
     def test_missing_holds_even_after_timeout(self):
         source = self.post()
         self.run_batch()

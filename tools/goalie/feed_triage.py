@@ -166,14 +166,14 @@ class _Lock:
 
 # ---------------------------------------------------------------- 判定に出す出来事
 
-def candidates(hub: Path, ledger: dict, now: dt.datetime, limit: int) -> list[dict]:
+def candidates(hub: Path, ledger: dict, now: dt.datetime, limit: int, *, items=None) -> list[dict]:
     """未完了の出来事のうち、判定がまだか、版が変わって MIN_REJUDGE 秒たったもの。判定がまだの方を先に。"""
     import feed_events as fe
     import feed_levels as fl
     digest = fl.rule_digest(fl.load_settings(hub))
     state = fe.load(hub)
     events = state.get("events", {})
-    scanned = {item["identity"]: item for item in posts.model_items(hub)}
+    scanned = {item["identity"]: item for item in (posts.model_items(hub) if items is None else items)}
     rows = []
     for event_id, event in events.items():
         if event.get("status") != fe.OPEN:
@@ -369,8 +369,18 @@ def collect(hub: Path, ledger: dict, now: dt.datetime) -> dict:
             return {"state": "unsent", "batch_id": pending["batch_id"]}
     parsed = _result(box, pending["job_id"])
     if parsed is None:
-        age = now.timestamp() - (_parse(pending["submitted_at"]) or now - dt.timedelta(seconds=PENDING_STALE + 1)).timestamp()
-        if not _job_alive(box, pending["job_id"]) or (age > PENDING_STALE and not runner.posts_held(box, pending["job_id"])):
+        job_id = pending["job_id"]
+        submitted = _parse(pending["submitted_at"])
+        overdue = submitted is not None and now.timestamp() - submitted.timestamp() > PENDING_STALE
+        alive = _job_alive(box, job_id)
+        held = alive and overdue and runner.posts_held(box, job_id)
+        if held and (box / "pending" / f"{job_id}.md").is_file():
+            # 出典待ちのまま未送信なら、同じバッチのほかの出来事を巻き込まず選び直す。
+            import job_sweep
+            if job_sweep.withdraw_missing(hub, box, job_id, LABEL):
+                ledger["pending"] = None
+                return {"state": "unsent", "batch_id": pending["batch_id"]}
+        if not alive or (overdue and not held):
             waiting = box / "pending" / f"{pending['job_id']}.md"
             if waiting.is_file():
                 try:
@@ -408,13 +418,20 @@ def collect(hub: Path, ledger: dict, now: dt.datetime) -> dict:
 
 
 def submit(hub: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int, per_day: int) -> dict:
-    if ledger.get("pending"):
-        return {"state": "busy"}
+    pending = ledger.get("pending")
     today = now.date().isoformat()
     room = per_day - int(ledger["daily"].get(today, 0))
     if room <= 0:
-        return {"state": "capped"}
-    events = candidates(hub, ledger, now, min(limit, room))
+        return {"state": "busy" if pending else "capped"}
+    items = None
+    if pending:
+        import job_sweep
+        items = job_sweep.replacement_inputs(hub, pending, LABEL)
+        if not items:
+            return {"state": "busy"}
+    events = candidates(hub, ledger, now, min(limit, room), items=items)
+    if pending and (not events or not job_sweep.withdraw_missing(hub, runner.box_of(hub), pending["job_id"], LABEL)):
+        return {"state": "busy"}
     if not events:
         return {"state": "empty"}
     digest = hashlib.sha256("\n".join(e["event"] + e["input_digest"] for e in events).encode()).hexdigest()[:10]
@@ -447,6 +464,8 @@ def run(hub: Path, me: list[str] | None = None, limit: int = MAX_EVENTS, per_day
         ledger = load_ledger(hub)
         collected = collect(hub, ledger, now)
         submitted = submit(hub, ledger, now, me or [], limit, per_day)
+        if collected["state"] == "waiting" and submitted["state"] == "submitted":
+            collected["state"] = "unsent"
         save_ledger(hub, ledger)
     return {"collected": collected, "submitted": submitted}
 
@@ -458,6 +477,8 @@ def describe(result: dict) -> str:
         out.append(f"{c['batch_id']}: {c['events']} 件の出来事を要約・振り分けた")
     elif c["state"] == "waiting":
         out.append(f"{c['batch_id']}: 結果待ち（{c['job_id']}）")
+    elif c["state"] == "unsent":
+        out.append(f"{c['batch_id']}: 未送信の依頼を取り下げ、現在の投稿から選び直します")
     elif c["state"] in ("failed", "invalid", "expired"):
         out.append(f"{c['batch_id']}: 判定できなかった（{c.get('reason') or c['state']}）。次の回に出し直します")
     if s["state"] == "submitted":

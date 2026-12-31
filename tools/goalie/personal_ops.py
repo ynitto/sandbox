@@ -668,6 +668,9 @@ def print_legacy_summary(hub):
 
 
 def doctor(args):
+    if getattr(args, "posts", False):
+        import posts_doctor
+        return posts_doctor.run(Path(args.dir).expanduser().resolve())
     if getattr(args, "trace_test_event", None):
         return trace_test_event(args)
     hub = Path(args.dir).expanduser().resolve()
@@ -722,6 +725,7 @@ def doctor(args):
         else:
             if report is not None:
                 print(post_store.inventory_summary(report))
+                print("投稿の競合や出典待ちの内訳は goalie system doctor --dir <ハブ> --posts で確認できます。")
 
     # ナレッジの整理の反映保留・未解消の警告（理由の種別・件数・時刻だけ）。台帳が読めなくても合否は変えない。
     try:

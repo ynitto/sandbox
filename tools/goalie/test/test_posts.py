@@ -63,6 +63,7 @@ class PostsTests(unittest.TestCase):
         ledger.write_text(json.dumps({"warnings": records}), encoding="utf-8")
         today = posts.warning_lines(self.hub)
         self.assertEqual(len(today), 6)
+        self.assertEqual("\n".join(today).count("元の投稿と版日時を照合"), 1)
         self.assertIn("同一版の競合（39242 件", "\n".join(today))
         self.assertNotIn("private-", "\n".join(today))
         out = io.StringIO()
@@ -76,6 +77,16 @@ class PostsTests(unittest.TestCase):
         with patch.object(posts, "load", return_value=([], [])), redirect_stdout(out := io.StringIO()):
             self.assertEqual(posts.main(["check", "--dir", str(self.hub), "--summary"]), 0)
         self.assertIn("警告: 0 件", out.getvalue())
+
+    def test_today_warns_without_echoing_broken_ledger(self):
+        ledger = posts._scope_ledger_path(self.hub)
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        for body in ("hidden", '{"warnings": ["hidden"]}'):
+            ledger.write_text(body, encoding="utf-8")
+            [line] = posts.warning_lines(self.hub)
+            self.assertIn("読み取れません", line)
+            self.assertNotIn("hidden", line)
+            self.assertEqual(ledger.read_text(encoding="utf-8"), body)
 
     def test_legacy_config_does_not_enable_reading_or_sharing(self):
         path = self.hub / posts.CONFIG
@@ -1523,6 +1534,34 @@ body
             key = f"teams:{ident}:{ident}"
             self.assertEqual(new["versions"][key], old["versions"][key])
         self.assertNotEqual(new["versions"]["teams:clean:clean"]["hash"], old["versions"]["teams:clean:clean"]["hash"])
+
+    def test_teams_chat_scope_hold_explains_zero_candidates(self):
+        args = dict(source="teams-chat", scope="chat", visibility="private")
+        post_file(self.private, "a.md", id="a", observed_at="2026-12-19T09:00:00Z", **args)
+        self.load()
+        post_file(self.private, "a.md", id="a", observed_at="2026-12-19T09:00:00Z", body="changed", **args)
+        post_file(self.private, "empty.md", id="empty", body="", **args)
+        post_file(self.private, "time.md", id="time", posted_at="", **args)
+        broken = thread_file(self.private, "broken.md", [], **args)
+        with broken.open("a", encoding="utf-8") as stream:
+            stream.write('\n<!-- post {"id": --->\n')
+        with redirect_stdout(summary := io.StringIO()):
+            self.assertEqual(posts.main(["check", "--dir", str(self.hub), "--summary"]), 1)
+        self.assertNotIn(str(self.private), summary.getvalue())
+        self.assertIn("前回受理した版台帳との比較）: 1 件", summary.getvalue())
+        with redirect_stdout(preview := io.StringIO()):
+            self.assertEqual(posts.reconcile_versions(self.hub, "teams-chat"), 1)
+        for output in (summary.getvalue(), preview.getvalue()):
+            self.assertIn("本文 不足: 1 件", output)
+            self.assertIn("posted_at 不足: 1 件", output)
+            self.assertIn("コメント境界・JSON 不正または形式混在: 1 件", output)
+        self.assertIn("範囲保留で除外: 1 件", preview.getvalue())
+        self.assertIn("前回受理した版台帳との同一版の競合: 1 件", preview.getvalue())
+        self.assertIn("再受理候補: 0 件", preview.getvalue())
+        broken.unlink()
+        with redirect_stdout(preview := io.StringIO()):
+            self.assertEqual(posts.reconcile_versions(self.hub, "teams-chat"), 0)
+        self.assertIn("再受理候補: 1 件", preview.getvalue())
 
     def test_reconcile_invalid_post_in_same_scope_keeps_other_candidate(self):
         stamp = "2026-12-19T09:00:00Z"

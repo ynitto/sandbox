@@ -58,7 +58,7 @@ import time
 import unicodedata
 import zlib
 from collections import Counter
-from itertools import chain
+from itertools import chain, combinations
 from pathlib import Path, PureWindowsPath
 
 CONFIG = Path(".goalie/config/goalie.json")
@@ -1475,21 +1475,26 @@ def connect_cache(path: Path):
     return connection
 
 
+def _cache_stamp(sources):
+    return _hash(json.dumps([_hash(Path(__file__).read_text(encoding="utf-8")), sorted(sources.items())]))
+
+
 class _Cache:
     """ファイルごとの読み取り結果（_FileReader.record）の控え。
 
     控えは速くするためだけのもの。壊れている・使用中・書けないときは、控えなしで全件を読む。
     読み取りの規則（この posts.py）か共有の上限が変わったら、全部捨てて読み直す。"""
 
-    def __init__(self, hub: Path, sources: dict[str, str]):
+    def __init__(self, hub: Path, sources: dict[str, str], *, refresh=False):
+        self.refresh = refresh
         self.path = _cache_path(hub)
         self.rows: dict[bytes, tuple] = {}
         self.fresh: dict[bytes, tuple] = {}
         self.used: set[bytes] = set()
         self.reset = True
         self.now = time.time()
-        self.stamp = _hash(json.dumps([_hash(Path(__file__).read_text(encoding="utf-8")), sorted(sources.items())]))
-        if not self.path.is_file():
+        self.stamp = _cache_stamp(sources)
+        if refresh or not self.path.is_file():
             return
         try:
             connection = connect_cache(self.path)
@@ -1511,12 +1516,15 @@ class _Cache:
 
     def get(self, key: bytes, stat) -> dict | None:
         self.used.add(key)
-        row = self.rows.get(key)
+        return self.reusable(self.rows.get(key), key, stat, self.now)
+
+    @staticmethod
+    def reusable(row, key: bytes, stat, now: float) -> dict | None:
         if row is None or row[:3] != (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size):
             return None
         # 一度に全件の期限が来ないよう、ファイルごとに期限をずらす（半日〜1 日）。
         limit = CACHE_REREAD // 2 + zlib.crc32(key) % (CACHE_REREAD // 2)
-        if not 0 <= self.now - row[3] < limit:
+        if not 0 <= now - row[3] < limit:
             return None
         try:
             return json.loads(row[4])
@@ -1542,7 +1550,8 @@ class _Cache:
         try:
             if not self.path.is_file():
                 self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                self._sweep()
+                if not self.refresh:
+                    self._sweep()
                 os.close(os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600))
             connection = connect_cache(self.path)
             try:
@@ -1550,7 +1559,7 @@ class _Cache:
                     connection.execute("CREATE TABLE IF NOT EXISTS meta (stamp TEXT)")
                     connection.execute("CREATE TABLE IF NOT EXISTS files (key BLOB PRIMARY KEY, mtime INTEGER,"
                                        " ctime INTEGER, size INTEGER, read_at REAL, data BLOB)")
-                    if connection.execute("SELECT stamp FROM meta").fetchone() != (self.stamp,):
+                    if self.refresh or connection.execute("SELECT stamp FROM meta").fetchone() != (self.stamp,):
                         connection.execute("DELETE FROM files")
                         connection.execute("DELETE FROM meta")
                         connection.execute("INSERT INTO meta VALUES (?)", (self.stamp,))
@@ -1559,10 +1568,11 @@ class _Cache:
                                            [(key, *row) for key, row in self.fresh.items()])
             finally:
                 connection.close()
-        except (OSError, sqlite3.OperationalError):
-            pass   # 次の回に控える
-        except sqlite3.Error:
-            _remove(self.path)
+        except (OSError, sqlite3.Error) as error:
+            if self.refresh:
+                raise  # 明示的な再作成では失敗を伝え、既存の控えを消さない。
+            if isinstance(error, sqlite3.Error) and not isinstance(error, sqlite3.OperationalError):
+                _remove(self.path)
 
     def _sweep(self) -> None:
         for old in self.path.parent.glob("*.db"):
@@ -1576,14 +1586,15 @@ class _Cache:
 def read_places(places: dict[str, list[Path]] | None, *, seen_scopes=None, held=None,
                 sources: dict[str, str] | None = None,
                 all_private_declared: bool = False, cache: _Cache | None = None,
-                file_scopes: dict | None = None) -> tuple[list[dict], list[dict]]:
+                file_scopes: dict | None = None, compare_record=None) -> tuple[list[dict], list[dict]]:
     """置き場所の集約マークダウンを読み、(項目, 警告) を返す。印は重ねない。
 
     held には保留した投稿の同一性ごとに共有上限と、判明した場合は版の順位を入れる。
     sources はソースごとの共有の上限（read_sources）。
     all_private_declared は明示の {}（すべて非共有と記録済み）で、未登録の注意だけを抑える。
     cache があれば、変わっていないファイルは開かずに前回の読み取り結果を使う。
-    file_scopes は再受理の直接走査で警告の影響範囲を決めるためにだけ使う。"""
+    file_scopes は再受理の直接走査で警告の影響範囲を決めるためにだけ使う。
+    compare_record は doctor の直接走査で、重ねる前の各ファイルを読み取り専用の控えと照合する。"""
     out = _Collector(sources, all_private_declared=all_private_declared)
     for place in PLACES:
         for root in (places or {}).get(place, []):
@@ -1607,6 +1618,8 @@ def read_places(places: dict[str, list[Path]] | None, *, seen_scopes=None, held=
                     if file_scopes is not None:
                         prior_scope = file_scopes.get(str(path), reader.file_scope)
                         file_scopes[str(path)] = reader.file_scope if prior_scope == reader.file_scope else None
+                    if compare_record is not None and not reader.failed:
+                        compare_record(_Cache.key(place, root, path), stat, record)
                     if cache and not reader.failed:
                         cache.put(key, path, stat, record)   # 重ねると中身が変わるので、その前に控える
                 out.merge(path, record)
@@ -1715,6 +1728,10 @@ WARNING_LABELS = {
 }
 
 
+def _warning_id(kind, target):
+    return "iw-" + _hash(kind + "\0" + target)[:20]
+
+
 def _record_warnings(records: dict, warnings: list[dict], places: dict) -> bool:
     """同一走査内の件数をまとめる。検出時刻・ファイルの版は再警告の条件にしない。"""
     now = dt.datetime.now(dt.timezone.utc).isoformat()
@@ -1730,7 +1747,7 @@ def _record_warnings(records: dict, warnings: list[dict], places: dict) -> bool:
         if not target:
             relative = os.path.normcase(os.path.normpath(path.relative_to(root)))
             target = json.dumps([os.path.normcase(os.path.normpath(root)), relative])
-        key = "iw-" + _hash(kind + "\0" + target)[:20]
+        key = _warning_id(kind, target)
         warning["warning_id"] = key
         # 同じ集約ファイルから何万件も警告が出ても、ファイルの状態は走査内で一度だけ確認する。
         if path not in file_versions:
@@ -1778,29 +1795,53 @@ def _record_warnings(records: dict, warnings: list[dict], places: dict) -> bool:
     return changed
 
 
+# 「今日」から集約を再走査せず、警告の種類ごとに最初に確認することだけを添える。
+WARNING_ADVICE = {
+    "conflict": "元の投稿と版日時を照合し、集約同士の重複か台帳との差かを診断してください。",
+    "stale": "集約が過去の状態に戻っていないか確認してください。",
+    "fields": "投稿の本文・日時の欠落と投稿境界の不備を診断で切り分けてください。",
+    "misplaced": "非共有の投稿を共有先から外し、集約先を確認してください。",
+    "missing": "集約の同期と取得範囲を確認してください。",
+    "root": "集約の置き場所と読み取り権限を確認してください。",
+    "sources_unset": "初期設定で共有する取得元を確認してください。",
+}
+
+
 def warning_lines(hub: Path) -> list[str]:
-    """Today へは固定の種別名、警告 ID と現在の件数だけを渡す。"""
+    """Today には固定の分類と提案、警告 ID、件数だけを表示する。"""
     import runner
+    unavailable = ["- 投稿の警告記録を読み取れません。版台帳の状態を確認してください。"]
     try:
-        ledger = runner.read_export_json(Path(hub) / ".goalie/discovery/intake-versions.json")
+        ledger = runner.read_export_json(_scope_ledger_path(hub))
     except FileNotFoundError:
         return []
+    except (OSError, ValueError, RecursionError):
+        return unavailable
+    records = ledger.get("warnings", {})
+    if not isinstance(records, dict):
+        return unavailable
     groups = {}
-    for key, row in sorted(ledger.get("warnings", {}).items()):
+    for key, row in sorted(records.items()):
+        if not isinstance(row, dict) or not isinstance(row.get("kind"), str):
+            return unavailable
         if row.get("resolved_at") or not re.fullmatch(r"iw-[0-9a-f]{20}", key):
             continue
-        label = WARNING_LABELS.get(row.get("kind"))
+        kind = row["kind"]
         count = row.get("count")
-        if label and type(count) is int and count > 0:
-            groups.setdefault(label, []).append((key, count))
+        if kind in WARNING_LABELS and type(count) is int and count > 0:
+            groups.setdefault(kind, []).append((key, count))
     lines = []
-    for label, rows in groups.items():
+    for kind, rows in groups.items():
+        label = WARNING_LABELS[kind]
+        first = len(lines)
         summarized = len(rows) > 10
         if summarized:
-            lines.append(f"- {label}（{sum(count for _, count in rows)} 件、詳細は goalie posts check）")
+            lines.append(f"- {label}（{sum(count for _, count in rows)} 件、代表 3 件を表示）")
             rows = rows[:3]
         for key, count in rows:
             lines.append(f"- {'代表: ' if summarized else ''}`{key}` {label}（{count} 件）")
+        if kind in WARNING_ADVICE:
+            lines[first] += " " + WARNING_ADVICE[kind]
     return lines
 
 
@@ -2117,13 +2158,37 @@ def _reconcile_blockers(source, scope, ledger, seen_scopes, held, warnings, file
     return block_ids, block_scopes, unknown, problems
 
 
+# 既存の読み取りキャッシュでも集計できるよう、警告文を固定の表示名に引く。
+# --summary に任意の文字列（投稿内容・ID・パス等）は転記しない。
+_FIELD_REASONS = {
+    f"{'・'.join(keys)} がありません": f"{'・'.join(keys)} 不足"
+    for group in (FILE_KEYS, ("posted_at", "本文"))
+    for size in range(1, len(group) + 1) for keys in combinations(group, size)
+}
+_FIELD_REASONS.update({
+    "frontmatter の posts と本文の連番が一致しません": "posts と本文の連番不一致",
+    "frontmatter の posts に未確定または重複した ID があります": "posts の ID 未確定・重複",
+    "連番付き投稿見出しに対応する frontmatter の posts がありません": "連番付き見出しの posts 不足",
+    "HTML コメントの境界・post JSON が不正、または属性行形式と混在しています": "コメント境界・JSON 不正または形式混在",
+    "post JSON コメントに未確定または重複した ID があります": "post JSON の ID 未確定・重複",
+    "閉じていないコードフェンスがあります": "コードフェンス未閉鎖",
+})
+
+
+def _field_breakdown(warnings):
+    counts = Counter(_FIELD_REASONS.get(w.get("reason", "").partition("。")[0], "その他")
+                     for w in warnings if w["kind"] == "fields")
+    return " / ".join(f"{name}: {count} 件" for name, count in counts.most_common())
+
+
 def _print_reconcile_problems(problems, block_ids, block_scopes, unknown):
     """台帳競合で埋めず、現在の集約の保留理由と代表パスだけを表示する。"""
-    from collections import Counter
     counts = Counter(w["kind"] for w in problems)
     print(f"集約側の保留: {len(problems)} 件 / 保留投稿: {len(block_ids)} 件 / 保留範囲: {len(block_scopes)} 件")
     for kind, count in sorted(counts.items()):
         print(f"  {WARNING_LABELS.get(kind, kind)}: {count} 件")
+        if kind == "fields":
+            print(f"    内訳: {_field_breakdown(problems)}")
         shown = set()
         for warning in problems:
             if warning["kind"] != kind or warning["path"] in shown:
@@ -2183,15 +2248,27 @@ def reconcile_versions(hub: Path, source: str, scope: str | None = None, confirm
         versions = ledger["versions"]
         candidates = {}
         older_count = deleted_count = 0
+        scanned = by_scope = by_id = blocked_conflicts = no_history = unchanged = 0
         blocked_changes, accepted_changes = [0, 0], [0, 0]  # 復元、削除
         for item in items:
             if _source_name(item["source"]) != source or (scope is not None and item["scope"] != scope):
                 continue
             key = item["identity"]
-            if key in block_ids or (_source_name(item["source"]), item["scope"]) in block_scopes:
-                continue
+            scanned += 1
             prior = versions.get(key)
+            scope_held = (source, item["scope"]) in block_scopes
+            if scope_held or key in block_ids:
+                if scope_held:
+                    by_scope += 1
+                else:
+                    by_id += 1
+                # 通常の check で台帳競合になっても、保留中は候補に入らない。
+                if (isinstance(prior, dict) and prior.get("hash") and prior["hash"] != item["content_hash"]
+                        and _accepted_rank(prior) == [_moment(item["observed_at"]).timestamp(), item["deleted"]]):
+                    blocked_conflicts += 1
+                continue
             if prior is None or prior == {"visibility": "private"}:
+                no_history += 1
                 continue
             if (not isinstance(prior, dict) or not _valid_rank(prior.get("rank"))
                     or not _valid_reaccepted_rank(prior) or prior.get("visibility") not in VISIBILITIES
@@ -2201,9 +2278,13 @@ def reconcile_versions(hub: Path, source: str, scope: str | None = None, confirm
             rank = [_moment(item["observed_at"]).timestamp(), item["deleted"]]
             current = _accepted_rank(prior)
             older = rank <= prior["rank"] and rank != current
-            if not prior.get("hash") or rank > prior["rank"] or (
+            if not prior.get("hash"):
+                no_history += 1
+                continue
+            if rank > prior["rank"] or (
                     prior["hash"] == item["content_hash"] and (rank == current or
                         (item["deleted"] == prior["rank"][1] and "reaccepted_deletion" not in prior))):
+                unchanged += 1
                 continue
             changed_deletion = item["deleted"] != current[1]
             if changed_deletion and not include_deletion:
@@ -2224,6 +2305,10 @@ def reconcile_versions(hub: Path, source: str, scope: str | None = None, confirm
         # 確認後に別の内容・範囲・共有区分が混ざらないよう、確認番号を固定する。
         token = _hash(json.dumps([str(hub.resolve()), source, scope, block, include_older, include_deletion, candidates],
                                  ensure_ascii=False, sort_keys=True))
+        print(f"対象の読み取り済み投稿: {scanned} 件 / 範囲保留で除外: {by_scope} 件 / 投稿保留で除外: {by_id} 件"
+              f" / 比較できる受理履歴なし: {no_history} 件 / 新しい版または内容一致: {unchanged} 件")
+        if by_scope or by_id:
+            print(f"保留で除外した投稿のうち、前回受理した版台帳との同一版の競合: {blocked_conflicts} 件")
         print(f"再受理候補: {len(candidates)} 件（同一版の競合"
               + ("・古い版" if include_older else "のみ") + "）")
         if deleted_count:
@@ -2406,7 +2491,7 @@ def report_warnings(warnings: list[dict], prefix: str = "posts") -> None:
     """警告を標準エラーに件数・内訳だけ 1 行でまとめる。失敗とは別扱い。"""
     if warnings:
         print(f"{prefix}: 集約マークダウンの警告が {len(warnings)} 件あります"
-              f"（{warning_counts(warnings)}。詳細は goalie posts check）", file=sys.stderr)
+              f"（{warning_counts(warnings)}。対処は goalie system doctor --dir <ハブ> --posts）", file=sys.stderr)
 
 
 def describe_warning(warning: dict) -> str:
@@ -2777,6 +2862,29 @@ def format_main(argv=None) -> int:
     return 0
 
 
+def refresh_cache(hub: Path) -> int:
+    """このハブのローカルキャッシュだけを再作成。版を受理する load は通さない。"""
+    places = read_roots(hub)
+    if not places:
+        raise ValueError("集約の置き場所が未設定です")
+    _check_scope_path(_cache_path(hub))
+    block = read_config(hub)
+    sources = read_sources(block)
+    cache = _Cache(hub, sources, refresh=True)
+    _, warnings = read_places(places, sources=sources, all_private_declared=sources_state(block) == "empty",
+                              cache=cache)
+    if any(w["kind"] == "root" for w in warnings):
+        print("集約を走査できない置き場所があります。キャッシュは更新していません。")
+        return 1
+    try:
+        cache.save()
+    except (OSError, sqlite3.Error) as error:
+        print(f"キャッシュを更新できませんでした（{type(error).__name__}）。")
+        return 1
+    print(f"読取キャッシュを再作成しました（保存 {len(cache.fresh)} ファイル）。投稿・版台帳は変更していません。")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="goalie posts", description="集約マークダウンの投稿を一覧・検査する（読むだけ）")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -2786,6 +2894,7 @@ def main(argv: list[str] | None = None) -> int:
     display = check.add_mutually_exclusive_group()
     display.add_argument("--all-warnings", action="store_true", help="版台帳との同一版競合と古い版も省略せず表示する")
     display.add_argument("--summary", action="store_true", help="警告を種別と件数だけ表示する（投稿・ファイルの詳細は出さない）")
+    display.add_argument("--refresh-cache", action="store_true", help="このハブの読取キャッシュだけを再作成する（版台帳は更新しない）")
     check.add_argument("--reconcile-source", help="外で再生成した取得元の同一版競合の再受理候補を確認する（既定は確認のみ）")
     check.add_argument("--reconcile-scope", help="再受理を指定 scope に限定する")
     check.add_argument("--reconcile-older", action="store_true", help="外で再生成した現在の古い版も確認候補に含める（最高到達版は維持）")
@@ -2797,11 +2906,15 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "check" and (args.reconcile_source is not None or args.reconcile_scope is not None
                                         or args.confirm_reconcile is not None or args.reconcile_older or args.reconcile_deletion):
+            if args.refresh_cache:
+                parser.error("--refresh-cache は再受理のオプションと併用できません")
             if not args.reconcile_source:
                 parser.error("--reconcile-source が必要です")
             return reconcile_versions(Path(args.dir), args.reconcile_source, args.reconcile_scope,
                                       args.confirm_reconcile, include_older=args.reconcile_older,
                                       include_deletion=args.reconcile_deletion)
+        if args.command == "check" and args.refresh_cache:
+            return refresh_cache(Path(args.dir))
         settings = _read_settings(Path(args.dir))
         legacy = isinstance(settings, dict) and "intake" in settings
         if legacy:
@@ -2817,8 +2930,12 @@ def main(argv: list[str] | None = None) -> int:
         # 台帳との同一版競合や古い版が多数あっても、現在の集約の異常を埋もれさせない。
         shown = warnings
         if warnings or args.summary:
-            print(f"集約マークダウンの警告: {len(warnings)} 件"
-                  + (f"（{warning_counts(warnings)}）" if warnings and args.summary else ""))
+            detail = ""
+            if warnings and args.summary:
+                detail = f"（{warning_counts(warnings)}）"
+                if breakdown := _field_breakdown(warnings):
+                    detail += f" 必須項目不足の内訳: {breakdown}"
+            print(f"集約マークダウンの警告: {len(warnings)} 件{detail}")
         if args.summary:
             shown = []
         elif not args.all_warnings:

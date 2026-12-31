@@ -978,7 +978,12 @@ POSTS_WAIT = {
 }
 
 
-def pending_reasons(box: Path, hub: str | None = None, now: "float | None" = None) -> "list[tuple[str, str | None]]":
+def _pending_order(path: Path):
+    # 通常の依頼、投稿からの提案、印付け・振り分けの順にする。各群で古い順を保つ。
+    return path.stem.endswith(INTAKE_LABELS), path.stem.endswith(POST_BATCH_LABELS), path
+
+
+def pending_reasons(box: Path, hub: str | None = None, now: "float | None" = None, *, stop_on_ready=False) -> "list[tuple[str, str | None]]":
     """pending の各依頼を、いま取り出せるか（理由が None）と、取り出せない理由で返す（読むだけ）。
 
     claim_available と同じ順・同じ条件で判定するが、取り出し・却下・保留への移動はしない。
@@ -992,9 +997,12 @@ def pending_reasons(box: Path, hub: str | None = None, now: "float | None" = Non
     holders = {row["destination"]: row["id"] + ("・承認待ち" if row["approval"] else "") for row in queue_blockers(box, hub, now)
                if row["destination"] is not None and not (is_today_job(row["id"]) and row["age"] >= JOB_STALE)}
     rows = []
-    for path in sorted(folder.glob("*.md")):
+    for path in sorted(folder.glob("*.md"), key=_pending_order):
         try:
-            rows.append((path.stem, _pending_reason(box, path, hub, now, holders)))
+            reason = _pending_reason(box, path, hub, now, holders)
+            if stop_on_ready and reason is None:
+                return []  # next の待機理由は不要。後ろの自動依頼の出典を調べず取得へ進む。
+            rows.append((path.stem, reason))
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             rows.append((path.stem, f"判定できない（{type(error).__name__}）"))
     return rows
@@ -1032,6 +1040,8 @@ def _pending_reason(box: Path, path: Path, hub: str, now: float, holders: dict) 
     if path.stem.endswith(POSTS_MARK_LABELS) and _marks_split(box):
         return "新旧の印台帳が併存している（旧設定・旧経路の点検で整理）"
     verdict = _posts_status(box, meta, path.stem)
+    if verdict == "missing" and path.stem.endswith(POST_BATCH_LABELS):
+        return "出典の投稿を照合できない（次のバッチで処理できる候補があれば選び直す）"
     if verdict != "ok":
         return POSTS_WAIT.get(verdict, f"出典の照合で保留（{verdict}）")
     return None
@@ -1039,7 +1049,7 @@ def _pending_reason(box: Path, path: Path, hub: str, now: float, holders: dict) 
 
 def waiting_lines(box: Path, hub: str | None = None, now: "float | None" = None, *, limit: int = 5) -> "list[str]":
     """取り出せない pending の理由（人が読む用。ID と理由だけ）。取り出せる依頼が 1 件でもあれば空。"""
-    rows = pending_reasons(box, hub, now)
+    rows = pending_reasons(box, hub, now, stop_on_ready=True)
     waiting = [(name, why) for name, why in rows if why]
     if not waiting or len(waiting) < len(rows):
         return []
@@ -1129,7 +1139,7 @@ def _expire_one(box: Path, path: Path, now: float, stale: float) -> None:
 def claim_next(box: Path, stale_sec: float = JOB_STALE, wall=time.time, dispatch_stale: float = DISPATCH_STALE,
                *, skip: "set[str] | None" = None, hub: str | None = None,
                lock_wait: float = CLAIM_LOCK_WAIT) -> "str | None":
-    """宛先が空いている最も古い依頼を取る。中断した依頼の再取得を優先する。"""
+    """中断した依頼、通常の依頼、印付け・振り分けの順に、宛先が空いている最も古い依頼を取る。"""
     ensure_box(box)
     with claim_lock(box, lock_wait):
         return claim_available(box, stale_sec, wall(), dispatch_stale, skip or set(), hub)
@@ -1150,6 +1160,8 @@ def can_claim_today(box: Path, job_id: str, now: float) -> bool:
 INTAKE_LABELS = ("-feed-draft", "-feed-triage", "-posts-mark", "-intake-mark")
 FEED_TRIAGE_LABEL = "-feed-triage"
 POSTS_MARK_LABELS = ("-posts-mark", "-intake-mark")
+POST_BATCH_LABELS = (*POSTS_MARK_LABELS, FEED_TRIAGE_LABEL)
+MISSING_WITHDRAWN_SUFFIX = ".missing-withdrawn.md"
 OPERATOR_WITHDRAWN_SUFFIX = ".operator-withdrawn.md"
 
 
@@ -1249,6 +1261,8 @@ def posts_held(box: Path, job_id: str) -> bool:
 
 
 def posts_unsent(box: Path, job_id: str) -> bool:
+    if job_id.endswith(POST_BATCH_LABELS) and (box / "tmp" / f"{job_id}{MISSING_WITHDRAWN_SUFFIX}").is_file():
+        return True
     # 人が取り下げた自動バッチも、失敗回数を増やさず収集側で再生成する。
     return (any((box / "held" / reason / f"{job_id}.md").is_file() for reason in ("unguarded", "invalid"))
             or job_id.endswith((*POSTS_MARK_LABELS, FEED_TRIAGE_LABEL))
@@ -1279,6 +1293,19 @@ def _hold_intake(box: Path, path: Path, reason: str) -> None:
 
 def _posts_ready(box: Path, path: Path, meta: dict) -> bool:
     verdict = _posts_status(box, meta, path.stem)
+    if path.parent.name == "pending" and path.stem.endswith(INTAKE_LABELS) and "intake_guard" in meta:
+        try:
+            if verdict == "missing":
+                _hold_intake(box, path, verdict)
+                return False
+            (box / "held" / "missing" / path.name).unlink(missing_ok=True)
+            if verdict in ("invalid", "unguarded"):
+                _hold_intake(box, path, verdict)
+                flag_job(box, "intake-review", "review-" + secrets.token_hex(8),
+                         "集約投稿の依頼に確認待ちがあります。system doctor で内訳を確認してください。")
+                return False
+        except OSError:
+            return False
     if verdict in ("private", "stale"):
         try:
             os.replace(path, box / "tmp" / f"{path.stem}.withdrawn.md")
@@ -1325,6 +1352,13 @@ def _review_intake(box: Path, now: float, stale_sec: float, dispatch_stale: floa
                     if not path.stem.endswith((*INTAKE_LABELS, "-goalie")):
                         continue
                     meta = job_meta(box, state, path.stem)
+                    guard = meta.get("intake_guard")
+                    if (path.stem.endswith(INTAKE_LABELS) and isinstance(guard, dict)
+                            and isinstance(guard.get("hashes"), dict) and guard.get("identities")
+                            and isinstance(guard["identities"], list)
+                            and all(isinstance(key, str) and key in guard["hashes"] for key in guard["identities"])):
+                        # 版のある投稿依頼の全件照合は取得直前に行う。旧形式・不備は従来どおり隔離する。
+                        continue
                     reason = _posts_status(box, meta, path.stem)
                     if reason == "unguarded" and path.stem.endswith("-goalie") and (
                             meta.get("handoff_issued") or meta.get("handoff_target") or meta.get("engine_run")
@@ -1400,7 +1434,7 @@ def claim_available(box: Path, stale_sec: float, now: float, dispatch_stale: flo
         except FileNotFoundError:
             continue
     busy = busy_targets(box, hub, ignore=ignore_busy)
-    for path in sorted((box / "pending").glob("*.md")):
+    for path in sorted((box / "pending").glob("*.md"), key=_pending_order):
         if path.stem in skip:
             continue
         if (box / "results" / path.name).exists():
@@ -1459,9 +1493,14 @@ def wait_claim(
     返すのは (取った ID, まだ待つ時間が残っているか)。
     """
     stop = min(until, wall() + chunk)
+    recheck = {}
     while True:
+        # 同じ待機中、出典を確認できなかった自動依頼だけ再照合の頻度を下げる。
+        # 新着依頼・別の next は待たせない。送信可の判定は一度も使い回さない。
+        now = wall()
+        paused = {name for name, when in recheck.items() if now < when}
         try:
-            job_id = claim_next(box, stale_sec, wall, dispatch_stale, skip=skip, hub=hub, lock_wait=0)
+            job_id = claim_next(box, stale_sec, wall, dispatch_stale, skip=paused | (skip or set()), hub=hub, lock_wait=0)
         except ClaimLockBusy:
             if wall() >= stop:
                 raise  # Lock contention is not proof that the queue is empty.
@@ -1471,6 +1510,9 @@ def wait_claim(
             return job_id, True
         if wall() >= stop:
             return None, wall() < until
+        for marker in (box / "held/missing").glob("*.md"):
+            if marker.stem.endswith(INTAKE_LABELS) and marker.stem not in paused:
+                recheck[marker.stem] = wall() + 60
         sleep(poll)
 
 
