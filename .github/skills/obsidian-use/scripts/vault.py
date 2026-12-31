@@ -320,6 +320,74 @@ def _yaml_list(items) -> str:
     return "[" + ", ".join(_yaml_scalar(i) for i in items) + "]"
 
 
+_KEY = re.compile(r"""^([A-Za-z_][\w-]*|"[A-Za-z_][\w-]*"|'[A-Za-z_][\w-]*'):[ \t]*(.*)$""")
+_FLOW_OPEN = re.compile(r"\[(?!.*\][ \t]*(?:#.*)?$)")   # 同じ行で閉じていない [
+
+
+def _read_raw(path: Path) -> tuple[str, str]:
+    """(改行を \\n にそろえ BOM を除いた全文, 元の改行)。書き戻すときに元の改行を保つ。"""
+    text = path.read_bytes().decode("utf-8-sig")
+    return text.replace("\r\n", "\n"), "\r\n" if "\r\n" in text else "\n"
+
+
+def _write_raw(path: Path, text: str, newline: str) -> None:
+    path.write_bytes(text.replace("\n", newline).encode("utf-8"))
+
+
+def _property_span(fields: list[str], key: str) -> tuple[int, int] | None:
+    """プロパティ key の行の範囲（続きの行を含み、後ろの空行と行頭のコメントは含まない）。"""
+    start = next((i for i in reversed(range(len(fields)))
+                  if (m := _KEY.match(fields[i])) and _unquote(m[1]) == key), None)
+    if start is None:
+        return None
+    end = pos = start + 1
+    while pos < len(fields):
+        line = fields[pos]
+        pos += 1
+        if line[:1].isspace() and line.strip() or re.match(r"-(\s|$)|\]", line):
+            end = pos
+        elif line.strip() and not line.startswith("#"):
+            break
+    return start, end
+
+
+def update_frontmatter(text: str, values: dict, additions: dict) -> str:
+    """変えるプロパティの行だけを書き換える。ほかの行は、読めない書き方でも元のまま残す。
+
+    values は置き換える値、additions はリストに足す項目。
+    """
+    end = text.find("\n---", 3) if text.startswith("---") else -1
+    if end < 0:
+        added = {key: items for key, items in additions.items() if items}
+        return frontmatter({**values, **added}) + "\n" + text.lstrip("\n")
+    meta, _ = parse_frontmatter(text)
+    opening, _, header = text[:end].partition("\n")
+    fields = header.split("\n") if header else []
+
+    def replace(key: str, value) -> None:
+        line = f"{key}: {_yaml_list(value) if isinstance(value, list) else _yaml_scalar(value)}"
+        span = _property_span(fields, key)
+        fields[slice(*(span or (len(fields), len(fields))))] = [line]
+
+    for key, value in values.items():
+        if value and meta.get(key) != value:
+            replace(key, value)
+    for key, items in additions.items():
+        old = meta.get(key)
+        current = old if isinstance(old, list) else _csv(old)
+        new = [item for item in dict.fromkeys(items) if item not in current]
+        if not new:
+            continue
+        span = _property_span(fields, key)
+        bullet = next((m for line in fields[span[0] + 1:span[1]] if (m := re.match(r"\s*-(?=\s|$)", line))),
+                      None) if span else None
+        if bullet:   # 「- 項目」で書かれたリストには行を足す
+            fields[span[1]:span[1]] = [f"{bullet[0]} {_yaml_scalar(item)}" for item in new]
+        else:
+            replace(key, current + new)
+    return "\n".join([opening, *fields]) + text[end:]
+
+
 def frontmatter(meta: dict) -> str:
     lines = ["---"]
     for k, v in meta.items():
@@ -353,7 +421,7 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
     while pos < len(fields):
         line = fields[pos]
         pos += 1
-        m = re.match(r"""^([A-Za-z_][\w-]*|"[A-Za-z_][\w-]*"|'[A-Za-z_][\w-]*'):[ \t]*(.*)$""", line)
+        m = _KEY.match(line)
         if not m:
             item = re.match(r"^\s*-\s+(.*)$", line)
             if item and key and (meta[key] == "" or isinstance(meta[key], list)):
@@ -364,6 +432,13 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
                 key = None
             continue
         key, val = _unquote(m[1]), _without_yaml_comment(m[2]).strip()
+        if _FLOW_OPEN.match(val):   # 複数行に分けて書いたリスト
+            rows, stop = [val], pos
+            while stop < len(fields) and re.match(r"\s|\]", fields[stop]) and not rows[-1].endswith("]"):
+                rows.append(_without_yaml_comment(fields[stop]).strip())
+                stop += 1
+            if rows[-1].endswith("]"):
+                val, pos = " ".join(rows), stop
         if knowledge_store.BLOCK.fullmatch(val):   # summary: | など。字下げした行までが値
             start = pos
             while pos < len(fields) and (not fields[pos].strip() or fields[pos][0].isspace()):
@@ -443,22 +518,12 @@ def write_note(cfg: dict, scope: str, title: str, body: str, *, note_type: str =
     folder = scope_dir(cfg, scope, cwd)
     path = folder / f"{_safe(title, 100)}.md"
     if path.exists():
-        meta, old = parse_frontmatter(path.read_text(encoding="utf-8-sig"))
-        if note_kind:
-            meta["kind"] = note_kind
-        if note_type:
-            meta["type"] = note_type
-        meta.setdefault("kind", placement_kind(cfg, path))
-        meta["updated"] = today()
-        for key, add in (("aliases", aliases), ("tags", tags), ("sources", sources)):
-            merged = list(meta.get(key) or []) if isinstance(meta.get(key), list) else _csv(meta.get(key))
-            merged += [a for a in add if a not in merged]
-            meta[key] = merged
-        if summary:
-            meta["summary"] = summary
+        old, newline = _read_raw(path)
+        kind = note_kind or ("" if "kind" in parse_frontmatter(old)[0] else placement_kind(cfg, path))
+        old = update_frontmatter(old, {"kind": kind, "type": note_type, "updated": today(), "summary": summary},
+                                 {"aliases": aliases, "tags": tags, "sources": sources})
         add = re.sub(r"\A#\s+.*\n+", "", body.strip() + "\n").strip()   # 題の見出しは二度書かない
-        path.write_text(frontmatter(meta) + old.rstrip() + f"\n\n## 追記 {today()}\n\n{add}\n",
-                        encoding="utf-8")
+        _write_raw(path, old.rstrip() + f"\n\n## 追記 {today()}\n\n{add}\n", newline)
         return path, False
     meta = {"title": title, "type": note_type or ("topic" if scope == "knowledge" else "memo"), "scope": scope,
             "kind": note_kind or placement_kind(cfg, path)}
@@ -553,17 +618,15 @@ def memo(cfg: dict, args) -> tuple[int, str]:
     reason_label, detail_label = MEMO_KINDS[kind]
     existing = find_memo(folder, args.name)
     if existing:
-        text = existing.read_text(encoding="utf-8-sig")
+        text, newline = _read_raw(existing)
         meta, body = parse_frontmatter(text)
-        meta.setdefault("kind", placement_kind(cfg, existing))
-        meta["updated"] = today()
-        old_kw = meta.get("tags") if isinstance(meta.get("tags"), list) else []
-        meta["tags"] = old_kw + [k for k in keywords if k not in old_kw]
+        text = update_frontmatter(text, {"kind": "" if "kind" in meta else placement_kind(cfg, existing),
+                                         "updated": today()}, {"tags": keywords})
         add = []
         if args.detail not in body:
             add.append(f"- {detail_label}（{today()}）: {args.detail}")
         add.append(f"- 起きた回: {when}")
-        existing.write_text(frontmatter(meta) + "\n" + body.rstrip() + "\n" + "\n".join(add) + "\n", encoding="utf-8")
+        _write_raw(existing, text.rstrip() + "\n" + "\n".join(add) + "\n", newline)
         append_log(cfg, f"memo {rel(cfg, existing)}（追記）")
         _session_note(session, rel(cfg, existing))
         return 0, f"OK {rel(cfg, existing)} に追記しました"

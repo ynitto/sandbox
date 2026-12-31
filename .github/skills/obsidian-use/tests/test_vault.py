@@ -416,6 +416,78 @@ class BlockScalarTest(VaultTestBase):
         self.assertEqual(vault.list_notes(folder)[0]["line"], "一行目 二行目")
 
 
+class KeepFrontmatterTest(VaultTestBase):
+    """追記は、変えるプロパティの行だけを書き換える。"""
+    HEAD = ("---\n# 先頭のコメント\ntitle: '題'\ntype: concept   # 種類\n担当: 山田\nrows:\n  - name: x\n    url: y\n"
+            "deep:\n  a:\n    b: 1\nnote: 折り返した\n  平文\nempty:\nkind: atom\n")
+
+    def setUp(self):
+        super().setUp()
+        self.path = self.vault_dir / "llm-wiki/knowledge/題.md"
+
+    def append(self, header, **kw):
+        self.path.write_text(header + "---\n\n元の本文\n", encoding="utf-8")
+        vault.write_note(self.cfg, "knowledge", "題", "足す本文", **kw)
+        return self.path.read_text(encoding="utf-8")
+
+    def tail(self):
+        return f"---\n\n元の本文\n\n## 追記 {vault.today()}\n\n足す本文\n"
+
+    def test_only_updated_line_changes(self):
+        text = self.append(self.HEAD + "updated: 2020-01-01\ntags: [a]  # 残す\n")
+        self.assertEqual(text, self.HEAD + f"updated: {vault.today()}\ntags: [a]  # 残す\n" + self.tail())
+
+    def test_missing_keys_are_added_at_the_end(self):
+        text = self.append(self.HEAD, tags=["新"], summary="要約: 1")
+        self.assertEqual(text, self.HEAD + f'updated: {vault.today()}\nsummary: "要約: 1"\ntags: [新]\n' + self.tail())
+
+    def test_list_items_are_added_in_the_written_style(self):
+        day = f"updated: {vault.today()}\n"
+        for before, after in (
+                ("tags: [a, 'b, c']\n", 'tags: [a, "b, c", 新]\n'),
+                ("tags: [a,\n  b]\n", "tags: [a, b, 新]\n"),
+                ("tags: [\n  a, # 印\n  b,\n]\n", "tags: [a, b, 新]\n"),
+                ("tags: a, b\n", "tags: [a, b, 新]\n"),
+                ("tags:\n", "tags: [新]\n"),
+                ("tags:\n  - a # 印\n  - b\n\n# 次\n", "tags:\n  - a # 印\n  - b\n  - 新\n\n# 次\n"),
+                ("tags:\n- a\n", "tags:\n- a\n- 新\n")):
+            with self.subTest(before=before):
+                self.assertEqual(self.append(self.HEAD + before + day, tags=["新"]),
+                                 self.HEAD + after + day + self.tail())
+
+    def test_structured_sources_are_kept_when_adding(self):
+        block = "sources:\n  - url: https://a.example\n    title: A\n"
+        self.assertIn(block + "  - \"https://b.example\"\n",
+                      self.append(self.HEAD + block, sources=["https://b.example"]))
+
+    def test_block_summary_is_replaced_whole(self):
+        text = self.append(self.HEAD + "summary: |\n  旧い\n\n  要約\nlast: 1\n", summary="新しい要約")
+        self.assertIn("summary: 新しい要約\nlast: 1\n", text)
+        self.assertNotIn("旧い", text)
+
+    def test_crlf_is_kept(self):
+        self.path.write_bytes("---\r\ntitle: 題\r\nrows:\r\n  - n: x\r\n    u: y\r\n---\r\n本文\r\n".encode())
+        vault.write_note(self.cfg, "knowledge", "題", "足す本文")
+        raw = self.path.read_bytes()
+        self.assertTrue(raw.startswith(b"---\r\n"))
+        self.assertIn(b"rows:\r\n  - n: x\r\n    u: y\r\n", raw)
+        self.assertNotIn(b"\n", raw.replace(b"\r\n", b""))
+
+    def test_note_without_frontmatter_gets_one(self):
+        self.path.write_text("元の本文\n", encoding="utf-8")
+        vault.write_note(self.cfg, "knowledge", "題", "足す本文")
+        self.assertEqual(self.path.read_text(encoding="utf-8"),
+                         f"---\nkind: atom\nupdated: {vault.today()}\n" + self.tail())
+
+    def test_memo_append_keeps_other_properties(self):
+        argv = ["memo", "--scope", "knowledge", "--kind", "tip", "--name", "a-memo", "--title", "題", "--detail", "やる",
+                "--keywords", "新"]
+        self.path.write_text(self.HEAD + "memo: a-memo\n---\n\n本文\n", encoding="utf-8")
+        self.assertEqual(self.run_main(*argv)[0], 0)
+        text = self.path.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith(self.HEAD + f"memo: a-memo\nupdated: {vault.today()}\ntags: [新]\n---\n\n本文\n"), text)
+
+
 class IngestedTest(VaultTestBase):
     def test_ingested_matches_sources_loosely(self):
         code, _ = self.run_main("note", "--title", "注意機構", "--body", "本文", "--sources", "https://arxiv.org/abs/1706.03762/")
