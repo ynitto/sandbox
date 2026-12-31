@@ -41,7 +41,7 @@ GOALIE_MODULES = (
     "stages.py", "auto_update.py", "feed_triage.py", "feed_levels.py", "feed_audit.py", "learning.py", "knowledge_digest.py",
     "knowledge_curate.py", "feed_switch.py", "derivatives.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py", "layout.py", "report_ticket.py",
-    "machine_steps.py", "check_gate.py", "execution_exceptions.py", "criteria.py", "judgment_review.py",
+    "machine_steps.py", "check_gate.py", "execution_exceptions.py", "action_approvals.py", "criteria.py", "judgment_review.py",
     "wiki_migration.py", "retention.py",
 )
 BRIDGE_NAME = "teams_bridge.py"
@@ -644,6 +644,9 @@ DEFAULT_WIKI_DIR = "llm-wiki"
 # ハブの自動実行が、依頼を別の作業セッションへ渡すときに Copilot が使うツール（ハブの policy.json の tools.allow）。
 SESSION_TOOL = "create_session"
 SESSION_TOOL_MODES = {"on": "許可する", "off": "許可しない"}
+# ハブのフックの扱い（ハブの policy.json の tools.mode）。
+HOOK_MODES = {"assist": "補助", "strict": "厳格"}
+HOOK_ANSWERS = {"1": "assist", "0": "strict"}
 # 前回のハブの場所。ハブの中の setup-state.json を見つけるために、ハブの外（ホーム）に置く。
 LAST_HUB_FILE = ".goalie-setup.json"
 MODES = (
@@ -660,7 +663,7 @@ MODES = (
 GROUPS = (
     ("保存場所", ("root_dir", "hub", "artifacts", "roots", "update_source")),
     ("Teamsとの受け渡し", ("sync", "test_request")),
-    ("自動実行", ("dagu", "stay", "session_tool")),
+    ("自動実行", ("dagu", "stay", "session_tool", "hook_mode")),
     ("Obsidian", ("obsidian", "wiki_dir")),
     ("Teams・メールの読み込み", ("posts_public", "posts_private", "posts_me", "posts_sources", "posts_copilot")),
     ("Obsidianに出す機能", ("feed", "digest", "today")),
@@ -677,6 +680,7 @@ FIELDS = {
     "dagu": ("定期実行の置き場所", "Dagu に登録すると定期実行が始まります。"),
     "stay": ("Copilotの待ち時間", "次の依頼を待つ時間です。既定は待ちません。"),
     "session_tool": ("作業セッションの作成", "Copilot が依頼を別のセッションへ渡すために使います。既定は許可します。"),
+    "hook_mode": ("フックの扱い", "補助は危険な操作だけ承認を求めます。厳格は許可したもの以外を止めます。"),
     "obsidian": ("使うvault", "依頼や出来事を表示する場所です。選択が必要です。"),
     "wiki_dir": ("Wikiの置き場所", "まとめの保存先です。既定は vault 内の llm-wiki です。"),
     "posts_public": ("共有の書き出しフォルダ", "共有用の集約文書を読みます。置くだけでは共有になりません。"),
@@ -728,6 +732,7 @@ class Options:
     feed: str | None = None
     today: str | None = None
     session_tool: str | None = None
+    hook_mode: str | None = None
     pin_source: bool = True   # 無人の自動更新だけが False にする（更新元の記録と新しい許可は人の操作でしか変えない）
 
 
@@ -838,6 +843,7 @@ class Wizard:
         self.picked_stay: int | None = None
         self.picked_wiki: str | None = None
         self.picked_session_tool: str | None = None
+        self.picked_hook_mode: str | None = None
         self.test_request = bool(getattr(args, "test_request", False))
         self.local_skills: list[str] = []
         self.knowledge_wiki: Path | None = None
@@ -924,6 +930,7 @@ class Wizard:
         self.today, self.today_block = self.resolve_today()
         self.stay = self.copilot_stay()
         self.session_tool = self.session_tool_mode()
+        self.hook_mode = self.resolve_hook_mode()
         self.wiki_dir = self.resolve_wiki_dir()
         self.requested_roots = self.resolve_roots()
         self.update_source = self.resolve_update_source()
@@ -956,6 +963,26 @@ class Wizard:
                 return value
         self.sources["stay"] = "既定"
         return 0
+
+    def resolve_hook_mode(self) -> str:
+        """フックを補助にするか。画面での変更、渡された値、今の policy.json の順。初回の既定は補助。"""
+        for source, value in (("変更", self.picked_hook_mode), ("指定", self.args.hook_mode)):
+            if value in HOOK_MODES:
+                self.sources["hook_mode"] = source
+                return value
+        try:
+            tools = read_object(self.hub / "policy.json", {}).get("tools")
+            current = tools.get("mode") if isinstance(tools, dict) else None
+        except (OSError, ValueError, RecursionError):
+            current = None
+        if current in HOOK_MODES or self.settings.get("hook_mode") in HOOK_MODES:
+            self.sources["hook_mode"] = "前回"
+            return current if current in HOOK_MODES else "strict"
+        if not self.args.pin_source:
+            self.sources["hook_mode"] = "未選択"      # 無人の更新では緩めない
+            return "strict"
+        self.sources["hook_mode"] = "既定"
+        return "assist"
 
     def session_tool_mode(self) -> str:
         """作業セッションの作成を許可するか。画面での変更、渡された値、今の policy.json の順。初回の既定は許可する。
@@ -1177,6 +1204,7 @@ class Wizard:
                                   else "未選択（自動更新を使うときに選択）"),
                 "sync": sync, "dagu": self.dagu.as_posix(), "stay": self.stay_label(),
                 "session_tool": SESSION_TOOL_MODES[self.session_tool],
+                "hook_mode": HOOK_MODES[self.hook_mode],
                 "obsidian": vault.as_posix() if vault else "未選択（選んでください）",
                 "wiki_dir": self.wiki_dir,
                 "routines": self.routine_folder.as_posix() if self.routine_folder else "使わない",
@@ -1209,7 +1237,8 @@ class Wizard:
                 f"基準 {rows['root_dir']}、管理 {rows['hub']}、成果物 {rows['artifacts']}、"
                 f"探索 {rows['roots']}、更新元 {rows['update_source']}",
                 f"{sync}、試しの依頼 {rows['test_request']}",
-                f"{rows['dagu']}、Copilot {rows['stay']}、作業セッションの作成を{rows['session_tool']}",
+                f"{rows['dagu']}、Copilot {rows['stay']}、作業セッションの作成を{rows['session_tool']}、"
+                f"フック {rows['hook_mode']}",
                 f"{rows['obsidian']}、Wiki {self.wiki_dir}",
                 f"共有用 {len(self.posts_places['posts_public'])}件、非共有用 {len(self.posts_places['posts_private'])}件、"
                 f"呼び名{'あり' if self.posts_me else 'なし'}、{rows['posts_sources']}、非共有をCopilotに{rows['posts_copilot']}",
@@ -1335,6 +1364,12 @@ class Wizard:
             answer = input("作業セッションの作成（1: 許可する、0: 許可しない、Enter: 変更しない） > ").strip()
             if answer in FEED_ANSWERS:
                 self.picked_session_tool = FEED_ANSWERS[answer]
+            elif answer:
+                print("1 か 0 を入力してください。")
+        elif key == "hook_mode":
+            answer = input("フックの扱い（1: 補助、0: 厳格、Enter: 変更しない） > ").strip()
+            if answer in HOOK_ANSWERS:
+                self.picked_hook_mode = HOOK_ANSWERS[answer]
             elif answer:
                 print("1 か 0 を入力してください。")
         elif key == "wiki_dir":
@@ -2433,10 +2468,42 @@ class Wizard:
         self.save_state()
         return "要確認" if wanted and denied else "済"
 
+    def hook_mode_setup(self) -> str:
+        """ハブの policy.json の tools.mode だけを書く。ほかの設定は変えない。"""
+        path = self.hub / "policy.json"
+        if self.sources["hook_mode"] == "未選択":
+            self.note(f"フックの扱いは未選択のため変えません。system setup の確認画面の {item('hook_mode')} で選びます。")
+            return "済"
+        if path.is_symlink():
+            raise ValueError(f"policy.json は通常のファイルにしてください ({path})")
+        if not path.is_file():
+            self.note(f"{path} が無いため、フックの扱いは未設定です。", alert=not self.read_only)
+            return "未設定"
+        tool_names(read_object(path), "allow")       # tools の形が違えば、直さずに止める
+        # 書かれていなければ厳格と同じ。
+        if (read_object(path).get("tools") or {}).get("mode", "strict") != self.hook_mode:
+            self.note(f"フックの扱いを「{HOOK_MODES[self.hook_mode]}」にします（{path}）。")
+            if self.read_only:
+                return "未設定"
+            import check_gate
+
+            with self.runner.result_export_lock(self.box / self.runner.TARGETS_LOCK, blocking=True), \
+                    check_gate.gate_lock(self.box):
+                if path.is_symlink():
+                    raise ValueError(f"policy.json は通常のファイルにしてください ({path})")
+                data = read_object(path)
+                data["tools"] = {**data.get("tools", {}), "mode": self.hook_mode}
+                self.runner.write_export_json(path, data)
+        if not self.read_only:
+            self.settings["hook_mode"] = self.hook_mode
+            self.save_state()
+        return "済"
+
     def copilot(self) -> str:
         permission = self.session_tool_setup()
+        hook = self.hook_mode_setup()
         status = self.copilot_prompt()
-        return next((value for value in (permission, status) if value != "済"), "済")
+        return next((value for value in (permission, hook, status) if value != "済"), "済")
 
     def copilot_prompt(self) -> str:
         stay = self.stay
@@ -2493,6 +2560,7 @@ class Wizard:
             "SharePoint リストで一意な request_id の処理枠を作成します。元の team_id、channel_id、message_id を使って Teams に返信し、状態・報告と outbox の成果物リンクを添えます。成功後に sent と返信 ID を保存します。",
         ))
         self.note("運用通知は outbox/*.stuck.json の新規作成をトリガーに、type が goalie-queue-stuck、version が 1 の通知を処理します。notification_id で重複を抑え、許可した運用チャンネルへ状態・滞留時間・原因候補を投稿します。")
+        self.note("承認待ちの通知は outbox/*.approval.json の新規作成をトリガーに、type が goalie-approval、version が 1 のものを処理し、summary を自分宛てに投稿します。")
         self.todo("Power Automate のフローを作る")
         return "手動"
 

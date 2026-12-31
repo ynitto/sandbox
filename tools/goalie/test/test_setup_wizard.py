@@ -1781,7 +1781,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in self.dag.parent.glob("*.yaml")), ["agent-batch.yaml", "agent-cycle.yaml"])
         self.assertNotIn("posts", json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8")))
         self.assertEqual(json.loads(policy.read_text(encoding="utf-8")),
-                         {**before, "tools": {"allow": ["create_session"]}})
+                         {**before, "tools": {"allow": ["create_session"], "mode": "assist"}})
 
     def test_posts_mark_and_collector_are_configured(self):
         self.install_files("--root-dir", self.root)
@@ -1819,7 +1819,7 @@ class SetupWizardTests(unittest.TestCase):
         data["discovery"].pop("collectors")
         original.get("discovery", {}).pop("enabled", None)
         self.assertEqual(data, {**original, "discovery": {**original.get("discovery", {})},
-                                "tools": {"allow": ["create_session"]}})   # 作業セッションの作成は既定で足す
+                                "tools": {"allow": ["create_session"], "mode": "assist"}})   # 作業セッションの作成とフックの補助は既定で入る
 
         # 共有の上限は本人が明示して登録する（ウィザードは自動で足さない）。
         self.register_sources()
@@ -2133,7 +2133,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("ハブをワークスペースにしました", output)
         self.assertTrue(system_setup.is_workspace(self.hub))
         self.assertEqual(json.loads((self.hub / "policy.json").read_text(encoding="utf-8")),
-                         {"custom": 1, "tools": {"allow": ["create_session"]}})
+                         {"custom": 1, "tools": {"allow": ["create_session"], "mode": "assist"}})
         config = json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8"))
         self.assertEqual(config["harvest"], {})
         self.assertFalse(self.harvest.exists())
@@ -2401,7 +2401,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(payload["target"], "hub")
         original_hub_policy["discovery"]["routine_dir"] = str(routines)
         self.assertEqual(json.loads(hub_policy.read_text(encoding="utf-8")),
-                         {**original_hub_policy, "tools": {"allow": ["create_session"]}})
+                         {**original_hub_policy, "tools": {"allow": ["create_session"], "mode": "assist"}})
         del original_hub_policy["discovery"]["routine_dir"]
         hub_policy.write_text(json.dumps(original_hub_policy), encoding="utf-8")
         before = self.snapshot()
@@ -2502,6 +2502,47 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("作業セッションの作成: 許可しない（変更）", screen)
         policy = json.loads((self.hub / "policy.json").read_text(encoding="utf-8"))
         self.assertNotIn("create_session", policy.get("tools", {}).get("allow", []))
+
+    def test_hook_mode_defaults_to_assist_and_keeps_later_edits(self):
+        policy = self.hub / "policy.json"
+
+        def tools():
+            return json.loads(policy.read_text(encoding="utf-8"))["tools"]
+
+        self.run_wizard()
+        self.assertEqual(tools()["mode"], "assist")
+        self.run_wizard("--hook-mode", "strict")
+        self.assertEqual(tools(), {"allow": ["create_session"], "mode": "strict"})
+        self.run_wizard()
+        self.assertEqual(tools()["mode"], "strict")
+        policy.write_text(json.dumps({"tools": {"allow": ["create_session"], "confirm": ["x"]}}), encoding="utf-8")
+        self.run_wizard()   # 人が消したら戻さない
+        self.assertNotIn("mode", tools())
+        self.run_wizard("--hook-mode", "assist")
+        self.assertEqual(tools(), {"allow": ["create_session"], "confirm": ["x"], "mode": "assist"})
+
+    def test_hook_mode_is_not_loosened_by_the_unattended_update(self):
+        self.run_wizard("--hook-mode", "strict")
+        policy = self.hub / "policy.json"
+        policy.write_text(json.dumps({"tools": {"allow": ["create_session"]}}), encoding="utf-8")
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        del state["settings"]["hook_mode"]
+        self.state.write_text(json.dumps(state), encoding="utf-8")
+        before = policy.read_bytes()
+        self.assertIn("フックの扱いを「補助」にします", self.invoke("--check", check=False))
+        wizard = system_setup.Wizard(system_setup.Options(yes=True, root_dir=str(self.root), hub=str(self.hub),
+                                                         pin_source=False))
+        with redirect_stdout(io.StringIO()):
+            wizard.resolve_settings()
+            self.assertEqual(wizard.hook_mode_setup(), "済")
+        self.assertEqual(policy.read_bytes(), before)
+
+    def test_hook_mode_can_be_changed_on_the_confirmation_screen(self):
+        code, screen, _ = self.converse(edit("hook_mode", "0") + [""], "--sync-dir", str(self.sync))
+        self.assertEqual(code, 0)
+        self.assertIn("フックの扱い: 補助（既定）", screen)
+        self.assertIn("フックの扱い: 厳格（変更）", screen)
+        self.assertEqual(json.loads((self.hub / "policy.json").read_text(encoding="utf-8"))["tools"].get("mode", "strict"), "strict")
 
     def test_wizard_takes_no_options(self):
         error = io.StringIO()

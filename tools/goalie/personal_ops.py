@@ -1776,6 +1776,8 @@ def detect_stuck(args):
     try:
         folder_access(outbox, write=True)
         busy = runner.busy_targets(box, runner.norm(hub))
+        import action_approvals
+        approvals = action_approvals.held_jobs(box)     # 承認待ちは別の通知で知らせる
         for state in STUCK_STATES:
             folder = box / state
             folder_access(folder)
@@ -1788,7 +1790,7 @@ def detect_stuck(args):
                     since = path.stat().st_mtime
                     age = now - since
                     # 集約投稿の確認待ちは claim 側でまとめて知らせる。欠落だけなら通知しない。
-                    if path.stem.endswith(runner.INTAKE_LABELS) or (box / "held" / "unknown" / name).exists():
+                    if path.stem in approvals or path.stem.endswith(runner.INTAKE_LABELS) or (box / "held" / "unknown" / name).exists():
                         continue
                     if age < args.threshold_sec or (box / "results" / name).exists():
                         continue

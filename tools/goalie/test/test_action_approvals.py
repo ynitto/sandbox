@@ -1,0 +1,396 @@
+"""フックの「補助」と、承認待ち（停止・通知・承認・再開）を確かめる。"""
+
+import contextlib
+import io
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import action_approvals as aa
+import execution_exceptions as ee
+import goalie
+import runner
+
+PUSH = "git push https://github.com/example/app main"
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        self.root = root
+        self.ws, self.app, self.vault, self.state = root / "hub", root / "app", root / "vault", root / "state"
+        self.outbox = root / "outbox"
+        goalie.init_workspace(self.ws, "作業場", goalie.now_ts())
+        for folder in (self.app, self.vault, self.state, self.outbox):
+            folder.mkdir()
+        (self.state / "profile.json").write_text(json.dumps({"packs": {"discipline": {"enabled": True}}}), encoding="utf-8")
+        self.box = self.ws / goalie.JOB_BOX
+        runner.ensure_box(self.box)
+        (self.box / runner.TARGETS).write_text(json.dumps({
+            "targets": {"app": {"dir": str(self.app), "steps": False}}, "hub_steps": False,
+            "discipline": {"state_dir": str(self.state)}}), encoding="utf-8")
+        config = self.ws / ".goalie" / "obsidian.json"
+        config.write_text(json.dumps({"vault": str(self.vault), "wiki_dir": "llm-wiki"}), encoding="utf-8")
+        self.tools()
+
+    def tools(self, **extra):
+        policy = goalie.load_policy(self.ws)
+        policy["tools"] = {"mode": "assist", "git_push_hosts": ["gitlab.example.local"], **extra}
+        goalie.write_json(self.ws / "policy.json", policy)
+
+    def hook(self, tool, args, *, cwd=None, sid="s1"):
+        payload = {"cwd": str(cwd or self.ws), "toolName": tool, "sessionId": sid, "toolArgs": args}
+        output = io.StringIO()
+        with patch("sys.stdin", io.StringIO(json.dumps(payload))), contextlib.redirect_stdout(output):
+            self.assertEqual(goalie.main(["policy", "hook", "--state", str(self.state)]), 0)
+        text = output.getvalue().strip()
+        data = json.loads(text) if text else {}
+        return data.get("permissionDecisionReason", "") if data.get("permissionDecision") == "deny" else ""
+
+    def post(self, command, stdout, sid):
+        payload = {"cwd": str(self.ws), "toolName": "powershell", "sessionId": sid, "toolArgs": {"command": command},
+                   "toolResult": {"resultType": "success", "textResultForLlm": stdout}}
+        with patch("sys.stdin", io.StringIO(json.dumps(payload))), contextlib.redirect_stdout(io.StringIO()):
+            goalie.main(["policy", "hook", "--event", "postToolUse", "--state", str(self.state)])
+
+    def shell(self, command, **kw):
+        return self.hook("powershell", {"command": command}, **kw)
+
+    def dispatch(self, prompt="見積りツールの修正", to=None):
+        """依頼を置き、取り出して、振り先へ渡し終えた状態にする。"""
+        ident = runner.submit(self.box, prompt, to=str(to or self.app))
+        self.hand_over(ident)
+        return ident
+
+    def hand_over(self, ident):
+        self.assertEqual(runner.claim_next(self.box), ident)
+        base = runner.self_command("python", self.ws, None)
+        text = runner.job_text(self.box, ident, base, 0, 0, "python", hub=self.ws)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runner.main(["dispatched", "--dir", str(self.ws), "--id", ident]), 0)
+        return text
+
+    def sync(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(goalie.main(["system", "jobs", "sync-approvals", "--dir", str(self.ws),
+                                          "--outbox", str(self.outbox)]), 0)
+        return out.getvalue()
+
+    def note(self):
+        return ee.read_note(self.ws) or ""
+
+    def tick(self, label):
+        path = ee.note_path(self.ws)
+        text = path.read_text(encoding="utf-8")
+        changed = re.sub(rf"- \[ \] ({re.escape(label)})", r"- [x] \1", text, count=1)
+        self.assertNotEqual(text, changed, text)
+        path.write_text(changed, encoding="utf-8")
+
+
+class AssistModeTest(Base):
+    def test_unknown_tools_and_ordinary_work_pass_in_the_hub(self):
+        for tool, args in (("skill", {"skill": "x"}), ("brand_new_tool", {"foo": 1}), ("create_session", {"path": "x"}),
+                           ("web_fetch", {"url": "https://example.com"}), ("mcp__x__y", {"a": 1}),
+                           ("view", {"path": str(self.root)}), ("edit", {"path": str(self.ws / "outbox/a.md"), "content": "x"})):
+            with self.subTest(tool=tool):
+                self.assertEqual(self.hook(tool, args), "")
+        nxt = runner.self_command("python", self.ws, None).replace("<CMD>", "next")
+        for command in (nxt, nxt + " 2>&1 | Out-String", f'cd "{self.ws}"; {nxt}', "Get-ChildItem", "Get-Content policy.json",
+                        "git status", "rm -rf node_modules", "Remove-Item -Recurse -Force ./dist",
+                        f'python "{Path(goalie.__file__)}" system jobs show --dir "{self.ws}"'):
+            with self.subTest(command=command):
+                self.assertEqual(self.shell(command), "")
+
+    def test_mode_absent_keeps_strict(self):
+        policy = goalie.load_policy(self.ws)
+        policy["tools"] = {}
+        goalie.write_json(self.ws / "policy.json", policy)
+        self.assertIn("担当の仕事が特定できない", self.shell("Get-ChildItem"))
+
+    def test_settings_records_and_human_commands_are_stopped_and_reported(self):
+        note = ee.note_path(self.ws)
+        for path in ("policy.json", ".goalie/workspace.json", ".copilot-jobs/pending/x.md", ".github/hooks/goalie.json", note):
+            with self.subTest(path=path):
+                self.assertIn("変えられません", self.hook("edit", {"path": str(path), "content": "x"}))
+        for command in ("Set-Content policy.json '{}'", "echo x > .copilot-jobs/action-approvals.json",
+                        "rm -rf .goalie", """python -c "open('policy.json','w')" """, "cd .goalie; echo 1 > works.json"):
+            with self.subTest(command=command):
+                self.assertIn("変えられません", self.shell(command))
+        for tail in ("system jobs approvals --id x --decision once", "system jobs close", "proposal approve x"):
+            with self.subTest(tail=tail):
+                self.assertIn("人が", self.shell(f'python "{Path(goalie.__file__)}" {tail} --dir "{self.ws}"'))
+        self.sync()
+        self.assertIn("## 止めた操作", self.note())
+        self.assertNotIn("1 回だけ許可", self.note())
+
+    def test_deny_list_still_wins(self):
+        self.tools(deny=["skill"], shell="deny")
+        self.assertIn("止めています", self.hook("skill", {}))
+        self.assertIn("deny", self.shell("ls"))
+
+    def test_broad_delete(self):
+        self.dispatch()
+        for command in ("rm -rf .", "rm -rf *", "rm -rf ..", "rm -rf /", "rm -rf ~", "Remove-Item -Recurse -Force $target",
+                        "Remove-Item -Path .git -Recurse", "git clean -fdx", 'powershell -Command "Remove-Item -Recurse *"',
+                        "rmdir /s /q ..", "cd ..; rm -rf app", "Get-ChildItem | Remove-Item -Recurse",
+                        "rm -rf /opt/zz-other", "rm -rf build ../other/*/../.."):
+            with self.subTest(command=command):
+                self.assertTrue(aa.broad_delete(command, self.app, self.app), command)
+        for command in ("rm -rf build", "rm -rf src/gen dist", "Remove-Item a.txt", "git clean -n", "echo rm -rf /",
+                        "Remove-Item -Recurse -Force build -ErrorAction SilentlyContinue",
+                        f'rm -rf "{Path(tempfile.gettempdir()) / "zz-other"}"'):
+            with self.subTest(command=command):
+                self.assertFalse(aa.broad_delete(command, self.app, self.app), command)
+
+
+class QueueKeepsMovingTest(Base):
+    """承認を待つ間も、同じフォルダの次の依頼を安全なときは先に進める。"""
+
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=self.app, check=True,
+                       capture_output=True)
+
+    def repository(self):
+        self.git("init", "-b", "main")
+        (self.app / "a.txt").write_text("1", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-m", "1")
+
+    def test_clean_repository_is_released_and_the_old_session_stays_stopped(self):
+        self.repository()
+        first = self.dispatch("先の依頼")
+        self.shell(PUSH, cwd=self.app)
+        self.sync()
+        self.assertNotIn("次の依頼も待っています", self.note())
+        second = self.dispatch("次の依頼")
+        self.assertTrue(self.shell("git status", cwd=self.app, sid="s1"))      # 止まったセッションは止まったまま
+        self.assertEqual(self.shell("git status", cwd=self.app, sid="s2"), "")
+        self.assertIn("承認待ち", self.shell("rm -rf .", cwd=self.app, sid="s2"))
+        self.assertEqual({row["job_id"] for row in aa.waiting(self.box)}, {first, second})
+        # 許可しても、いま動いている依頼が終わるまでは同じフォルダに重ねない
+        aa.choose(self.box, aa.waiting(self.box)[0]["id"], "once")
+        aa.settle(self.box)
+        self.assertTrue((self.box / "pending" / f"{first}.md").exists())
+        self.assertTrue(self.shell("git status", cwd=self.app, sid="s1"))
+        self.assertIsNone(runner.claim_next(self.box))
+        self.assertTrue(runner.finish(self.box, second, "ok", "x", state="dispatched"))
+        self.hand_over(first)
+        self.assertEqual(self.shell(PUSH, cwd=self.app, sid="s3"), "")
+
+    def test_changed_content_needs_a_new_approval(self):
+        self.repository()
+        ident = self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        aa.choose(self.box, aa.waiting(self.box)[0]["id"], "once")
+        aa.settle(self.box)
+        (self.app / "a.txt").write_text("2", encoding="utf-8")
+        self.git("commit", "-am", "2")
+        self.hand_over(ident)
+        self.assertIn("承認待ち", self.shell(PUSH, cwd=self.app, sid="s2"))
+
+    def test_unsaved_changes_or_a_delete_keep_the_folder(self):
+        self.repository()
+        for prepare, command in ((lambda: (self.app / "b.txt").write_text("x", encoding="utf-8"), PUSH),
+                                 (lambda: (self.app / "b.txt").unlink(), "rm -rf .")):
+            prepare()
+            ident = self.dispatch()
+            self.shell(command, cwd=self.app, sid=ident)
+            runner.submit(self.box, "次", to=str(self.app), job_id=None)
+            self.assertIsNone(runner.claim_next(self.box))
+            self.sync()
+            self.assertIn("次の依頼も待っています", self.note())
+            self.assertTrue(runner.finish(self.box, ident, "failed", "x", state="dispatched"))
+            later = runner.claim_next(self.box)
+            runner.finish(self.box, later, "failed", "x")
+
+    def test_hub_job_does_not_block_the_hub(self):
+        ident = runner.submit(self.box, "ハブの作業")
+        self.hand_over(ident)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(runner.main(["start", "--dir", str(self.ws), "--id", ident]), 0)
+        self.post(f'python "{Path(runner.__file__).resolve()}" start --dir "{self.ws}" --id {ident}', out.getvalue(), sid="w")
+        self.assertIn("承認待ち", self.shell(PUSH, sid="w"))
+        later = runner.submit(self.box, "次のハブの作業")
+        self.assertEqual(runner.claim_next(self.box), later)
+
+
+class ApprovalFlowTest(Base):
+    def test_folder_without_a_job_is_untouched(self):
+        self.assertEqual(self.shell(PUSH, cwd=self.app), "")
+
+    def test_stop_notify_approve_resume_finish(self):
+        ident = self.dispatch()
+        self.assertEqual(self.shell("npm test", cwd=self.app), "")
+        why = self.shell(PUSH, cwd=self.app)
+        self.assertIn("承認待ち", why)
+        # 止まったセッションは読むことしかできない（報告で「失敗」に倒さない）
+        self.assertIn("承認待ち", self.shell("git status", cwd=self.app))
+        self.assertEqual(self.hook("view", {"path": "a"}, cwd=self.app), "")
+        # 期限切れでも、承認を待つ間は失敗にしない
+        self.assertIsNone(runner.claim_next(self.box, wall=lambda: goalie.now_ts() + 7 * 3600))
+        self.assertTrue((self.box / "dispatched" / f"{ident}.md").exists())
+
+        self.sync()
+        note = self.note()
+        for text in ("## 承認待ち（1 件）", "見積りツールの修正", "github.com/example/app", PUSH, "1 回だけ許可して再開する",
+                     "この送信先を今後も許可して再開する", "却下して依頼を終える"):
+            self.assertIn(text, note)
+        self.assertIn("要確認: 作業が承認待ちで止まっています（1 件）", aa.today_line(self.box))
+        sent = list(self.outbox.glob("*.approval.json"))
+        self.assertEqual(len(sent), 1)
+        payload = sent[0].read_text(encoding="utf-8")
+        self.assertEqual(json.loads(payload)["type"], "goalie-approval")
+        for secret in ("見積り", "example/app", ident):
+            self.assertNotIn(secret, payload)
+        self.sync()
+        self.assertEqual(len(list(self.outbox.glob("*.approval.json"))), 1)
+
+        self.tick("1 回だけ許可")
+        self.sync()
+        self.assertTrue((self.box / "pending" / f"{ident}.md").exists())
+        self.assertEqual(aa.today_line(self.box), "")
+        self.assertEqual(list(self.outbox.glob("*.approval.json")), [])
+        text = self.hand_over(ident)
+        self.assertIn(PUSH, text)
+        self.assertIn("見積りツールの修正", text)
+        # 前のセッションは動けない。新しいセッションは承認された操作だけを通せる
+        self.assertTrue(self.shell(PUSH, cwd=self.app, sid="s1"))
+        self.assertIn("承認待ち", self.shell(PUSH + " --force", cwd=self.app, sid="s2"))
+
+    def test_once_is_consumed(self):
+        ident = self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        self.sync()
+        self.tick("1 回だけ許可")
+        self.sync()
+        self.hand_over(ident)
+        self.assertEqual(self.shell(PUSH, cwd=self.app, sid="s2"), "")
+        with patch.object(aa, "GRACE_SEC", -1):
+            self.assertIn("承認待ち", self.shell(PUSH, cwd=self.app, sid="s2"))
+
+    def test_always_allows_this_remote_only(self):
+        ident = self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        self.sync()
+        self.tick("この送信先を今後も")
+        self.sync()
+        self.hand_over(ident)
+        self.assertEqual(self.shell("git push git@github.com:example/app.git topic", cwd=self.app, sid="s2"), "")
+        self.assertIn("承認待ち", self.shell("git push https://github.com/example/other main", cwd=self.app, sid="s2"))
+
+    def test_reject_finishes_as_failed_and_frees_the_folder(self):
+        ident = self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        self.sync()
+        self.tick("却下して")
+        self.sync()
+        self.assertIn("status: failed", (self.box / "results" / f"{ident}.md").read_text(encoding="utf-8"))
+        self.assertEqual(runner.busy_targets(self.box, str(self.ws)), set())
+        self.assertEqual(self.shell("git status", cwd=self.app), "")
+
+    def test_two_ticks_do_nothing_and_are_explained(self):
+        ident = self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        self.sync()
+        self.tick("1 回だけ許可")
+        self.tick("却下して")
+        self.sync()
+        self.assertTrue((self.box / "dispatched" / f"{ident}.md").exists())
+        self.assertIn("1 つだけ選んでください", self.note())
+
+    def test_confirm_tool_and_command_line_decision(self):
+        self.tools(confirm=["mail_send"])
+        ident = self.dispatch()
+        self.assertIn("承認待ち", self.hook("mail_send", {"to": "a"}, cwd=self.app))
+        listing = io.StringIO()
+        with contextlib.redirect_stdout(listing):
+            self.assertEqual(goalie.main(["system", "jobs", "approvals", "--dir", str(self.ws)]), 0)
+        key = next(iter(aa.waiting(self.box)))["id"]
+        self.assertIn(key, listing.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(goalie.main(["system", "jobs", "approvals", "--dir", str(self.ws), "--id", key,
+                                          "--decision", "once"]), 0)
+        self.hand_over(ident)
+        self.assertEqual(self.hook("mail_send", {"to": "a"}, cwd=self.app, sid="s2"), "")
+        self.assertIn("承認待ち", self.hook("mail_send", {"to": "b"}, cwd=self.app, sid="s2"))
+
+    def test_other_note_updates_do_not_lose_a_tick(self):
+        ident = self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        self.sync()
+        self.tick("1 回だけ許可")
+        ee.write_note(self.ws, self.box)
+        self.sync()
+        self.assertTrue((self.box / "pending" / f"{ident}.md").exists())
+
+    def test_steps_job_resumes_at_the_same_step(self):
+        data = json.loads((self.box / runner.TARGETS).read_text(encoding="utf-8"))
+        data["targets"]["app"].pop("steps")
+        (self.box / runner.TARGETS).write_text(json.dumps(data), encoding="utf-8")
+        ident = self.dispatch()
+        before = runner.load_steps(self.box, ident)
+        self.assertIsNotNone(before)
+        self.shell(PUSH, cwd=self.app)
+        self.sync()
+        self.tick("1 回だけ許可")
+        self.sync()
+        self.assertEqual(runner.load_steps(self.box, ident)["at"], before["at"])
+        self.assertIn(PUSH, self.hand_over(ident))
+
+    def test_closed_job_drops_the_request(self):
+        ident = self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        self.assertTrue(runner.finish(self.box, ident, "failed", "x", state="dispatched"))
+        self.sync()
+        self.assertEqual(aa.waiting(self.box), [])
+
+    def test_waiting_is_shown_in_the_queue_and_not_reported_as_stuck(self):
+        self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        later = runner.submit(self.box, "次", to=str(self.app))
+        reasons = dict(runner.pending_reasons(self.box, str(self.ws)))
+        self.assertIn("承認待ち", reasons[later])
+
+    def test_long_command_is_refused_without_a_request(self):
+        self.dispatch()
+        self.assertIn("短い", self.shell(PUSH + " " + "x" * 3000, cwd=self.app))
+        self.assertEqual(aa.waiting(self.box), [])
+
+    def test_hub_job_from_claim_to_finish_through_the_hook(self):
+        """取り出しから完了まで、goalie が渡すコマンドを一つずつフックに通す。"""
+        ident = runner.submit(self.box, "ハブの作業")
+        nxt = runner.self_command("python", self.ws, None).replace("<CMD>", "next")
+        self.assertEqual(self.shell(nxt, sid="hub"), "")
+        self.assertEqual(runner.claim_next(self.box), ident)
+        text = runner.job_text(self.box, ident, runner.self_command("python", self.ws, None), 0, 0, "python", hub=self.ws)
+        self.assertEqual(self.hook("create_session", {"prompt": text}, sid="hub"), "")
+        commands = [line.strip() for line in text.splitlines() if "runner.py" in line]
+        self.assertGreaterEqual(len(commands), 3)
+        for command in commands:
+            sid = "hub" if command == commands[0] else "worker"
+            self.assertEqual(self.shell(command, sid=sid), "", command)
+            if " start " in command:
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(runner.main(["start", "--dir", str(self.ws), "--id", ident]), 0)
+                self.post(command, out.getvalue(), sid=sid)
+        self.assertIn("承認待ち", self.shell(PUSH, sid="worker"))
+        self.assertEqual(self.shell(nxt, sid="hub"), "")          # 取り出し役は止めない
+        self.assertIn("承認待ち", self.shell("git status", sid="worker"))
+        report = re.search(r"結果を (\S+?\.md) に書きます", text)[1]
+        self.assertEqual(self.hook("create", {"path": report, "content": "OK"}, sid="other"), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -91,7 +91,10 @@ def render(service, requests=None, *, note=None):
         import execution_exceptions
         import runner as _runner
 
-        line = execution_exceptions.today_line(service.hub / _runner.BOX_NAME)
+        import action_approvals
+
+        line = "\n".join(filter(None, (action_approvals.today_line(service.hub / _runner.BOX_NAME),
+                                       execution_exceptions.today_line(service.hub / _runner.BOX_NAME))))
     except Exception:
         line = ""
     if line:

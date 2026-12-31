@@ -573,6 +573,8 @@ python -B tools/goalie/goalie.py system jobs notify-stuck --dir "<ハブ>" --out
 
 Power Automate では同期 outbox のファイル作成をトリガーに、末尾が `.stuck.json` で種別と版が一致するファイルを処理する。`notification_id` を一意キーに投稿済みを管理し、指定の運用チャンネルへ `job_ref`、滞留状態・時間、原因候補を投稿する。
 
+作業が承認待ちで止まったとき、または設定や記録の変更を止めたときは、同じ段が `<notification_id>.approval.json` を出力する。`type: goalie-approval`、`version: 1`、`notification_id`、`status`（承認待ちは `waiting`、止めただけなら `stopped`）、`summary`、`since` と、vault を使っていればノートへの `note` を含む。操作の内容・送信先・依頼の題名は含めない。フローに末尾が `.approval.json` の分岐を足し、`summary` を自分宛てに投稿する。選択は Wiki の「実行の確認待ち」か端末で行う（[フックの扱い](../../../tools/goalie/README.md#フックの扱い補助と厳格)）。選び終えるとファイルは消える。
+
 通知を受けて作業セッションが動いていないと確かめた依頼は、`goalie system jobs close --dir "<ハブ>"` で一覧し、`--id` と確認番号を付けて「失敗」として閉じる。印付けなど集約投稿に由来する依頼は自動ではやり直さないので、この手順で閉じるまで同じフォルダ宛ての依頼が流れない。手順は [goalie の README](../../../tools/goalie/README.md#動いていない依頼を片付ける) を参照。
 
 ### 設定のずれを確かめる

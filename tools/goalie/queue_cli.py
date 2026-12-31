@@ -8,7 +8,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-JOBS = ("show", "close", "withdraw", "notify-stuck", "export")
+JOBS = ("show", "close", "withdraw", "approvals", "notify-stuck", "sync-approvals", "export")
 TARGETS = ("add", "remove", "list", "sync", "correct")
 
 
@@ -42,6 +42,16 @@ def jobs_parser() -> argparse.ArgumentParser:
     withdraw.add_argument("--kind", choices=("auto", "posts-mark", "feed-triage"), default="auto",
                           help="取り下げる種類（既定 auto: 印付けと振り分けの両方）")
     withdraw.add_argument("--confirm", help="確認番号を指定して適用する")
+
+    approvals = sub.add_parser("approvals", help="承認待ちで止まった作業と止めた操作を見る・選ぶ（既定は一覧のみ）")
+    _box(approvals)
+    approvals.add_argument("--id", help="一覧に出た番号")
+    approvals.add_argument("--decision", choices=("once", "always", "reject", "ack"),
+                           help="once: 1 回だけ許可 / always: 今後も許可 / reject: 却下して依頼を終える / ack: 止めた操作を確認した")
+
+    sync = sub.add_parser("sync-approvals", help="承認待ちの選択を取り込み、再開と通知を行う（goalie run が呼ぶ）")
+    _box(sync)
+    sync.add_argument("--outbox", help="同期 outbox")
 
     stuck = sub.add_parser("notify-stuck", help="長時間残っている依頼の通知 JSON を同期 outbox に出す（goalie run が呼ぶ）")
     _box(stuck)
@@ -109,6 +119,10 @@ def _jobs(args) -> int:
         return runner.cmd_unstick(args)
     if args.action == "withdraw":
         return runner.cmd_sweep(args)
+    if args.action in ("approvals", "sync-approvals"):
+        import action_approvals
+
+        return action_approvals.command(args)
     if args.action == "notify-stuck":
         return runner.cmd_detect_stuck(args)
     return runner.cmd_export_results(args)

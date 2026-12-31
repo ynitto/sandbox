@@ -904,11 +904,14 @@ def _holder_destination(box: Path, state: str, path: Path, hub: str) -> "str | N
 
 def busy_targets(box: Path, hub: str | None, *, ignore: "set[str] | None" = None) -> "set[str]":
     """取りかかり中か、振ったまま終わっていない依頼の振り先。"""
+    import action_approvals
+
     hub = norm(hub or box.parent)
+    ignore = (ignore or set()) | action_approvals.released_jobs(box)   # 承認を待つ間、フォルダを空けた依頼
     out = set()
     for state in ("running", "dispatched"):
         for path in (box / state).glob("*.md"):
-            if ignore and path.stem in ignore:
+            if path.stem in ignore:
                 continue
             destination = _holder_destination(box, state, path, hub)
             if destination is not None:
@@ -921,8 +924,11 @@ def queue_blockers(box: Path, hub: str | None = None, now: "float | None" = None
 
     取り出し・移動はしない。表示用に ID・状態・経過秒・結果不明の保留かどうかだけを返し、振り先のパスは返さない。
     """
+    import action_approvals
+
     hub = norm(hub or box.parent)
     now = time.time() if now is None else now
+    held, released = action_approvals.held_jobs(box), action_approvals.released_jobs(box)
     holders = []
     for state in ("running", "dispatched"):
         folder = box / state
@@ -931,11 +937,12 @@ def queue_blockers(box: Path, hub: str | None = None, now: "float | None" = None
                 continue
             try:
                 age = max(now - path.stat().st_mtime, 0)
-                destination = _holder_destination(box, state, path, hub)
+                destination = None if path.stem in released else _holder_destination(box, state, path, hub)
             except OSError:
                 continue
             holders.append({"id": path.stem, "state": state, "destination": destination, "age": age,
-                            "held_unknown": (box / "held" / "unknown" / path.name).exists(), "waiting": 0})
+                            "held_unknown": (box / "held" / "unknown" / path.name).exists(), "waiting": 0,
+                            "approval": path.stem in held})
     busy = {row["destination"] for row in holders if row["destination"] is not None}
     waiting: dict = {}
     folder = box / "pending"
@@ -982,7 +989,7 @@ def pending_reasons(box: Path, hub: str | None = None, now: "float | None" = Non
     folder = box / "pending"
     if not folder.is_dir():
         return []
-    holders = {row["destination"]: row["id"] for row in queue_blockers(box, hub, now)
+    holders = {row["destination"]: row["id"] + ("・承認待ち" if row["approval"] else "") for row in queue_blockers(box, hub, now)
                if row["destination"] is not None and not (is_today_job(row["id"]) and row["age"] >= JOB_STALE)}
     rows = []
     for path in sorted(folder.glob("*.md")):
@@ -1066,8 +1073,11 @@ def reject(box: Path, path: Path, why: str) -> None:
 
 def expire_dispatched(box: Path, now: float, stale: float) -> None:
     """振ったまま finish の来ない依頼を、止まったものとして失敗にする（振り先を空ける。二重にならないよう振り直さない）。"""
+    import action_approvals
+
+    held = action_approvals.held_jobs(box)
     for path in sorted((box / "dispatched").glob("*.md")):
-        if is_today_job(path.stem):
+        if is_today_job(path.stem) or path.stem in held:
             continue
         if _uncertain(box, path):
             if (box / "results" / path.name).exists():
@@ -1302,10 +1312,13 @@ def _uncertain(box: Path, path: Path) -> bool:
 
 
 def _review_intake(box: Path, now: float, stale_sec: float, dispatch_stale: float) -> None:
+    import action_approvals
+
+    held = action_approvals.held_jobs(box)
     new = False
     for state, limit in (("pending", None), ("running", stale_sec), ("dispatched", dispatch_stale)):
         for path in (box / state).glob("*.md"):
-            if (box / "results" / path.name).exists():
+            if (box / "results" / path.name).exists() or path.stem in held:
                 continue
             try:
                 if limit is None:
@@ -1345,6 +1358,9 @@ def claim_available(box: Path, stale_sec: float, now: float, dispatch_stale: flo
     _review_intake(box, now, stale_sec, dispatch_stale)
     expire_dispatched(box, now, dispatch_stale)
     resend_attention(box)
+    import action_approvals
+
+    held = action_approvals.held_jobs(box)      # 承認を待つ依頼は期限切れにせず、振り先も空けない
     ignore_busy = set()
     for path in (box / "dispatched").glob("*.md"):
         if is_today_job(path.stem):
@@ -1357,6 +1373,8 @@ def claim_available(box: Path, stale_sec: float, now: float, dispatch_stale: flo
         try:
             if (box / "results" / path.name).exists():
                 _write_result(box, path.stem, None, "")
+                continue
+            if path.stem in held:
                 continue
             age = now - path.stat().st_mtime
             if is_today_job(path.stem):

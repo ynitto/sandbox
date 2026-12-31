@@ -63,7 +63,7 @@ def help_main():
 
 設定・表示:
   system     初期設定（setup）・診断（doctor・drift・e2e）・設定の控え（backup・restore）・フック（hooks）
-  system jobs     受け箱の依頼を見る・片付ける（show・close・withdraw・notify-stuck・export）
+  system jobs     受け箱の依頼を見る・片付ける（show・close・withdraw・approvals・notify-stuck・sync-approvals・export）
   system targets  振り先を見る・直す（add・remove・list・sync・correct）
   system prompt   Copilot アプリの自動実行に貼るプロンプト
   system prune    古い記録の片付け（既定は調べるだけ。--apply で消す）
