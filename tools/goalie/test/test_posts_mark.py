@@ -444,11 +444,26 @@ class PostsMarkTests(unittest.TestCase):
         # 拾われないまま 24 時間たった依頼は取り下げてから出し直す。
         old = self.pending()["job_id"]
         result = self.run_batch(now=NOW + dt.timedelta(hours=25))
-        self.assertEqual(result["collected"]["state"], "expired")
+        self.assertEqual(result["collected"]["state"], "unsent")
         self.assertFalse((self.box / "pending" / f"{old}.md").exists())
-        self.assertTrue((self.box / "tmp" / f"{old}.withdrawn.md").exists())
-        self.assertEqual(result["collected"]["gave_up"], 1)   # 失敗・期限切れが 3 回続いたので処理済みにした
+        self.assertTrue(runner.posts_unsent(self.box, old))
+        self.assertEqual(result["submitted"]["state"], "submitted")
+        self.assertEqual(list(posts_mark.load_ledger(self.hub)["attempts"].values()), [2])
+        self.answer(self.pending(), [], status="failed")
+        self.assertEqual(self.run_batch(now=NOW + dt.timedelta(hours=26))["collected"]["gave_up"], 1)
         self.assertEqual(list((self.box / "pending").glob("*.md")), [])
+
+    def test_expired_pending_cannot_be_replaced_until_move_succeeds(self):
+        from unittest.mock import patch
+        self.post()
+        self.run_batch()
+        old = self.pending()["job_id"]
+        with patch("job_sweep.os.rename", side_effect=PermissionError):
+            result = self.run_batch(now=NOW + dt.timedelta(hours=25))
+        self.assertEqual(result["collected"]["state"], "waiting")
+        self.assertEqual(self.pending()["job_id"], old)
+        self.assertEqual([p.stem for p in (self.box / "pending").glob("*.md")], [old])
+        self.assertFalse(posts_mark.load_ledger(self.hub)["attempts"])
 
     def test_stopped_while_sending_checks_the_box_before_sending_again(self):
         # batch が時間切れで止められても、同じ依頼を二重に置かない（送る前に「この ID で送る」を残す）。

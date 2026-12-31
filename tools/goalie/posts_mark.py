@@ -387,14 +387,14 @@ def collect(hub: Path, ledger: dict, now: dt.datetime, me=()) -> dict:
             age = now.timestamp() - dt.datetime.fromisoformat(pending["submitted_at"]).timestamp()
         except (KeyError, ValueError):
             age = PENDING_STALE + 1
-        if not _job_alive(box, pending["job_id"]) or (age > PENDING_STALE and not runner.posts_held(box, pending["job_id"])):
-            # まだ拾われていない古い依頼は取り下げる（出し直しと二重にならないように）。
-            waiting = box / "pending" / f"{pending['job_id']}.md"
-            if waiting.is_file():
-                try:
-                    os.replace(waiting, box / "tmp" / f"{pending['job_id']}.withdrawn.md")
-                except OSError:
-                    pass
+        job_id = pending["job_id"]
+        if age > PENDING_STALE and (box / "pending" / f"{job_id}.md").is_file():
+            # 出典待ちの印付けは、代わりの候補があるときだけ submit で選び直す。
+            import job_sweep
+            if not runner.posts_held(box, job_id) and job_sweep.withdraw_unsent(hub, box, job_id, LABEL):
+                ledger["pending"] = None
+                return {"state": "unsent", "batch_id": pending["batch_id"]}
+        elif not _job_alive(box, job_id):
             gave_up = _fail(hub, ledger, pending, "結果が出ないまま依頼が無くなった・古くなった", stamp)
             return {"state": "expired", "batch_id": pending["batch_id"], "gave_up": gave_up}
         return {"state": "waiting", "batch_id": pending["batch_id"], "job_id": pending["job_id"]}
@@ -447,7 +447,7 @@ def submit(hub: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int)
     else:
         rows = posts.model_items(hub)
     items = candidates(rows, ledger, limit, me=me)
-    if pending and (not items or not job_sweep.withdraw_missing(hub, runner.box_of(hub), pending["job_id"], LABEL)):
+    if pending and (not items or not job_sweep.withdraw_unsent(hub, runner.box_of(hub), pending["job_id"], LABEL)):
         return {"state": "busy"}
     names = {name.strip().casefold() for name in me if name.strip()}
     for item in items:

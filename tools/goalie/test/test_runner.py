@@ -163,6 +163,54 @@ class BoxTest(unittest.TestCase):
             self.assertIsNone(job.claim_next(self.box))
             self.assertEqual(check.call_count, 3)
 
+    def test_long_waiting_batch_gets_a_turn_unless_held(self):
+        guard = dict(identities=["x"], hashes={"x": "old"}, visibility="public", shared=False)
+        batch = job.submit(self.box, "batch", "posts-mark", intake_guard=guard)
+        now = time.time()
+        stamp = now - job.INTAKE_PRIORITY_WAIT - 1
+        os.utime(self.box / "pending" / f"{batch}.md", (stamp, stamp))
+        other = job.submit(self.box, "other")
+        with patch("posts.guard", return_value="missing"):
+            self.assertEqual(job.claim_next(self.box), other)
+        self.assertTrue(job.finish(self.box, other, "ok", "done"))
+        other = job.submit(self.box, "other")
+        with patch("posts.guard_snapshot", side_effect=AssertionError("出典待ちは毎回走査しない")):
+            self.assertEqual(job.claim_next(self.box), other)
+        self.assertTrue(job.finish(self.box, other, "ok", "done"))
+        job.submit(self.box, "other")
+        with patch("posts.guard", return_value="ok"):
+            self.assertEqual(job.claim_next(self.box, wall=lambda: now + 65), batch)
+
+    def test_scan_releases_claim_lock_and_rechecks_destination(self):
+        guard = dict(identities=["x"], hashes={"x": "old"}, visibility="public", shared=False)
+        batch = job.submit(self.box, "batch", "posts-mark", intake_guard=guard)
+
+        def scan(hub):
+            other = job.submit(self.box, "other")
+            self.assertEqual(job.claim_next(self.box, lock_wait=0), other)
+            return {"items": {"x": {"deleted": False, "content_hash": "old", "body_hash": "old"}},
+                    "private_ids": set(), "allow_private": True}
+
+        with patch("posts.guard_snapshot", side_effect=scan) as read:
+            self.assertIsNone(job.claim_next(self.box))
+            read.assert_called_once()
+        self.assertTrue((self.box / "pending" / f"{batch}.md").is_file())
+
+    def test_new_batch_never_uses_an_earlier_scan(self):
+        guard = dict(identities=["x"], hashes={"x": "new"}, visibility="public", shared=False)
+        job.submit(self.box, "before", "posts-mark", intake_guard=guard)
+        arrived = []
+
+        def scan(hub):
+            arrived.append(job.submit(self.box, "after", "feed-draft", intake_guard=guard))
+            return {"items": {"x": {"deleted": False, "content_hash": "old", "body_hash": "old"}},
+                    "private_ids": set(), "allow_private": True}
+
+        with patch("posts.guard_snapshot", side_effect=scan):
+            self.assertIsNone(job.claim_next(self.box))
+        with patch("posts.guard", return_value="ok"):
+            self.assertEqual(job.claim_next(self.box), arrived[0])
+
     def test_intake_missing_does_not_block_next_job(self):
         check = dict(identities=["x"], hashes={}, visibility="public", shared=False)
         held = job.submit(self.box, "hold", intake_guard=check)

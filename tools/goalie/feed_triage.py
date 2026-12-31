@@ -372,21 +372,13 @@ def collect(hub: Path, ledger: dict, now: dt.datetime) -> dict:
         job_id = pending["job_id"]
         submitted = _parse(pending["submitted_at"])
         overdue = submitted is not None and now.timestamp() - submitted.timestamp() > PENDING_STALE
-        alive = _job_alive(box, job_id)
-        held = alive and overdue and runner.posts_held(box, job_id)
-        if held and (box / "pending" / f"{job_id}.md").is_file():
-            # 出典待ちのまま未送信なら、同じバッチのほかの出来事を巻き込まず選び直す。
+        if overdue and (box / "pending" / f"{job_id}.md").is_file():
+            # 未送信のまま待った時間はモデルの失敗に数えない。再開中や退避失敗なら待つ。
             import job_sweep
-            if job_sweep.withdraw_missing(hub, box, job_id, LABEL):
+            if job_sweep.withdraw_unsent(hub, box, job_id, LABEL):
                 ledger["pending"] = None
                 return {"state": "unsent", "batch_id": pending["batch_id"]}
-        if not alive or (overdue and not held):
-            waiting = box / "pending" / f"{pending['job_id']}.md"
-            if waiting.is_file():
-                try:
-                    os.replace(waiting, box / "tmp" / f"{pending['job_id']}.withdrawn.md")
-                except OSError:
-                    pass
+        elif not _job_alive(box, job_id):
             _fail(hub, ledger, pending)
             return {"state": "expired", "batch_id": pending["batch_id"]}
         return {"state": "waiting", "batch_id": pending["batch_id"], "job_id": pending["job_id"]}
@@ -430,7 +422,7 @@ def submit(hub: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int,
         if not items:
             return {"state": "busy"}
     events = candidates(hub, ledger, now, min(limit, room), items=items)
-    if pending and (not events or not job_sweep.withdraw_missing(hub, runner.box_of(hub), pending["job_id"], LABEL)):
+    if pending and (not events or not job_sweep.withdraw_unsent(hub, runner.box_of(hub), pending["job_id"], LABEL)):
         return {"state": "busy"}
     if not events:
         return {"state": "empty"}

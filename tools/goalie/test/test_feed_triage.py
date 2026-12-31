@@ -129,6 +129,43 @@ class TriageTests(Base):
         source.write_bytes(original)
         self.assertEqual(runner.claim_next(self.box), job)
 
+    def test_waiting_for_capacity_is_not_a_failed_attempt(self):
+        self.prepare()
+        self.post("p", "t", "議題を共有します", posted=self.at(-30))
+        self.sync()
+        job = self.triage(NOW)["submitted"]["job_id"]
+        later = NOW + dt.timedelta(hours=25)
+        for fault in (mock.patch("job_sweep.os.rename", side_effect=PermissionError), runner.claim_lock(self.box)):
+            with fault:
+                self.assertEqual(self.triage(later)["collected"]["state"], "waiting")
+            self.assertEqual(ft.load_ledger(self.ws)["pending"]["job_id"], job)
+            self.assertEqual([p.stem for p in (self.box / "pending").glob("*.md")], [job])
+        for n in range(1, 4):
+            result = self.triage(NOW + dt.timedelta(hours=25 * n))
+            self.assertEqual(result["collected"]["state"], "unsent")
+            self.assertTrue(runner.posts_unsent(self.box, job))
+            self.assertFalse(ft.load_ledger(self.ws)["attempts"])
+            job = result["submitted"]["job_id"]
+        self.assertEqual(runner.claim_next(self.box), job)
+
+    def test_approved_job_keeps_its_id_after_a_day(self):
+        import action_approvals as approvals
+        self.prepare()
+        self.post("p", "t", "議題を共有します", posted=self.at(-30))
+        self.sync()
+        job = self.triage(NOW)["submitted"]["job_id"]
+        self.assertEqual(runner.claim_next(self.box), job)
+        self.assertTrue(runner.prepare_engine(self.box, job))
+        runner.job_text(self.box, job, "goalie job <CMD>", 0, 0, "python")
+        approvals._request(box=self.box, kind="tool", title="tool", target="tool", detail="test", values=["test"],
+                           cwd=self.ws, sid="sid", job_id=job, hub=True, folder=self.ws)
+        approval = approvals.waiting(self.box)[0]["id"]
+        self.assertTrue(approvals.choose(self.box, approval, "once"))
+        approvals.settle(self.box)
+        self.assertEqual(self.triage(NOW + dt.timedelta(hours=25))["collected"]["state"], "waiting")
+        self.assertEqual(runner.job_meta(self.box, "pending", job)["approval_id"], approval)
+        self.assertEqual(runner.claim_next(self.box), job)
+
     def test_missing_after_claim_still_waits(self):
         self.prepare()
         source = self.post("p", "t", "議題を共有します", posted=self.at(-30))
