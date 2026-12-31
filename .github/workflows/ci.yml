@@ -126,9 +126,6 @@ jobs:
           # 保持期間と、dags/ の例を Dagu と同じ順で流したときの動きを見る（Dagu 本体は入れない）。
           - package: change-watch
             suites: tools/change-watch/test
-          # hookpack の作法フック。フックの入力 JSON を与えて、注入・台帳・finish の検証を見る（アプリは呼ばない）。
-          - package: hookpack
-            suites: tools/hookpack/test
           # 通知台帳の並列登録と状態遷移・保持期限を一時 DB で検証する。
           - package: notify-ledger
             suites: tools/notify-ledger/test
@@ -256,9 +253,6 @@ jobs:
             suites: tools/change-watch/agents/redmine-ticket-agent/test
           - package: gitlab-idd
             suites: .github/skills/gitlab-idd/tests
-          # hookpack の作法フックを Windows でも検証する（パスの正規化と、goalie と同じキー）。
-          - package: hookpack
-            suites: tools/hookpack/test
           # 通知台帳の並列登録と状態遷移・保持期限を一時 DB で検証する。
           - package: notify-ledger
             suites: tools/notify-ledger/test
@@ -279,7 +273,7 @@ jobs:
   # 全テストを 1 ジョブに載せると、Linux では 45 分、ファイル同期（os.fsync）の遅い Windows では 20 分の
   # 上限で打ち切られた。ファイル単位の分割は、重い test_setup_wizard / test_personal_ops が同じジョブに
   # 固まって所要時間を予測できない。そこで discover した全テストをテスト ID の順に平坦化し、順番に
-  # ラウンドロビンで 8 ジョブへ振り分ける。5 分割では Windows の単体テストだけで 20 分を超えた。将来追加される
+  # ラウンドロビンで 7 ジョブへ振り分ける。同じファイルの重いテストも各ジョブへ均等に散り、将来追加される
   # テストも ID の位置でどれか 1 ジョブに入る。列挙や接頭辞に頼らないので、漏れも重複もない。
   goalie:
     name: python (goalie-${{ matrix.shard }}${{ matrix.os == 'windows-latest' && ', windows' || '' }})
@@ -290,7 +284,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -317,7 +311,7 @@ jobs:
           import sys
           import unittest
 
-          SHARDS = 8
+          SHARDS = 7
           shard = int(os.environ["GOALIE_SHARD"])
           root = os.path.join("tools", "goalie", "test")
 

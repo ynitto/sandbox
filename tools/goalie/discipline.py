@@ -3,9 +3,9 @@
 
 設計: docs/plans/2026-12-10-hooks-knowledge-statemachine-design.md
 
-    python hook_dispatch.py <start|pre|post> --client copilot --state <状態フォルダ>
+    python discipline.py <start|pre|post> --client copilot --state <状態フォルダ>
         標準入力にフックの JSON を受け、要るときだけ出力する（Copilot の形）。
-    python hook_dispatch.py ack <種類> --reason "理由"
+    python goalie.py policy ack <種類> --reason "理由"
         作法を省く理由を残す。記録は preToolUse のフックが行い、このコマンド自体は何もしない。
 
 - ① 開始時注入（sessionStart）: このセッションに効く作法と、使えるナレッジ系スキル・マシンを 2KB 以内で渡す
@@ -1294,7 +1294,7 @@ def cmd_ack(kind: str, reason: str) -> int:
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["ack"]:
-        ap = argparse.ArgumentParser(prog="hook_dispatch.py ack", description="作法を省く理由を残す")
+        ap = argparse.ArgumentParser(prog="discipline.py ack", description="作法を省く理由を残す")
         ap.add_argument("kind")
         ap.add_argument("--reason", required=True)
         a = ap.parse_args(argv[1:])
