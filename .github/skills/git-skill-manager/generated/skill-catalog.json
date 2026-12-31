@@ -1248,7 +1248,7 @@
     {
       "name": "obsidian-use",
       "description": "「Obsidianのノートを作って」「.baseでフィルターを設定して」「キャンバスを作って」「このURLをObsidianのノートに変換して」「PDFをMarkdownに変換して」などのボルトのノート操作・変換と、フックの OBSIDIAN NOTE によるメモで発動する。",
-      "version": "1.5.7",
+      "version": "1.5.8",
       "tier": "domain",
       "category": "knowledge-management",
       "tags": [
