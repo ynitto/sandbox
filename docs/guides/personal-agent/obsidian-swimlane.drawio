@@ -715,7 +715,7 @@
         <mxCell id="b105" value="&lt;b&gt;Dagu agent-batch&lt;/b&gt;&lt;br&gt;毎分 goalie batch" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#a9c8f5;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;strokeWidth=3;" vertex="1" parent="lane-D">
           <mxGeometry x="45" y="7453" width="210" height="72" as="geometry" />
         </mxCell>
-        <mxCell id="b106" value="&lt;b&gt;印付け 段（batch）&lt;/b&gt;&lt;br&gt;posts mark run&lt;br&gt;非共有は明示許可時のみ&lt;br&gt;未完了で未判定・同じ本文は1回" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=12;spacing=6;" vertex="1" parent="lane-G">
+        <mxCell id="b106" value="&lt;b&gt;印付け 段（batch）&lt;/b&gt;&lt;br&gt;posts mark run&lt;br&gt;非共有も対象（設定で停止可）&lt;br&gt;未完了で未判定・同じ本文は1回" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=12;spacing=6;" vertex="1" parent="lane-G">
           <mxGeometry x="55" y="7453" width="290" height="252" as="geometry" />
         </mxCell>
         <mxCell id="b107" value="&lt;b&gt;集約マークダウン&lt;/b&gt;&lt;br&gt;印の無い投稿" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-S">
@@ -826,7 +826,7 @@
         <mxCell id="b141" value="&lt;b&gt;goalie vault today-sync&lt;/b&gt;&lt;br&gt;新しい投稿を最大 10 件&lt;br&gt;1 件あたり冒頭最大 2,000 字" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=14;spacing=6;" vertex="1" parent="lane-G">
           <mxGeometry x="55" y="9429" width="290" height="342" as="geometry" />
         </mxCell>
-        <mxCell id="b142" value="&lt;b&gt;集約マークダウン&lt;/b&gt;&lt;br&gt;共有・許可した非共有" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=13;spacing=6;" vertex="1" parent="lane-S">
+        <mxCell id="b142" value="&lt;b&gt;集約マークダウン&lt;/b&gt;&lt;br&gt;共有・非共有" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-S">
           <mxGeometry x="75" y="9519" width="210" height="72" as="geometry" />
         </mxCell>
         <mxCell id="b143" value="&lt;b&gt;today-pilot/&lt;/b&gt;&lt;br&gt;pending.json" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=6;" vertex="1" parent="lane-H">

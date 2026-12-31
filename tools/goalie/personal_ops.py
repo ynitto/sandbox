@@ -904,7 +904,8 @@ def feed_e2e(root, cli, run, stage):
     ob.save(path, config)
     runner.write_export_json(hub / stages.CONFIG, {
         # 共有として扱うのは共有の上限を public で登録したソースだけ（Teams のチャット・会議は常に非共有）。
-        "posts": {"public": [str(shared)], "private": [str(private)], "sources": {"teams": "public"}},
+        "posts": {"public": [str(shared)], "private": [str(private)], "sources": {"teams": "public"},
+                  "allow_private_copilot": False},
         "feed_triage": {"learning": True},
         "knowledge_digest": {"min_units": 1, "max_topics": 10},   # 投稿が少ないので、1 スレッドの語からでもまとめを作る
     })
@@ -1000,7 +1001,7 @@ def feed_e2e(root, cli, run, stage):
     require(pending, "振り分け依頼が台帳にありません")
     require(notes["相談"].fields["visibility"] == "private" and
             all(e["event"] != notes["相談"].fields["feed_id"] for e in pending["events"]),
-            "非共有の投稿は既定で振り分け依頼に含めません")
+            "渡さない設定なのに、非共有の投稿が振り分け依頼に入りました")
     stage("ナレッジのまとめ (batch feed_triage)")
     # 振り分けと同じ回に、集約マークダウンから話題ごとのまとめを Wiki（既定 llm-wiki）に書く。
     wiki = vault / "llm-wiki"

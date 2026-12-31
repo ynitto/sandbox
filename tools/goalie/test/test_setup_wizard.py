@@ -1836,8 +1836,8 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         output = result.stdout + result.stderr
         self.assertIn("batch: marking 開始", output)   # まだ一度も動いていなければ、印付けが先
-        # 共有の 2 投稿だけ。非共有の投稿は posts.allow_private_copilot の同意が無い限り Copilot に出さない
-        self.assertIn("2 件を判定に出しました", output)
+        # 共有の 2 投稿と、非共有の 1 投稿（既定では Copilot に渡す）
+        self.assertIn("3 件を判定に出しました", output)
         self.assertEqual({path: path.read_bytes() for path in originals}, originals)   # 集約マークダウンは書き換えない
         self.assertFalse((vault / "inbox").exists())
         self.assertFalse((vault / "llm-wiki/sources").exists())   # 原文を Wiki に写さない
@@ -1873,7 +1873,7 @@ class SetupWizardTests(unittest.TestCase):
         rendered = system_setup.render_goalie_config(self.hub, self.root, self.root,
                                                      posts_public=[self.root / "new"], posts_private=[], names=["A"])
         self.assertEqual(json.loads(rendered)["posts"], {"public": [(self.root / "new").as_posix()],
-                         "private": [], "me": ["A"], "sources": {"teams": "private"}, "allow_private_copilot": False})
+                         "private": [], "me": ["A"], "sources": {"teams": "private"}, "allow_private_copilot": True})
 
     def test_migrate_post_settings_and_marks(self):
         import posts
@@ -1905,7 +1905,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertNotIn("intake", saved)
         self.assertEqual(saved["posts"], {"public": [public], "private": [private, "/extra"], "me": ["new", "old"],
                                          "sources": {"teams": "private", "mail": "public"},
-                                         "allow_private_copilot": False})
+                                         "allow_private_copilot": True})
         self.assertFalse(old.exists())
         self.assertEqual(new.read_text(), "original")
         old.write_text("other")

@@ -42,7 +42,7 @@ GOALIE_MODULES = (
     "knowledge_curate.py", "feed_switch.py", "derivatives.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py", "layout.py", "report_ticket.py",
     "machine_steps.py", "check_gate.py", "execution_exceptions.py", "criteria.py", "judgment_review.py",
-    "wiki_migration.py",
+    "wiki_migration.py", "retention.py",
 )
 BRIDGE_NAME = "teams_bridge.py"
 QUEUE_DIRS = ("pending", "running", "dispatched", "done", "results", "tmp")
@@ -679,7 +679,7 @@ FIELDS = {
     "posts_private": ("非共有の書き出しフォルダ", "非共有の原文は vault・同期・検索索引の外に置きます。"),
     "posts_me": ("自分の呼び名", "自分宛ての投稿に印を付けます。未設定なら印を付けません。"),
     "posts_sources": ("取得元ごとの共有区分", "未登録は非共有です。チャット・DM・会議は共有できません。"),
-    "posts_copilot": ("非共有をCopilotに渡す", "既定では非共有の内容を Copilot に送りません。"),
+    "posts_copilot": ("非共有をCopilotに渡す", "既定は渡します。止めると非共有の投稿は要約・提案・ナレッジの対象外です。"),
     "feed": ("出来事の一覧", "既定は使います。止めると一覧への追加と振り分けが止まります。"),
     "digest": ("ナレッジのまとめ", "既定は一覧に追随します。止めると Wiki にまとめを追加しません。"),
     "today": ("今日のページ", "既定は表示のみです。止めると表示の更新と候補の配信が止まります。"),
@@ -1111,7 +1111,7 @@ class Wizard:
         followed = self.effective_features(config)["digest"]
         return {
             "posts_sources": posts.sources_line(sources_block),
-            "posts_copilot": "渡す" if block.get("allow_private_copilot") is True else "渡さない",
+            "posts_copilot": "渡す" if posts.allow_private(block) else "渡さない",
             "feed": "使う" if self.feed == "on" else "使わない",
             "digest": DIGEST_MODES[mode] + (("（ON）" if followed else "（OFF）") if mode == "1" else ""),
             "today": today_label(self.today, self.today_block.get("today_pilot")),
@@ -2302,7 +2302,7 @@ class Wizard:
         if public or private:
             self.note(f'外の集約側には python "{self.goalie_path}" posts format で読み取り仕様を取得させてください。')
             self.note("集約マークダウン: フィード・「今日」・印付けが、共有と非共有の置き場所の集約マークダウンを読みます"
-                      "（書き換えません）。非共有の投稿を Copilot に渡すのは posts.allow_private_copilot が true の場合だけです。")
+                      "（書き換えません）。非共有の投稿も Copilot に渡します（posts.allow_private_copilot を false にすると渡しません）。")
             self.note("共有として扱うのは posts.sources に public で登録したソースだけです（未登録は非共有。"
                       "Teams のチャット・会議は登録にかかわらず非共有）。")
         if private:

@@ -316,7 +316,24 @@ def batch_stages(hub: Path, config: dict, now: dt.datetime | None = None) -> lis
     rules = config.get("schedule") if isinstance(config.get("schedule"), dict) else {}
     daily = ("derivatives", "derivatives", [["goalie", "system", "derivatives", "run", "--dir", str(hub)]],
              rules.get("derivatives", {"at": "04:30", "grace_hours": 6}))
-    return [*slow_stages(hub, config, now), daily]
+    return [*slow_stages(hub, config, now), daily, *retention_stage(hub, config, rules)]
+
+
+def retention_stage(hub: Path, config: dict, rules: dict) -> list[tuple[str, str, list[list[str]], dict]]:
+    """古い記録の時限削除（1 日 1 回）。夜に PC が止まっていても日中に回るよう、猶予を長くする。"""
+    import retention
+    try:
+        enabled, days = retention.settings(config)
+    except ValueError:
+        enabled, days = True, None   # 段は呼び、コマンドが設定の誤りとして何も消さずに失敗を残す
+    if not enabled:
+        return []
+    commands = [["goalie", "system", "prune", "--dir", str(hub), "--apply"]]
+    harvest = config.get("harvest") if isinstance(config.get("harvest"), dict) else {}
+    if days is not None:
+        commands += [["goalie", "system", "prune", "--dir", goal, "--days", str(days), "--apply"]
+                     for goal in harvest.get("goals") or [] if goal != str(hub)]
+    return [("retention", "retention", commands, rules.get("retention", {"at": "03:30", "grace_hours": 20}))]
 
 
 def parse_time(value: str | None) -> dt.datetime | None:

@@ -2277,7 +2277,7 @@ def evaluation_source_status(ws: Path, snapshot: dict | None = None) -> str:
             return "missing"   # 壊れた受け口がある間は評価の受け入れを保留
         uncovered = set(eval_ids) - covered
         if uncovered:   # 共通欄だけにあって版を照合できない出典は保留（非共有・削除は先に止まる）
-            verdict = posts.guard(ws, uncovered, recorded="public")
+            verdict = posts.guard(ws, uncovered)
             return verdict if verdict in ("private", "stale") else "missing"
         return "ok"
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
@@ -7298,6 +7298,12 @@ def cmd_approval_report(a) -> int:
 # ---------------------------------------------------------------- main
 
 
+def cmd_prune(a) -> int:
+    import retention
+
+    return retention.main(a, locked)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """コマンドごとの引数。名前は利用者が打つとおり（「goal init」）で、振り分けは domain_cli が行う。"""
     parser = argparse.ArgumentParser(prog="goalie", description=__doc__.splitlines()[0])
@@ -7349,6 +7355,12 @@ def build_parser() -> argparse.ArgumentParser:
     backup = sub.add_parser("system backup", help="設定一式を zip に控える（秘密情報と待ち行列は含めない）")
     backup.add_argument("--dir", required=True, help="ハブのフォルダ")
     backup.add_argument("--output", help="出力する zip（既定は <ルート>/backups/personal-agent-settings-<日時>.zip）")
+
+    prune = sub.add_parser("system prune", help="保持日数を過ぎた記録を片付ける（既定は調べるだけ）")
+    prune.add_argument("--dir", required=True, help="ハブまたは目標のフォルダ")
+    prune.add_argument("--days", type=int, help="保持日数（既定は goalie.json の retention.days、無ければ 90）")
+    prune.add_argument("--apply", action="store_true", help="実際に消す")
+    prune.set_defaults(func=cmd_prune)
 
     restore = sub.add_parser("system restore", help="backup の zip から設定一式を復元する")
     restore.add_argument("--dir", required=True, help="復元先のハブのフォルダ")

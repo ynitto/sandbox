@@ -625,12 +625,12 @@ class TodayPilot(unittest.TestCase):
         self.assertFalse(self.p._refresh(self.p.state(), row))
         self.assertEqual(self.p.state().get(job.job_id).status, "cancelled")
 
-    def test_private_items_require_separate_consent(self):
-        self.config["posts"] = {"private": [str(self.inbox)]}
+    def test_private_items_follow_the_copilot_setting(self):
+        self.config["posts"] = {"private": [str(self.inbox)], "allow_private_copilot": False}
         tp.write_json(self.conf, self.config)
         self.post()
         self.assertEqual(self.p.prepare()["state"], "no_new_items")
-        self.config["posts"]["allow_private_copilot"] = True
+        del self.config["posts"]["allow_private_copilot"]   # 既定は渡す
         tp.write_json(self.conf, self.config)
         self.assertEqual(self.candidate()["visibility"], "private")
 
