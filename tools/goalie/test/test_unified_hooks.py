@@ -69,6 +69,31 @@ class UnifiedHooks(unittest.TestCase):
         denied = self.cli("preToolUse", {"cwd": str(self.ws), "toolName": "edit", "toolArgs": {"path": "policy.json"}})
         self.assertEqual(denied["permissionDecision"], "deny")
 
+    def test_utf8_input_is_read_regardless_of_console_encoding(self):
+        """日本語 Windows（標準入力の既定が cp932）でも、Copilot が渡す UTF-8 の JSON を読む。"""
+        env = {**os.environ, "PYTHONIOENCODING": "cp932", "PYTHONUTF8": "0"}
+        hook = [sys.executable, "-B", str(Path(goalie.__file__)), "policy", "hook",
+                "--event", "preToolUse", "--state", str(self.state)]
+        # 「書く」「報告」の直後の \\" は、cp932 で読むと \\ が前の文字に食われて JSON が壊れる。
+        for text in ('書く"x"', '報告"x"', '次を実行します。\n  py "C:\\work\\runner.py"'):
+            payload = self.payload(toolName="view", toolArgs={"path": str(self.dest / "a.md"), "note": text})
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            for data in (raw, b"\xef\xbb\xbf" + raw):
+                with self.subTest(text=text, bom=data != raw):
+                    result = subprocess.run(hook, input=data, capture_output=True, check=True, env=env)
+                    self.assertEqual(result.stdout.decode("utf-8"), "")
+        # 読めない入力は、これまでどおり止める。
+        broken = subprocess.run(hook, input=b'{"toolName": "\xff"}', capture_output=True, check=True, env=env)
+        self.assertEqual(json.loads(broken.stdout.decode("utf-8"))["permissionDecision"], "deny")
+
+    def test_standalone_discipline_reads_utf8_input(self):
+        payload = json.dumps({"cwd": str(self.dest), "note": '書く"x"'}, ensure_ascii=False).encode("utf-8")
+        seen = []
+        with patch("sys.stdin", io.TextIOWrapper(io.BytesIO(payload), encoding="cp932")), \
+                patch.object(discipline, "run_hook", side_effect=lambda *a: seen.append(a[3]) or ""):
+            self.assertEqual(discipline.main(["pre", "--state", str(self.state)]), 0)
+        self.assertEqual([item["note"] for item in seen], ['書く"x"'])
+
     def test_failure_semantics_do_not_interfere(self):
         def invoke(payload, *extra):
             with patch("sys.stdin", io.StringIO(json.dumps(payload))), contextlib.redirect_stdout(io.StringIO()) as out:

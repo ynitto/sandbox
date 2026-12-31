@@ -5477,6 +5477,9 @@ def cmd_hook(a) -> int:
     """全 Copilot イベントの唯一の入口。権限は fail-closed、作法は fail-open。"""
     event = getattr(a, "event", "preToolUse")
     try:
+        # Copilot は UTF-8 で渡す。日本語 Windows の既定（cp932）で読むと、日本語の直後の \ や " が失われる。
+        if hasattr(sys.stdin, "reconfigure"):
+            sys.stdin.reconfigure(encoding="utf-8-sig", errors="strict")
         raw = sys.stdin.read() if not sys.stdin.isatty() else ""
         payload = json.loads(raw) if raw.strip() else {}
         if not isinstance(payload, dict):
