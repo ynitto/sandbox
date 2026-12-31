@@ -63,6 +63,7 @@ class PostsTests(unittest.TestCase):
         ledger.write_text(json.dumps({"warnings": records}), encoding="utf-8")
         today = posts.warning_lines(self.hub)
         self.assertEqual(len(today), 6)
+        self.assertEqual("\n".join(today).count("元の投稿と版日時を照合"), 1)
         self.assertIn("同一版の競合（39242 件", "\n".join(today))
         self.assertNotIn("private-", "\n".join(today))
         out = io.StringIO()
@@ -76,6 +77,16 @@ class PostsTests(unittest.TestCase):
         with patch.object(posts, "load", return_value=([], [])), redirect_stdout(out := io.StringIO()):
             self.assertEqual(posts.main(["check", "--dir", str(self.hub), "--summary"]), 0)
         self.assertIn("警告: 0 件", out.getvalue())
+
+    def test_today_warns_without_echoing_broken_ledger(self):
+        ledger = posts._scope_ledger_path(self.hub)
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        for body in ("hidden", '{"warnings": ["hidden"]}'):
+            ledger.write_text(body, encoding="utf-8")
+            [line] = posts.warning_lines(self.hub)
+            self.assertIn("読み取れません", line)
+            self.assertNotIn("hidden", line)
+            self.assertEqual(ledger.read_text(encoding="utf-8"), body)
 
     def test_legacy_config_does_not_enable_reading_or_sharing(self):
         path = self.hub / posts.CONFIG

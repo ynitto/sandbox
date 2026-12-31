@@ -63,6 +63,10 @@ class PostsDoctorTests(unittest.TestCase):
         self.assertIn("teams-chat　台帳 1 / 記録済み競合 0 / 直接読取 1 / 台帳と同一版競合 0", output)
         self.assertIn("teams　台帳 1 / 記録済み競合 1 / 直接読取 1 / 台帳と同一版競合 1", output)
         self.assertIn("その他　本文 不足: 1 件", output)
+        self.assertIn("goalie posts format", output)
+        self.assertIn("--reconcile-source teams\n", output)
+        self.assertNotIn("--reconcile-source teams-chat", output)
+        self.assertNotIn("--confirm-reconcile", output)
         self.assertIn("振り分け待ちの出典 4 件 / 今回競合 1 件 / 競合以外で直接読取なし 2 件", output)
         self.write("teams")
         self.assertIn("teams　台帳 1 / 記録済み競合 1 / 直接読取 1 / 台帳と同一版競合 0", self.diagnose())
@@ -83,8 +87,33 @@ class PostsDoctorTests(unittest.TestCase):
         self.assertIn("再利用可能 1 ファイル / 直接読取と異なる分 1 ファイル", output)
         self.assertIn("保留範囲 1 / 保留投稿 0 / 保留された台帳競合 1", output)
         self.assertIn("コメント境界・JSON 不正または形式混在: 1 件", output)
+        self.assertIn("保留された競合は集約の不備を先に", output)
+        self.assertNotIn("--reconcile-source", output)
+        self.assertIn("--refresh-cache", output)
+        ledger = posts._scope_ledger_path(self.hub)
+        before = ledger.read_bytes(), bad.read_bytes()
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(goalie.main(["posts", "check", "--dir", str(self.hub), "--refresh-cache"]), 0)
+        self.assertEqual((ledger.read_bytes(), bad.read_bytes()), before)
+        output = self.diagnose()
+        self.assertIn("直接読取と異なる分 0 ファイル", output)
+        self.assertNotIn("--refresh-cache", output)
+        self.assertIn("保留された台帳競合 1", output)
         posts._cache_path(self.hub).write_bytes(b"broken")
         self.assertIn("読取キャッシュ　読み取り不可", self.diagnose())
+
+    def test_refresh_refuses_missing_root_and_mixed_options(self):
+        self.write("teams")
+        posts.load(self.hub)
+        cache = posts._cache_path(self.hub)
+        before = cache.read_bytes()
+        self.private.rename(self.base / "offline")
+        argv = ["posts", "check", "--dir", str(self.hub), "--refresh-cache"]
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(goalie.main(argv), 1)
+            with self.assertRaises(SystemExit):
+                goalie.main([*argv, "--reconcile-source", "teams"])
+        self.assertEqual(cache.read_bytes(), before)
 
     def test_no_ledger_or_unreadable_ledger(self):
         self.assertIn("版台帳がありません", self.diagnose(1))

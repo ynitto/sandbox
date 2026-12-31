@@ -1485,7 +1485,8 @@ class _Cache:
     控えは速くするためだけのもの。壊れている・使用中・書けないときは、控えなしで全件を読む。
     読み取りの規則（この posts.py）か共有の上限が変わったら、全部捨てて読み直す。"""
 
-    def __init__(self, hub: Path, sources: dict[str, str]):
+    def __init__(self, hub: Path, sources: dict[str, str], *, refresh=False):
+        self.refresh = refresh
         self.path = _cache_path(hub)
         self.rows: dict[bytes, tuple] = {}
         self.fresh: dict[bytes, tuple] = {}
@@ -1493,7 +1494,7 @@ class _Cache:
         self.reset = True
         self.now = time.time()
         self.stamp = _cache_stamp(sources)
-        if not self.path.is_file():
+        if refresh or not self.path.is_file():
             return
         try:
             connection = connect_cache(self.path)
@@ -1549,7 +1550,8 @@ class _Cache:
         try:
             if not self.path.is_file():
                 self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                self._sweep()
+                if not self.refresh:
+                    self._sweep()
                 os.close(os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600))
             connection = connect_cache(self.path)
             try:
@@ -1557,7 +1559,7 @@ class _Cache:
                     connection.execute("CREATE TABLE IF NOT EXISTS meta (stamp TEXT)")
                     connection.execute("CREATE TABLE IF NOT EXISTS files (key BLOB PRIMARY KEY, mtime INTEGER,"
                                        " ctime INTEGER, size INTEGER, read_at REAL, data BLOB)")
-                    if connection.execute("SELECT stamp FROM meta").fetchone() != (self.stamp,):
+                    if self.refresh or connection.execute("SELECT stamp FROM meta").fetchone() != (self.stamp,):
                         connection.execute("DELETE FROM files")
                         connection.execute("DELETE FROM meta")
                         connection.execute("INSERT INTO meta VALUES (?)", (self.stamp,))
@@ -1566,10 +1568,11 @@ class _Cache:
                                            [(key, *row) for key, row in self.fresh.items()])
             finally:
                 connection.close()
-        except (OSError, sqlite3.OperationalError):
-            pass   # 次の回に控える
-        except sqlite3.Error:
-            _remove(self.path)
+        except (OSError, sqlite3.Error) as error:
+            if self.refresh:
+                raise  # 明示的な再作成では失敗を伝え、既存の控えを消さない。
+            if isinstance(error, sqlite3.Error) and not isinstance(error, sqlite3.OperationalError):
+                _remove(self.path)
 
     def _sweep(self) -> None:
         for old in self.path.parent.glob("*.db"):
@@ -1792,29 +1795,53 @@ def _record_warnings(records: dict, warnings: list[dict], places: dict) -> bool:
     return changed
 
 
+# 「今日」から集約を再走査せず、警告の種類ごとに最初に確認することだけを添える。
+WARNING_ADVICE = {
+    "conflict": "元の投稿と版日時を照合し、集約同士の重複か台帳との差かを診断してください。",
+    "stale": "集約が過去の状態に戻っていないか確認してください。",
+    "fields": "投稿の本文・日時の欠落と投稿境界の不備を診断で切り分けてください。",
+    "misplaced": "非共有の投稿を共有先から外し、集約先を確認してください。",
+    "missing": "集約の同期と取得範囲を確認してください。",
+    "root": "集約の置き場所と読み取り権限を確認してください。",
+    "sources_unset": "初期設定で共有する取得元を確認してください。",
+}
+
+
 def warning_lines(hub: Path) -> list[str]:
-    """Today へは固定の種別名、警告 ID と現在の件数だけを渡す。"""
+    """Today には固定の分類と提案、警告 ID、件数だけを表示する。"""
     import runner
+    unavailable = ["- 投稿の警告記録を読み取れません。版台帳の状態を確認してください。"]
     try:
-        ledger = runner.read_export_json(Path(hub) / ".goalie/discovery/intake-versions.json")
+        ledger = runner.read_export_json(_scope_ledger_path(hub))
     except FileNotFoundError:
         return []
+    except (OSError, ValueError, RecursionError):
+        return unavailable
+    records = ledger.get("warnings", {})
+    if not isinstance(records, dict):
+        return unavailable
     groups = {}
-    for key, row in sorted(ledger.get("warnings", {}).items()):
+    for key, row in sorted(records.items()):
+        if not isinstance(row, dict) or not isinstance(row.get("kind"), str):
+            return unavailable
         if row.get("resolved_at") or not re.fullmatch(r"iw-[0-9a-f]{20}", key):
             continue
-        label = WARNING_LABELS.get(row.get("kind"))
+        kind = row["kind"]
         count = row.get("count")
-        if label and type(count) is int and count > 0:
-            groups.setdefault(label, []).append((key, count))
+        if kind in WARNING_LABELS and type(count) is int and count > 0:
+            groups.setdefault(kind, []).append((key, count))
     lines = []
-    for label, rows in groups.items():
+    for kind, rows in groups.items():
+        label = WARNING_LABELS[kind]
+        first = len(lines)
         summarized = len(rows) > 10
         if summarized:
-            lines.append(f"- {label}（{sum(count for _, count in rows)} 件、詳細は goalie posts check）")
+            lines.append(f"- {label}（{sum(count for _, count in rows)} 件、代表 3 件を表示）")
             rows = rows[:3]
         for key, count in rows:
             lines.append(f"- {'代表: ' if summarized else ''}`{key}` {label}（{count} 件）")
+        if kind in WARNING_ADVICE:
+            lines[first] += " " + WARNING_ADVICE[kind]
     return lines
 
 
@@ -2464,7 +2491,7 @@ def report_warnings(warnings: list[dict], prefix: str = "posts") -> None:
     """警告を標準エラーに件数・内訳だけ 1 行でまとめる。失敗とは別扱い。"""
     if warnings:
         print(f"{prefix}: 集約マークダウンの警告が {len(warnings)} 件あります"
-              f"（{warning_counts(warnings)}。詳細は goalie posts check）", file=sys.stderr)
+              f"（{warning_counts(warnings)}。対処は goalie system doctor --dir <ハブ> --posts）", file=sys.stderr)
 
 
 def describe_warning(warning: dict) -> str:
@@ -2835,6 +2862,29 @@ def format_main(argv=None) -> int:
     return 0
 
 
+def refresh_cache(hub: Path) -> int:
+    """このハブのローカルキャッシュだけを再作成。版を受理する load は通さない。"""
+    places = read_roots(hub)
+    if not places:
+        raise ValueError("集約の置き場所が未設定です")
+    _check_scope_path(_cache_path(hub))
+    block = read_config(hub)
+    sources = read_sources(block)
+    cache = _Cache(hub, sources, refresh=True)
+    _, warnings = read_places(places, sources=sources, all_private_declared=sources_state(block) == "empty",
+                              cache=cache)
+    if any(w["kind"] == "root" for w in warnings):
+        print("集約を走査できない置き場所があります。キャッシュは更新していません。")
+        return 1
+    try:
+        cache.save()
+    except (OSError, sqlite3.Error) as error:
+        print(f"キャッシュを更新できませんでした（{type(error).__name__}）。")
+        return 1
+    print(f"読取キャッシュを再作成しました（保存 {len(cache.fresh)} ファイル）。投稿・版台帳は変更していません。")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="goalie posts", description="集約マークダウンの投稿を一覧・検査する（読むだけ）")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -2844,6 +2894,7 @@ def main(argv: list[str] | None = None) -> int:
     display = check.add_mutually_exclusive_group()
     display.add_argument("--all-warnings", action="store_true", help="版台帳との同一版競合と古い版も省略せず表示する")
     display.add_argument("--summary", action="store_true", help="警告を種別と件数だけ表示する（投稿・ファイルの詳細は出さない）")
+    display.add_argument("--refresh-cache", action="store_true", help="このハブの読取キャッシュだけを再作成する（版台帳は更新しない）")
     check.add_argument("--reconcile-source", help="外で再生成した取得元の同一版競合の再受理候補を確認する（既定は確認のみ）")
     check.add_argument("--reconcile-scope", help="再受理を指定 scope に限定する")
     check.add_argument("--reconcile-older", action="store_true", help="外で再生成した現在の古い版も確認候補に含める（最高到達版は維持）")
@@ -2855,11 +2906,15 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "check" and (args.reconcile_source is not None or args.reconcile_scope is not None
                                         or args.confirm_reconcile is not None or args.reconcile_older or args.reconcile_deletion):
+            if args.refresh_cache:
+                parser.error("--refresh-cache は再受理のオプションと併用できません")
             if not args.reconcile_source:
                 parser.error("--reconcile-source が必要です")
             return reconcile_versions(Path(args.dir), args.reconcile_source, args.reconcile_scope,
                                       args.confirm_reconcile, include_older=args.reconcile_older,
                                       include_deletion=args.reconcile_deletion)
+        if args.command == "check" and args.refresh_cache:
+            return refresh_cache(Path(args.dir))
         settings = _read_settings(Path(args.dir))
         legacy = isinstance(settings, dict) and "intake" in settings
         if legacy:

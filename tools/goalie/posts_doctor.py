@@ -67,7 +67,49 @@ class CacheCheck:
         return f"読取キャッシュ　再利用可能 {self.checked} ファイル / 直接読取と異なる分 {self.different} ファイル"
 
 
-def _report(hub, ledger, items, warnings, seen, held, scopes):
+def _suggestions(cache, warnings, counts, stopped, waiting):
+    """同種の不備は 1 件にまとめる。値やファイル名をコマンドに埋め込まない。"""
+    kinds = {w["kind"] for w in warnings}
+    if "root" in kinds or "inactive" in kinds:
+        yield "集約の置き場所と同期状態を確認し、読み取れるようになってから再診断してください。"
+    if "misplaced" in kinds or "visibility" in kinds:
+        yield "非共有の投稿を共有先から外し、集約側の保存先と共有区分を確認してください。"
+    if cache.different and "root" not in kinds:
+        yield ("直接読取と異なるため、このハブのキャッシュを作り直せます。投稿と版台帳は保持します。"
+               "  goalie posts check --dir <ハブ> --refresh-cache")
+    elif cache.reason in ("読み取り不可", "読み取り異常のため比較中断"):
+        yield "キャッシュを読めません。ほかの処理が終わってから再診断してください。"
+    if kinds & {"schema", "frontmatter", "encoding", "fields", "count", "id", "date", "deleted", "empty"}:
+        yield ("上の内訳を確認し、集約側で不足した項目や投稿の境界を直してください。"
+               " 投稿の書式を確認  goalie posts format")
+    reasons = {w.get("reason", "") for w in warnings if w["kind"] == "fields"}
+    if any("本文" in reason and reason.endswith("がありません") for reason in reasons):
+        yield "本文が空の投稿は元の投稿を確認し、本文を再取得してください。削除済みなら削除状態を明示します。"
+    if "date" in kinds or any("posted_at" in reason for reason in reasons):
+        yield "投稿日時は元の値をタイムゾーン付きで書き出してください。再集約の実行日時で代用しないでください。"
+    if any(reason.startswith("閉じていないコードフェンス") for reason in reasons):
+        yield "閉じていないコードフェンスの補完候補を確認できます。  goalie posts normalize --dir <集約フォルダ>"
+    if "conflict" in kinds:
+        yield "集約内で同じ投稿の同一版が重複しています。元の投稿と照合し、集約側で正しい版にそろえてください。"
+    if any(row["blocked"] for row in counts.values()) or stopped:
+        yield "保留された競合は集約の不備を先に解消して再診断してください。"
+    if not stopped:
+        for name in SOURCES:
+            eligible = counts[name]["conflict"] - counts[name]["blocked"]
+            if eligible:
+                yield (f"{name} の同一版競合 {eligible} 件。元の投稿と版日時を確認してください。"
+                       f" 候補の確認のみ  goalie posts check --dir <ハブ> --reconcile-source {name}")
+    if counts["その他"]["conflict"]:
+        yield "その他の取得元にも同一版競合があります。集約側で本文変更時に版日時が進んでいるか確認してください。"
+    if any(row["older"] for row in counts.values()):
+        yield "台帳より古い版があります。集約が過去の状態に戻っていないか確認してください。"
+    if any(row["recorded"] and not row["conflict"] and not row["duplicates"] for row in counts.values()):
+        yield "今回再現しない競合があります。再受理せず、次の通常読み込み後に再診断してください。"
+    if waiting:
+        yield "出典がそろわない出来事は保留します。未送信なら次のバッチで処理できる候補を選び直します。"
+
+
+def _report(hub, ledger, items, warnings, seen, held, scopes, cache):
     versions = ledger["versions"]
     active = {k: v.get("count", 1) for k, v in ledger.get("warnings", {}).items()
               if v["kind"] == "conflict" and not v.get("resolved_at")}
@@ -116,8 +158,10 @@ def _report(hub, ledger, items, warnings, seen, held, scopes):
             row["nohash"] += 1
         elif prior["hash"] == item["content_hash"]:
             row["same"] += 1
-        elif posts._accepted_rank(prior) != [posts._moment(item["observed_at"]).timestamp(), item["deleted"]]:
+        elif posts._accepted_rank(prior) != (rank := [posts._moment(item["observed_at"]).timestamp(), item["deleted"]]):
             row["different_rank"] += 1
+            if rank < prior["rank"]:
+                row["older"] += 1
         else:
             row["conflict"] += 1
             if key in wanted:
@@ -141,6 +185,11 @@ def _report(hub, ledger, items, warnings, seen, held, scopes):
         print(f"  {name}　{posts._field_breakdown(group)}")
     print(f"振り分け待ちの出典 {len(wanted)} 件 / 今回競合 {len(conflicts)} 件 / "
           f"競合以外で直接読取なし {len(missing - conflicts)} 件")
+    tips = list(_suggestions(cache, warnings, counts, stopped, missing or conflicts))
+    if tips:
+        print("対処の提案（上から順に確認）")
+        for index, tip in enumerate(tips, 1):
+            print(f"  {index}. {tip}")
 
 
 def run(hub: Path) -> int:
@@ -169,7 +218,7 @@ def run(hub: Path) -> int:
                 all_private_declared=posts.sources_state(block) == "empty",
                 file_scopes=scopes, compare_record=cache.compare)
             print(cache.summary())
-        _report(hub, ledger, items, warnings, seen, held, scopes)
+        _report(hub, ledger, items, warnings, seen, held, scopes, cache)
         after = path.stat()
         if (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
             print("警告 診断中に版台帳が更新されました。再度診断してください。")
