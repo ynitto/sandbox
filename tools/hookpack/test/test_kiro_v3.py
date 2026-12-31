@@ -42,6 +42,23 @@ class KiroV3Test(unittest.TestCase):
         })
         self.assertTrue(any("prompt_transformed" in warning and "対応なし" in warning for warning in warnings))
         self.assertTrue(any("tool_failure" in warning and "成否判別は未確認" in warning for warning in warnings))
+        self.assertTrue(any("tool_failure" in warning and "失敗時に所見が届くかは未確認" in warning for warning in warnings))
+        self.assertTrue(any(
+            "tool_success" in warning and "次ステップで読まれる" in warning and "取り消せない" in warning
+            for warning in warnings
+        ))
+        self.assertTrue(any(
+            "両方があります" in warning and "毎回実行されます" in warning and "失敗時に所見が届くかは未確認" in warning
+            for warning in warnings
+        ))
+        success = kiro_v3.CANONICAL_EVENTS["tool_success"]
+        failure = kiro_v3.CANONICAL_EVENTS["tool_failure"]
+        self.assertIn("成否を絞る変換にはならない", success["note"])
+        self.assertIn("stdin での成否判別は未確認", success["note"])
+        self.assertIn("CLI 3.10.3+", success["status"])
+        self.assertIn("実機での所見の届き方は未確認", success["status"])
+        self.assertIn("失敗時に所見が届くかは未確認", failure["note"])
+        self.assertIn("失敗時に所見が届くかは未確認", failure["status"])
 
     def test_unknown_canonical_event(self) -> None:
         with self.assertRaisesRegex(ValueError, "未知の正規イベント: unknown"):
@@ -101,6 +118,26 @@ class KiroV3Test(unittest.TestCase):
         self.assertEqual(hooks[0]["action"], {"type": "command", "command": "echo start"})
         self.assertEqual(sum("広く当たる" in warning for warning in warnings), 2)
         self.assertTrue(any("unknownTrigger" in warning for warning in warnings))
+
+    def test_tool_failure_only_warning(self) -> None:
+        _, warnings = kiro_v3.convert_canonical([
+            {"name": "失敗時", "event": "tool_failure", "command": "python hook.py"},
+        ])
+        self.assertTrue(any(
+            "tool_failure" in warning and "失敗時に所見が届くかは未確認" in warning
+            for warning in warnings
+        ))
+        self.assertFalse(any("両方があります" in warning for warning in warnings))
+
+    def test_post_tool_use_findings(self) -> None:
+        self.assertEqual(kiro_v3.post_tool_use_findings("lint の指摘"), {
+            "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "additionalContext": "lint の指摘",
+            }
+        })
+        with self.assertRaises(ValueError):
+            kiro_v3.post_tool_use_findings("")
 
     def test_permission_decision(self) -> None:
         allow = {"hookSpecificOutput": {"decision": {"behavior": "allow"}}}
