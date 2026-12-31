@@ -438,9 +438,17 @@ def collect(hub: Path, ledger: dict, now: dt.datetime, me=()) -> dict:
 
 
 def submit(hub: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int) -> dict:
-    if ledger.get("pending"):
+    pending = ledger.get("pending")
+    if pending:
+        import job_sweep
+        rows = job_sweep.replacement_inputs(hub, pending, LABEL)
+        if not rows:
+            return {"state": "busy"}
+    else:
+        rows = posts.model_items(hub)
+    items = candidates(rows, ledger, limit, me=me)
+    if pending and (not items or not job_sweep.withdraw_missing(hub, runner.box_of(hub), pending["job_id"], LABEL)):
         return {"state": "busy"}
-    items = candidates(posts.model_items(hub), ledger, limit, me=me)
     names = {name.strip().casefold() for name in me if name.strip()}
     for item in items:
         item["mine"] = item["author"].strip().casefold() in names
@@ -476,6 +484,8 @@ def run(hub: Path, me: list[str] | None = None, limit: int = MAX_ITEMS, now: dt.
         ledger = load_ledger(hub)
         collected = collect(hub, ledger, now, me)
         submitted = submit(hub, ledger, now, me, limit)
+        if collected["state"] == "waiting" and submitted["state"] == "submitted":
+            collected["state"] = "unsent"
         save_ledger(hub, ledger)
     return {"collected": collected, "submitted": submitted}
 
@@ -488,6 +498,8 @@ def describe(result: dict) -> str:
                    + (f" / 本文が変わったので見送り {c['changed'] + c['gone']} 件" if c["changed"] + c["gone"] else ""))
     elif c["state"] == "waiting":
         out.append(f"{c['batch_id']}: 結果待ち（{c['job_id']}）")
+    elif c["state"] == "unsent":
+        out.append(f"{c['batch_id']}: 未送信の依頼を退避し、現在の投稿から選び直します")
     elif c["state"] in ("failed", "invalid", "expired"):
         reason = {"failed": "Copilot が失敗を報告", "invalid": f"結果が不正（{c.get('reason', '')}）",
                   "expired": "結果が出ないまま期限切れ"}[c["state"]]

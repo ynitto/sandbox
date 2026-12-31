@@ -67,13 +67,29 @@ def _candidate(hub: Path, box: Path, kind: str):
             "batch": hashlib.sha256(json.dumps(pending, sort_keys=True, ensure_ascii=False).encode()).hexdigest()}, ""
 
 
-def withdraw_missing_triage(hub: Path, box: Path, job_id: str) -> bool:
-    """振り分け台帳のロック中に呼ぶ。照合後に取得された依頼は動かさない。"""
+def replacement_inputs(hub: Path, pending: dict, kind: str):
+    """出典待ちの印があり、今も不足がある場合だけ、新しい候補の選択に使う投稿を返す。"""
+    import derivatives
+    box = runner.box_of(hub)
+    name = pending["job_id"] + ".md"
+    if (not (box / "held/missing" / name).is_file() or not (box / "pending" / name).is_file()
+            or derivatives.inbox_broken(hub)):
+        return None
+    keys = ({item["identity"] for item in pending["items"]} if kind == "posts-mark" else
+            {key for event in pending["events"] for key in event["identities"]})
+    items = posts.model_items(hub)
+    if keys.issubset({item["identity"] for item in items}):
+        return None  # 出典が復帰した。既存の依頼を取得するときに版・区分を照合する。
+    return items
+
+
+def withdraw_missing(hub: Path, box: Path, job_id: str, kind: str) -> bool:
+    """対象の台帳のロック中に呼ぶ。照合後に取得された依頼は動かさない。"""
     try:
         _path(box / ".claim.lock")
-        _path(layout.at(hub, feed_triage.LEDGER))
+        _path(layout.at(hub, feed_triage.LEDGER) if kind == "feed-triage" else hub / posts_mark.LEDGER)
         with runner.claim_lock(box, wait=0):
-            row, _ = _candidate(hub, box, "feed-triage")
+            row, _ = _candidate(hub, box, kind)
             if not row or row["id"] != job_id:
                 return False
             path = box / "pending" / f"{job_id}.md"

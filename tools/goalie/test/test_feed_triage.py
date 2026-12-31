@@ -75,7 +75,20 @@ class TriageTests(Base):
         hidden.rename(source)
         self.assertEqual(self.triage(NOW)["submitted"]["events"], 1)
 
-    def test_missing_pending_expires_only_after_one_day(self):
+    def test_missing_without_alternatives_waits_until_one_day(self):
+        self.prepare()
+        source = self.post("p", "t", "議題を共有します", posted=self.at(-30))
+        self.sync()
+        job = self.triage(NOW)["submitted"]["job_id"]
+        source.rename(source.with_suffix(".offline"))
+        self.assertIsNone(runner.claim_next(self.box))
+        deadline = NOW + dt.timedelta(seconds=ft.PENDING_STALE)
+        self.assertEqual(self.triage(deadline)["collected"]["state"], "waiting")
+        self.assertEqual(self.triage(deadline + dt.timedelta(seconds=1))["collected"]["state"], "unsent")
+        self.assertTrue(runner.posts_unsent(self.box, job))
+
+    def test_missing_pending_reselects_only_complete_events(self):
+        self.enterContext(mock.patch.object(ft, "_now", return_value=NOW))
         self.prepare()
         source = self.post("p", "t", "議題を共有します", posted=self.at(-30))
         self.post("q", "u", "別の議題を共有します", posted=self.at(-25))
@@ -85,10 +98,10 @@ class TriageTests(Base):
         self.assertIsNone(runner.claim_next(self.box))
         marker = self.box / "held/missing" / f"{job}.md"
         self.assertTrue(marker.is_file())
-        self.assertIn("24 時間", dict(runner.pending_reasons(self.box))[job])
-        deadline = NOW + dt.timedelta(seconds=ft.PENDING_STALE)
-        self.assertEqual(self.triage(deadline)["collected"]["state"], "waiting")
-        later = deadline + dt.timedelta(seconds=1)
+        self.assertIn("選び直す", dict(runner.pending_reasons(self.box))[job])
+        later = NOW + dt.timedelta(minutes=15)
+        capped = ft.run(self.ws, ["山田"], per_day=2, now=later)
+        self.assertEqual(capped["collected"]["state"], "waiting")
         with mock.patch("job_sweep.os.rename", side_effect=PermissionError):
             self.assertEqual(self.triage(later)["collected"]["state"], "waiting")
         self.assertEqual(ft.load_ledger(self.ws)["pending"]["job_id"], job)
