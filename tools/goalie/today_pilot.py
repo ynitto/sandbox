@@ -116,6 +116,7 @@ class Pilot:
         self.now = now or utcnow()
         self.cfg = self._config()
         self._criteria_warned = False
+        self._pass_posts = None   # 1 回の同期の間だけ使い回す投稿の写し
         self.path = layout.place(self.hub, "today-pilot")
         if not self.path.resolve().is_relative_to(self.hub) or self.path.resolve() != self.path:
             raise ValueError("「今日」のフォルダにシンボリックリンクは使えません")
@@ -161,7 +162,7 @@ class Pilot:
             raise ValueError("today_pilot.sources は一覧で指定してください")
         rows = []
         if snapshot is None:
-            snapshot = posts.guard_snapshot(self.hub)
+            snapshot = self._posts_snapshot()
         for original in snapshot.get("items", {}).values():
             item = dict(original, post_revision=original["content_hash"])
             if posts.guard(self.hub, [item["identity"]], snapshot=snapshot) == "private":
@@ -196,9 +197,23 @@ class Pilot:
                     item["content_hash"] = hashlib.sha256((digest + item["content_hash"]).encode()).hexdigest()
         return rows
 
+    def _posts_snapshot(self):
+        return posts.guard_snapshot(self.hub) if self._pass_posts is None else self._pass_posts
+
+    def _ledger_stamp(self):
+        """候補の台帳が書き換わったかを見る目印。"""
+        stamps = []
+        for path in (self.catalog, self.pending):
+            try:
+                info = path.stat()
+                stamps.append((info.st_mtime_ns, info.st_size, info.st_ino))
+            except FileNotFoundError:
+                stamps.append(None)
+        return stamps
+
     def _current(self):
         # Same source-ID function as candidate extraction, including tombstones for comparison.
-        snapshot = posts.guard_snapshot(self.hub)
+        snapshot = self._posts_snapshot()
         current = {candidates.source_key(r): r for r in self._items(snapshot=snapshot)}
         if snapshot and not snapshot["allow_private"]:
             # Reverse posts._joined_key before hashing. None means explicitly restricted,
@@ -728,9 +743,22 @@ class Pilot:
 
     # ---- sync: hand work to the shared Copilot inbox and take results back
 
-    @locked
     def sync(self, *, project=False):
-        """One scheduled pass: apply note actions, exchange work, then refresh the note."""
+        """One scheduled pass. Posts are read once, before the lock: reading them all is the slow
+        part, and holding the lock meanwhile would block every other Today command."""
+        stamp = self._ledger_stamp()
+        self._pass_posts = posts.guard_snapshot(self.hub)
+        try:
+            return self._sync(stamp, project=project)
+        finally:
+            self._pass_posts = None
+
+    @locked
+    def _sync(self, stamp, *, project=False):
+        """Apply note actions, exchange work, then refresh the note."""
+        if self._ledger_stamp() != stamp:
+            # Another command changed the candidates; they may be based on newer posts.
+            self._pass_posts = posts.guard_snapshot(self.hub)
         self.cfg = self._config()
         snapshot = today_view.open_note(self) if project and self.cfg.get("write_vault") is True else None
         requests = today_view.apply_note_actions(self, snapshot) if snapshot else {}
@@ -804,7 +832,7 @@ class Pilot:
     def _intake_ids(self, today_keys):
         """Today の出典キー（src-…）を intake の同一性（source:scope:id）へ変換する。
         依頼の共通欄 source_ids には intake の同一性を刻む（Today キーのままでは逆引きに当たらない）。"""
-        snapshot = posts.guard_snapshot(self.hub)
+        snapshot = self._posts_snapshot()
         mapping = {candidates.source_key(item): item["identity"]
                    for item in snapshot.get("items", {}).values()}
         for identity in snapshot.get("private_ids", ()):

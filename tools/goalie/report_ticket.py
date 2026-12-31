@@ -90,19 +90,9 @@ def _lock(box: Path, job_id: str):
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.parent.is_symlink() or path.is_symlink() or (path.parent / "current").is_symlink():
         raise OSError(f"報告の目印の保存先にリンクがあります: {path}")
-    with path.open("a+b") as handle:
-        if os.name == "nt":
-            import msvcrt
+    import runner
 
-            if handle.seek(0, os.SEEK_END) == 0:
-                handle.write(b"\0")
-                handle.flush()
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    with runner.result_export_lock(path, blocking=True):
         yield
 
 

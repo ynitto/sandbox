@@ -403,6 +403,7 @@ class ClaimLockBusy(QueueLockBusy):
 
 
 CLAIM_LOCK_WAIT = 60
+BLOCKING_LOCK_WAIT = 60   # Windows で blocking=True のロックを待つ秒数
 LOCK_CONTENTION = {errno.EACCES, errno.EAGAIN, errno.EDEADLK, errno.EWOULDBLOCK}
 
 
@@ -419,12 +420,24 @@ def result_export_lock(path: Path, *, blocking: bool = False, classify_contentio
                 lock.write(b"\0")
                 lock.flush()
             lock.seek(0)
-            try:
-                msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK if blocking else msvcrt.LK_NBLCK, 1)
-            except OSError as error:
-                if classify_contention and error.errno in LOCK_CONTENTION:
-                    raise QueueLockBusy(error.errno, str(error), str(path)) from error
-                raise
+            # LK_LOCK は約 10 秒で諦めて errno 36（Resource deadlock avoided）を返すので、待つのもここで行う。
+            deadline = time.monotonic() + BLOCKING_LOCK_WAIT
+            while True:
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as error:
+                    if error.errno not in LOCK_CONTENTION:
+                        raise
+                    if blocking and (remaining := deadline - time.monotonic()) > 0:
+                        time.sleep(min(0.2, remaining))
+                        continue
+                    if blocking:
+                        raise QueueLockBusy(f"ほかの goalie の処理が使用中です（{BLOCKING_LOCK_WAIT} 秒待ちました）。"
+                                            f"終わってからやり直してください: {path}") from error
+                    if classify_contention:
+                        raise QueueLockBusy(error.errno, str(error), str(path)) from error
+                    raise
         else:
             import fcntl
 
@@ -4734,8 +4747,7 @@ def cmd_route_sync(args: argparse.Namespace) -> int:
     try:
         roots, _, _, store = route_sync.settings(load_targets(box))
         if roots or store is not None or (box / route_sync.INDEX_NAME).is_file():
-            with result_export_lock(box / TARGETS_LOCK, blocking=True):
-                summary.update(sync_routes(work_dir, box))
+            summary.update(sync_routes(work_dir, box))
         import tool_directives
         tool_directives.catalog(box, load_targets(box)["targets"], tool_directives.load(box / route_sync.INDEX_NAME))
     except ValueError as error:
@@ -4748,13 +4760,26 @@ def cmd_route_sync(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+ROUTE_SCAN_TRIES = 3
+
+
 def sync_routes(hub: Path, box: Path) -> dict:
-    original = load_targets(box)
-    roots, depth, mode, store = route_sync.settings(original)
-    if not roots and store is None and not (box / route_sync.INDEX_NAME).is_file():
-        return {}
-    scan = route_sync.Scan(hub, depth)
-    index = scan.discover(roots, store)
+    """探索は時間がかかるのでロックの外で行い、反映だけをロックの中で行う。間に設定が変わったら探索し直す。"""
+    for _ in range(ROUTE_SCAN_TRIES):
+        original = load_targets(box)
+        roots, depth, mode, store = route_sync.settings(original)
+        if not roots and store is None and not (box / route_sync.INDEX_NAME).is_file():
+            return {}
+        scan = route_sync.Scan(hub, depth)
+        index = scan.discover(roots, store)
+        with result_export_lock(box / TARGETS_LOCK, blocking=True):
+            if load_targets(box) == original:
+                return apply_routes(box, original, scan, index, roots, mode)
+    raise OSError("探索中に targets.json が変更されました")
+
+
+def apply_routes(box: Path, original: dict, scan, index: dict, roots, mode) -> dict:
+    """探索の結果を targets.json と索引に反映する。呼び出し元が TARGETS_LOCK を持つ。"""
     try:
         previous = route_sync.read_index(box)
     except ValueError:

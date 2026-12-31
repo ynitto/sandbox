@@ -330,6 +330,61 @@ class BoxTest(unittest.TestCase):
                 self.assertGreaterEqual(fake.now, 11.9)
             self.assertTrue(all(call.args[1] == win.LK_NBLCK for call in win.locking.call_args_list))
 
+    @contextlib.contextmanager
+    def windows_lock(self, clock, held_until):
+        """別の処理が held_until 秒まで握っている Windows のロック。LK_LOCK は実物と同じく約 10 秒で errno 36 を返す。"""
+        win = Mock(LK_LOCK=1, LK_NBLCK=2)
+
+        def locking(_fd, mode, _size):
+            if mode == win.LK_LOCK:
+                clock.now += min(10, max(0, held_until - clock.now))
+                if clock.now < held_until:
+                    raise OSError(36, "Resource deadlock avoided")
+            elif clock.now < held_until:
+                raise PermissionError(errno.EACCES, "Permission denied")
+
+        win.locking.side_effect = locking
+        fake_os = Mock(name="os", wraps=os)
+        fake_os.name = "nt"
+        fake_os.SEEK_END = os.SEEK_END
+        fake_os.environ = os.environ
+        with patch.object(job, "os", fake_os), patch.dict(sys.modules, {"msvcrt": win}), \
+                patch.object(job.time, "monotonic", clock.clock), patch.object(job.time, "sleep", clock.sleep):
+            yield win
+
+    def test_windows_blocking_lock_outlasts_the_ten_second_limit(self):
+        fake = FakeClock()
+        with self.windows_lock(fake, 30):
+            with job.result_export_lock(self.box / ".pilot.lock", blocking=True):
+                self.assertGreaterEqual(fake.now, 30)
+
+    def test_windows_blocking_lock_timeout_names_the_lock(self):
+        fake = FakeClock()
+        with self.windows_lock(fake, 10_000):
+            with self.assertRaises(job.QueueLockBusy) as caught:
+                with job.result_export_lock(self.box / ".pilot.lock", blocking=True):
+                    self.fail("must not enter")
+        self.assertIn(".pilot.lock", str(caught.exception))
+        self.assertNotIn("Errno", str(caught.exception))
+        self.assertLessEqual(fake.now, job.BLOCKING_LOCK_WAIT + 1)
+
+    def test_windows_blocking_lock_does_not_retry_other_errors(self):
+        fake = FakeClock()
+        with self.windows_lock(fake, 0) as win:
+            win.locking.side_effect = OSError(errno.EIO, "I/O error")
+            with self.assertRaises(OSError) as caught:
+                with job.result_export_lock(self.box / ".pilot.lock", blocking=True):
+                    self.fail("must not enter")
+        self.assertEqual(caught.exception.errno, errno.EIO)
+        self.assertEqual(win.locking.call_count, 1)
+
+    def test_report_ticket_waits_like_other_locks_on_windows(self):
+        import report_ticket
+        fake = FakeClock()
+        with self.windows_lock(fake, 30):
+            with report_ticket._lock(self.box, "20260101-000000-abcd"):
+                self.assertGreaterEqual(fake.now, 30)
+
     def test_nonclaim_windows_lock_keeps_permission_error_contract(self):
         job.ensure_box(self.box)
         win = Mock(LK_LOCK=1, LK_NBLCK=2)
