@@ -4289,6 +4289,7 @@ WRITE_TOOLS = {"edit", "create", "write", "write_file", "create_file", "str_repl
                "move", "apply_patch", "edit_file", "multi_edit", "notebook_edit"}
 READ_TOOLS = {"view", "read", "read_file", "glob", "grep", "ls", "list", "list_dir", "search", "find", "rg"}
 WEB_TOOLS = {"web_fetch", "fetch", "web_search", "browser", "url_fetch", "http"}
+SESSION_TOOLS = {"create_session"}   # 別の作業セッションを起こす。引数の形によらず、許可した名前でだけ通す
 SAFE_TOOLS = {"report_intent", "think", "update_todo", "todo", "todo_write", "task_complete"}
 PATH_KEYS = ("path", "file_path", "filePath", "filename", "file", "target", "destination", "dest", "new_path", "source")
 WRITE_KEYS = ("content", "file_text", "new_str", "old_str", "new_string", "old_string", "text", "patch", "edits")
@@ -4454,6 +4455,8 @@ def kind_of(name: str, args: dict) -> str:
     base = name.lower().rsplit("/", 1)[-1].rsplit(".", 1)[-1]
     if base in SAFE_TOOLS:
         return "safe"
+    if base in SESSION_TOOLS:
+        return "other"
     if base == "str_replace_editor":
         return "read" if str(args.get("command") or "") == "view" else "write"
     if base in SHELL_TOOLS:
@@ -4484,8 +4487,11 @@ def evaluation_job_command(d: Path, cwd: Path, command: str, inflight: dict, *, 
         return False
 
     body = command.strip().removeprefix("&").strip()
-    if re.search(r"[;&|`<>\r\n$%!*?^'()]", body):
-        return refuse("コマンドに許可しないシェル構文があります")
+    symbol = re.search(r"[;&|`<>\r\n$%!*?^'()]", body)
+    if symbol:
+        shown = "改行" if symbol[0] in "\r\n" else symbol[0]
+        return refuse(f"コマンドに許可しないシェル構文があります: {shown} 。cd・2>&1・パイプなどを付けず、"
+                      "指示されたコマンドだけをそのまま 1 行で実行してください")
     tokens = re.findall(r'"[^"]*"|[^"\s]+', body)
     if " ".join(tokens) != re.sub(r'\s+(?=(?:[^"]*"[^"]*")*[^"]*$)', " ", body):
         return refuse("コマンドの引用符または区切りが不正です")
@@ -5195,7 +5201,12 @@ def _decide(d: Path, cwd: Path, payload: dict, state: dict, policy: dict, *,
     if explicit_allow and kind != "shell":
         return None
     if workspace:
-        if work is None and kind in ("write", "shell", "other"):
+        if work is None and kind == "other":
+            # 依頼を別セッションへ渡す道具は、担当が決まる前に使う。人が名前で許したものだけを通す。
+            if name in (tools.get("allow") or []):
+                return None
+            return f"担当の仕事が特定できないため読み取りのみ（{name} は policy.json の tools.allow に足すと使えます）"
+        if work is None and kind in ("write", "shell"):
             if kind == "shell":
                 command = next((str(args[k]) for k in SHELL_KEYS if isinstance(args.get(k), str)), str(args.get("_raw") or ""))
                 reason = []

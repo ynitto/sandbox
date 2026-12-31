@@ -786,6 +786,33 @@ class WorkspaceHooksTest(unittest.TestCase):
         log = (self.ws / ".goalie/hook.jsonl").read_text(encoding="utf-8").splitlines()
         self.assertEqual([json.loads(line)["decision"] for line in log], ["deny", "would_deny", "allow"])
 
+    def test_unassigned_hub_can_hand_over_with_an_allowed_session_tool(self):
+        def call(name, args):
+            payload = {"cwd": str(self.ws), "toolName": name, "toolArgs": args}
+            return goalie.decide_workspace(self.ws, self.ws, payload, None, goalie.load_policy(self.ws), None)
+
+        shapes = ({"prompt": "依頼"}, {"path": "/elsewhere", "content": "依頼"}, {"cwd": "/elsewhere", "text": "依頼"})
+        for args in shapes:
+            self.assertIn("tools.allow", call("create_session", args))
+        policy = goalie.load_policy(self.ws)
+        policy["tools"] = {"allow": ["create_session", "powershell", "edit"]}
+        goalie.write_json(self.ws / "policy.json", policy)
+        for args in shapes:
+            self.assertIsNone(call("create_session", args))
+        self.assertIsNotNone(call("other_tool", {"prompt": "x"}))
+        self.assertIsNotNone(call("powershell", {"command": "git push"}))
+        self.assertIsNotNone(call("edit", {"path": "result.md", "content": "x"}))
+        policy["tools"]["deny"] = ["create_session"]
+        goalie.write_json(self.ws / "policy.json", policy)
+        self.assertIn("止めています", call("create_session", shapes[0]))
+
+    def test_decorated_next_denial_names_the_symbol_and_the_remedy(self):
+        command = runner.self_command("python", self.ws, None).replace("<CMD>", "next")
+        for decorated, shown in ((command + " 2>&1", ": > "), ("cd x; " + command, ": ; "), ("cd x\n" + command, ": 改行 ")):
+            why = self.hook("shell", decorated)["permissionDecisionReason"]
+            self.assertIn("許可しないシェル構文があります" + shown, why)
+            self.assertIn("そのまま 1 行で", why)
+
     def test_multiple_running_labels_are_read_only(self):
         (self.running / "first-goalie-w1.md").touch()
         (self.running / "second-goalie-w2.md").touch()
