@@ -663,7 +663,7 @@ MODES = (
 GROUPS = (
     ("保存場所", ("root_dir", "hub", "artifacts", "roots", "update_source")),
     ("Teamsとの受け渡し", ("sync", "test_request")),
-    ("自動実行", ("dagu", "stay", "session_tool", "hook_mode")),
+    ("自動実行", ("dagu", "stay", "session_tool", "hook_mode", "retention")),
     ("Obsidian", ("obsidian", "wiki_dir")),
     ("Teams・メールの読み込み", ("posts_public", "posts_private", "posts_me", "posts_sources", "posts_copilot")),
     ("Obsidianに出す機能", ("feed", "digest", "today")),
@@ -687,7 +687,8 @@ FIELDS = {
     "posts_private": ("非共有の書き出しフォルダ", "非共有の原文は vault・同期・検索索引の外に置きます。"),
     "posts_me": ("自分の呼び名", "自分宛ての投稿に印を付けます。未設定なら印を付けません。"),
     "posts_sources": ("取得元ごとの共有区分", "未登録は非共有です。チャット・DM・会議は共有できません。"),
-    "posts_copilot": ("非共有をCopilotに渡す", "既定は渡します。止めると非共有の投稿は要約・提案・ナレッジの対象外です。"),
+    "posts_copilot": ("非共有をCopilotに渡す", "未設定は渡しません。渡すと非共有の投稿も要約・提案・ナレッジの対象です。"),
+    "retention": ("古い記録の片付け", "未設定は消しません。有効にするときは対象の件数と最古日を確認します。"),
     "feed": ("出来事の一覧", "既定は使います。止めると一覧への追加と振り分けが止まります。"),
     "digest": ("ナレッジのまとめ", "既定は一覧に追随します。止めると Wiki にまとめを追加しません。"),
     "today": ("今日のページ", "既定は表示のみです。止めると表示の更新と候補の配信が止まります。"),
@@ -834,6 +835,7 @@ class Wizard:
         self.picked: dict[str, str | None] = {}
         self.picked_names: dict[str, list[str]] = {}
         self.posts_changes = {}
+        self.retention_change = None
         self.digest_choice = None
         self.picked_feed: str | None = None
         self.picked_today: str | None = None
@@ -1174,9 +1176,32 @@ class Wizard:
         flag = digest.get("enabled") if isinstance(digest, dict) else None
         mode = self.digest_choice or ("2" if flag is True else "0" if flag is False else "1")
         followed = self.effective_features(config)["digest"]
+        has_posts = bool((section if isinstance(section, dict) else {})
+                         or self.posts_places["posts_public"] or self.posts_places["posts_private"])
+        pending_pass = (self.confirming and not self.read_only and has_posts
+                        and "allow_private_copilot" not in block
+                        and "allow_private_copilot" not in self.posts_changes)
+        if "allow_private_copilot" in self.posts_changes:
+            copilot = "渡す" if self.posts_changes["allow_private_copilot"] else "渡さない"
+        elif pending_pass:
+            copilot = "渡す（保存を確定すると記録）"
+        else:
+            copilot = "渡す" if posts.allow_private(block) else "渡さない"
+        retention_block = config.get("retention") if isinstance(config.get("retention"), dict) else {}
+        if self.retention_change is True:
+            retention_label = "消す（変更）"
+        elif self.retention_change is False:
+            retention_label = "消さない（変更）"
+        elif retention_block.get("enabled") is True:
+            retention_label = "消す"
+        elif retention_block.get("enabled") is False:
+            retention_label = "消さない"
+        else:
+            retention_label = "未設定（消さない）"
         return {
             "posts_sources": posts.sources_line(sources_block),
-            "posts_copilot": "渡す" if posts.allow_private(block) else "渡さない",
+            "posts_copilot": copilot,
+            "retention": retention_label,
             "feed": "使う" if self.feed == "on" else "使わない",
             "digest": DIGEST_MODES[mode] + (("（ON）" if followed else "（OFF）") if mode == "1" else ""),
             "today": today_label(self.today, self.today_block.get("today_pilot")),
@@ -1269,6 +1294,7 @@ class Wizard:
                     continue
                 if not self.read_only:
                     self.record_empty_sources_if_unset()
+                    self.record_new_defaults_if_unset()
                 return True
             if answer == "q":
                 return False
@@ -1313,6 +1339,49 @@ class Wizard:
             return
         self.posts_changes["sources"] = {}
 
+    def record_new_defaults_if_unset(self) -> None:
+        """対話で保存を確定したときだけ、未設定の非共有 Copilot 渡しを新既定（渡す）として記録する。"""
+        if "allow_private_copilot" in self.posts_changes:
+            return
+        path = self.hub / GOALIE_CONFIG
+        try:
+            config = read_object(path, {})
+            block = posts.config_block(config, migrate=True)
+        except (ValueError, OSError):
+            return
+        if "allow_private_copilot" in block:
+            return
+        if not (block or self.posts_places["posts_public"] or self.posts_places["posts_private"]):
+            return
+        self.posts_changes["allow_private_copilot"] = True
+
+    def pick_retention(self) -> None:
+        """保持日数の削除は、自動実行と同じ対象の件数と最古日を示して確認したときだけ有効にする。"""
+        import retention
+        try:
+            config = read_object(self.hub / GOALIE_CONFIG, {})
+            count, oldest, days, problems = retention.preview_all(
+                self.hub, config if isinstance(config, dict) else {})
+        except (OSError, ValueError, TypeError) as error:
+            print(f"対象を調べられませんでした（{error}）。")
+            return
+        incomplete = "（不完全）" if problems else ""
+        print(f"{days} 日より古い記録の候補: {count} 件{incomplete}、最古 {oldest}")
+        if problems:
+            print("走査できない対象があるため、件数は不完全です。有効化は保留します。")
+        answer = input("自動の片付け（1: 有効にする、0: 止める、Enter: 変更しない） > ").strip()
+        if answer == "1":
+            if problems:
+                print("件数を確定できないので有効にできません。")
+                return
+            confirm = input("この件数と最古日を確認して有効にしますか（y: 有効にする、それ以外: やめる） > ").strip().lower()
+            if confirm == "y":
+                self.retention_change = True
+        elif answer == "0":
+            self.retention_change = False
+        elif answer:
+            print("1 か 0 を入力してください。")
+
     def change(self, key: str) -> None:
         """確認画面で選んだ項目を変える。"""
         if key == "root_dir":
@@ -1342,6 +1411,8 @@ class Wizard:
                 self.posts_changes["allow_private_copilot"] = answer == "1"
             elif answer:
                 print("1 か 0 を入力してください。")
+        elif key == "retention":
+            self.pick_retention()
         elif key == "digest":
             answer = input("まとめ（1: 一覧に追随、2: 独立に動かす、0: 止める、Enter: 変更しない） > ").strip()
             if answer in DIGEST_MODES:
@@ -2190,6 +2261,11 @@ class Wizard:
             if not isinstance(section, dict):
                 raise ValueError("Teams・メールの読み込み設定を確認してください")
             section.update(self.posts_changes)
+        if self.retention_change is not None:
+            block = data.get("retention")
+            block = dict(block) if isinstance(block, dict) else {}
+            block["enabled"] = self.retention_change
+            data["retention"] = block
         if self.digest_choice:
             digest = data.setdefault("knowledge_digest", {})
             if not isinstance(digest, dict):
@@ -2298,7 +2374,7 @@ class Wizard:
                 f"同期フォルダと設定を確認してから、生成した YAML（{names}）を Dagu の DAG ディレクトリへ登録します。",
             ))
         # 新規作成・確認モードでも、画面で明示した値を生成内容に反映する。
-        if self.posts_changes or self.digest_choice:
+        if self.posts_changes or self.digest_choice or self.retention_change is not None:
             rendered = json.loads(contents[settings])
             self.update_features(rendered)
             contents[settings] = json_text(rendered)
@@ -2382,7 +2458,7 @@ class Wizard:
         if public or private:
             self.note(f'外の集約側には python "{self.goalie_path}" posts format で読み取り仕様を取得させてください。')
             self.note("集約マークダウン: フィード・「今日」・印付けが、共有と非共有の置き場所の集約マークダウンを読みます"
-                      "（書き換えません）。非共有の投稿も Copilot に渡します（posts.allow_private_copilot を false にすると渡しません）。")
+                      "（書き換えません）。非共有の投稿は posts.allow_private_copilot が true のときだけ Copilot に渡します。")
             self.note("共有として扱うのは posts.sources に public で登録したソースだけです（未登録は非共有。"
                       "Teams のチャット・会議は登録にかかわらず非共有）。")
         if private:

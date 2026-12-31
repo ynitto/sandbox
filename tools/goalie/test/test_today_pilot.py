@@ -630,7 +630,10 @@ class TodayPilot(unittest.TestCase):
         tp.write_json(self.conf, self.config)
         self.post()
         self.assertEqual(self.p.prepare()["state"], "no_new_items")
-        del self.config["posts"]["allow_private_copilot"]   # 既定は渡す
+        del self.config["posts"]["allow_private_copilot"]   # 未設定は渡さない
+        tp.write_json(self.conf, self.config)
+        self.assertEqual(self.p.prepare()["state"], "no_new_items")
+        self.config["posts"]["allow_private_copilot"] = True
         tp.write_json(self.conf, self.config)
         self.assertEqual(self.candidate()["visibility"], "private")
 

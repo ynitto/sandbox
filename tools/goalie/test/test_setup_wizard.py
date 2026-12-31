@@ -248,6 +248,105 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["posts"]["sources"], {})
 
+    def test_new_defaults_are_recorded_only_after_interactive_confirm(self):
+        public = self.root / "aggregated"
+        public.mkdir()
+        options = ("--sync-dir", str(self.sync), "--posts-public", str(public))
+        self.invoke("--yes", *options)
+        path = self.hub / system_setup.GOALIE_CONFIG
+        posts = json.loads(path.read_text(encoding="utf-8")).get("posts") or {}
+        self.assertNotIn("allow_private_copilot", posts)
+        self.assertNotIn("retention", json.loads(path.read_text(encoding="utf-8")))
+        before = path.read_bytes()
+        code, _, _ = self.converse(["q"], *options)
+        self.assertEqual(code, 130)
+        self.assertEqual(path.read_bytes(), before)
+        self.converse([""], "--check", *options)
+        self.assertEqual(path.read_bytes(), before)
+        with patch.object(sys, "stdin", SimpleNamespace(isatty=lambda: False)), redirect_stdout(io.StringIO()):
+            wizard = self.make_wizard("--yes", "--root-dir", self.root, "--hub", self.hub, *options)
+            self.assertEqual(wizard.run(), 0)
+        self.assertNotIn("allow_private_copilot", json.loads(path.read_text(encoding="utf-8")).get("posts") or {})
+        self.assertNotIn("retention", json.loads(path.read_text(encoding="utf-8")))
+        code, screen, _ = self.converse([""], *options)
+        self.assertEqual(code, 0)
+        self.assertIn("保存を確定すると記録", screen)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        self.assertIs(data["posts"]["allow_private_copilot"], True)
+        self.assertNotIn("retention", data)   # 確認なしでは 90 日削除を有効にしない
+
+    def test_retention_enables_only_after_preview_and_confirm(self):
+        options = ("--sync-dir", str(self.sync))
+        self.converse([""], *options)
+        path = self.hub / system_setup.GOALIE_CONFIG
+        old = self.hub / ".copilot-jobs/done/old.md"
+        old.parent.mkdir(parents=True, exist_ok=True)
+        old.write_text("依頼", encoding="utf-8")
+        os.utime(old, (1, 1))
+        code, screen, _ = self.converse(edit("retention", "1", "n") + [""], *options)
+        self.assertEqual(code, 0)
+        self.assertIn("90 日より古い記録の候補:", screen)
+        self.assertIn("最古", screen)
+        self.assertNotEqual(json.loads(path.read_text(encoding="utf-8")).get("retention", {}).get("enabled"), True)
+        code, screen, _ = self.converse(edit("retention", "1", "y") + [""], *options)
+        self.assertEqual(code, 0)
+        self.assertIs(json.loads(path.read_text(encoding="utf-8"))["retention"]["enabled"], True)
+
+    def test_retention_preview_covers_goals_days_and_holds_when_incomplete(self):
+        options = ("--sync-dir", str(self.sync))
+        self.converse([""], *options)
+        path = self.hub / system_setup.GOALIE_CONFIG
+        data = json.loads(path.read_text(encoding="utf-8"))
+        goal = self.root / "goal-one"
+        goal.mkdir()
+        data["retention"] = {"days": 30}
+        data["harvest"] = {"goals": [str(self.hub), str(goal), str(self.root / "missing-goal")]}
+        path.write_text(json.dumps(data), encoding="utf-8")
+        hub_old = self.hub / ".copilot-jobs/done/hub-old.md"
+        hub_old.parent.mkdir(parents=True, exist_ok=True)
+        hub_old.write_text("依頼", encoding="utf-8")
+        os.utime(hub_old, (1, 1))
+        goal_old = goal / ".copilot-jobs/done/goal-old.md"
+        goal_old.parent.mkdir(parents=True, exist_ok=True)
+        goal_old.write_text("依頼", encoding="utf-8")
+        os.utime(goal_old, (2, 2))
+        code, screen, _ = self.converse(edit("retention", "1") + [""], *options)
+        self.assertEqual(code, 0)
+        self.assertIn("30 日より古い記録の候補:", screen)
+        self.assertIn("不完全", screen)
+        self.assertIn("有効化は保留", screen)
+        self.assertNotEqual(json.loads(path.read_text(encoding="utf-8")).get("retention", {}).get("enabled"), True)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["harvest"] = {"goals": [str(goal)]}
+        path.write_text(json.dumps(data), encoding="utf-8")
+        code, screen, _ = self.converse(edit("retention", "1", "y") + [""], *options)
+        self.assertEqual(code, 0)
+        self.assertIn("30 日より古い記録の候補:", screen)
+        self.assertNotIn("不完全", screen)
+        self.assertRegex(screen, r"候補: [1-9]\d* 件")
+        self.assertIs(json.loads(path.read_text(encoding="utf-8"))["retention"]["enabled"], True)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["retention"]["days"], 30)
+
+    def test_unattended_migration_keeps_unset_distinct_from_false(self):
+        options = ("--sync-dir", str(self.sync))
+        self.invoke("--yes", *options)
+        path = self.hub / system_setup.GOALIE_CONFIG
+        public = str(self.root / "aggregated")
+        Path(public).mkdir(exist_ok=True)
+        path.write_text(json.dumps({"intake": {"public": [public], "sources": {"teams": "public"}},
+                                    "posts": {"public": [public], "sources": {"teams": "public"}}}), encoding="utf-8")
+        self.invoke("--yes", *options)
+        posts = json.loads(path.read_text(encoding="utf-8")).get("posts") or {}
+        self.assertNotIn("allow_private_copilot", posts)
+        path.write_text(json.dumps({"posts": {"public": [public], "sources": {"teams": "public"},
+                                              "allow_private_copilot": False}}), encoding="utf-8")
+        self.invoke("--yes", *options)
+        self.assertIs(json.loads(path.read_text(encoding="utf-8"))["posts"]["allow_private_copilot"], False)
+        path.write_text(json.dumps({"intake": {"public": [public], "allow_private_copilot": True},
+                                    "posts": {"public": [public]}}), encoding="utf-8")
+        self.invoke("--yes", *options)
+        self.assertIs(json.loads(path.read_text(encoding="utf-8"))["posts"]["allow_private_copilot"], True)
+
     def test_confirm_does_not_overwrite_registered_or_invalid_sources(self):
         options = ("--sync-dir", str(self.sync))
         self.invoke("--yes", *options)
@@ -2001,7 +2100,7 @@ class SetupWizardTests(unittest.TestCase):
         posts = json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8"))["posts"]
         # 対話で保存を確定したので、未設定の取得元は「すべて非共有」として {} で記録される。
         self.assertEqual(posts, {"public": [public.as_posix()], "private": [], "me": ["山田 太郎", "@yamada"],
-                                  "sources": {}})
+                                  "sources": {}, "allow_private_copilot": True})
         _, screen, _ = self.converse(["5", me, "0", shared, "0", "", ""], "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
         self.assertIn(f"{me}. 自分の呼び名: 山田 太郎, @yamada（前回）", screen)
         self.assertIn(f"{me}. 自分の呼び名: 未設定（印付けをしない）", screen)

@@ -326,7 +326,7 @@ def retention_stage(hub: Path, config: dict, rules: dict) -> list[tuple[str, str
     try:
         enabled, days = retention.settings(config)
     except ValueError:
-        enabled, days = True, None   # 段は呼び、コマンドが設定の誤りとして何も消さずに失敗を残す
+        enabled, days = True, None   # 段は呼び、コマンドが設定の誤りとして何も消さずに失敗を残す。未設定は settings が enabled=False を返す
     if not enabled:
         return []
     commands = [["goalie", "system", "prune", "--dir", str(hub), "--apply"]]
