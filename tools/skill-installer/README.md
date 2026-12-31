@@ -69,8 +69,9 @@ Copilot / Kiro の手動配置分も含め、各スキル直下の `SKILL.md` �
 - `suspicious-source` は `surge.sh` や `/.well-known/skills/` への言及。
 - `bundled-exec` は同梱のスクリプト・実行ファイルの拡張子、隠しファイル・フォルダ、`node_modules`。名前だけを再帰的に調べ、隠しフォルダと `node_modules` は配下を調べず各1件とする。
 - `script-candidate` は、`SKILL.md` に計算・集計・合計・件数・日付の差・calculate・total・count などの語があり、かつスキル内に `scripts/` も実行ファイルも無いときの目印。スキルごとに最初の該当行1件だけを出す。`script-candidate` は、決まった計算を AI に暗算させていないか見直す目印であり、スクリプト化すべきという判定ではない。
+- `hidden-unicode` は画面に見えない Unicode タグ文字（U+E0000〜U+E007F）で指示を埋める手口の目印。国旗絵文字のタグ列（例: subdivision flag）のような正当な使用もありうる。スキルごとに最初の該当行1件だけを出し、その行の該当文字数を添える。本文は表示しない。ゼロ幅接合子やソフトハイフンなど他の不可視文字は対象にしない。
 
-検出箇所は分類、スキル名、相対パス、該当行番号（本文の検出時）のみを表示する。`install-time-exec` / `suspicious-source` / `bundled-exec` が1件以上なら終了コード1、それらが無ければ0。`script-candidate` は総数の行に別枠で件数を添え、終了コードには含めない。
+検出箇所は分類、スキル名、相対パス、該当行番号（本文の検出時）のみを表示する。`hidden-unicode` は該当文字数も添える。`install-time-exec` / `suspicious-source` / `bundled-exec` / `hidden-unicode` が1件以上なら終了コード1、それらが無ければ0。`script-candidate` は総数の行に別枠で件数を添え、終了コードには含めない。
 
 ランキングや監査バッジは安全の証拠にならない。正当なスキルにもスクリプトの同梱はあり、検出は目視確認の入口であって悪性判定ではない。パターンに合わない表現や複数行に分かれた指示は見落とすことがある。
 

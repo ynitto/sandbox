@@ -749,6 +749,32 @@ class AuditSkillsTest(unittest.TestCase):
         self.assertIn("script-candidate / custom /", output)
         self.assertIn("総数 0", output)
 
+    def test_hidden_unicode_once(self):
+        marker = "VISIBLE_SKILL_BODY_MARKER"
+        tag = chr(0xE0041)
+        self.doc.write_text(
+            f"{marker}{tag}{tag}{tag}\nsecond line {chr(0xE0042)}{chr(0xE0042)}\n",
+            encoding="utf-8")
+        code, output = self.audit("--agent", "kiro", "--only", "custom")
+        self.assertEqual(code, 1)
+        self.assertEqual(output.count("hidden-unicode / custom /"), 1)
+        self.assertIn(
+            f"hidden-unicode / custom / {Path('custom/SKILL.md')}:1（タグ文字 3 文字）",
+            output)
+        self.assertIn("hidden-unicode 1", output)
+        self.assertNotIn(marker, output)
+        self.assertNotIn("second line", output)
+
+    def test_hidden_unicode_ignores_other_invisibles(self):
+        zwj = "\u200d"
+        shy = "\u00ad"
+        family = f"{chr(0x1F468)}{zwj}{chr(0x1F469)}{zwj}{chr(0x1F467)}"
+        self.doc.write_text(f"日本語の説明。{family} と soft{shy}hyphen。\n", encoding="utf-8")
+        code, output = self.audit("--agent", "kiro", "--only", "custom")
+        self.assertEqual(code, 0)
+        self.assertNotIn("hidden-unicode /", output)
+        self.assertIn("hidden-unicode 0", output)
+
     def test_exclusive(self):
         for flag in ("--audit-refs", "--audit-mcp"):
             with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as error:
