@@ -595,6 +595,7 @@ class CliTest(unittest.TestCase):
                     seen.append(out)
                     job_id = out.split()[1]
                     dispatch, finish = re.findall(r"--ticket (t[0-9a-f]{16})", out)
+                    (self.box / "tmp" / f"{job_id}.{dispatch}.md").write_text("OK\n", encoding="utf-8")
                     seen.append(app_cli("report", "--dir", str(self.work), "--ticket", dispatch))
                     self.assertIn("WORKER_STARTED", app_cli("start", "--dir", str(self.work), "--id", job_id))
                     (self.box / "tmp" / f"{job_id}.{finish}.md").write_text("OK\nテストを 2 件足しました\n", encoding="utf-8")

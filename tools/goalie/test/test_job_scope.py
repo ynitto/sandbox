@@ -162,6 +162,7 @@ class JobScopeTest(unittest.TestCase):
         running = self.box / "running" / f"{job_id}.md"
         dispatched = self.box / "dispatched" / running.name
         original = running.read_bytes()
+        (self.box / "tmp" / f"{job_id}.{ticket}.md").write_text("OK\n", encoding="utf-8")
         for token_args in (("--token", "wrong"), ()):
             with self.subTest(token_args=token_args):
                 self.cli("dispatched", "--id", job_id, *token_args, code=job.EXIT_USAGE)

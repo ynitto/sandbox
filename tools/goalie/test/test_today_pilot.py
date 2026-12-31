@@ -1299,6 +1299,7 @@ class TodayPilot(unittest.TestCase):
         self.assertEqual(handoff.count("report --dir"), 2)
         self.assertIn(row["prompt"], handoff)
         ticket = handoff.split("--ticket ", 1)[1].split()[0]
+        (box / "tmp" / f"{box_id}.{ticket}.md").write_text("OK\n", encoding="utf-8")
         with patch.object(runner.time, "time", return_value=NOW.timestamp()):
             self.assertEqual(runner.main(["report", "--dir", str(self.hub), "--ticket", ticket]), 0)
         with patch.object(runner.time, "time", return_value=NOW.timestamp()):

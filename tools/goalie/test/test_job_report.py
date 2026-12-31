@@ -63,6 +63,15 @@ class ReportTest(unittest.TestCase):
         return job_id, out, tickets
 
     def report(self, ticket, *extra):
+        record = report_ticket.lookup(self.box, ticket)
+        if record and record["kind"] == "dispatch" and not record["receipt"]:
+            answer = report_ticket.answer_file(self.box, record["job_id"], ticket)
+            if not answer.exists():
+                self.answer(record["job_id"], ticket, "OK\n")   # ハブがセッションを起こせた
+        return self.send(ticket, *extra)
+
+    def send(self, ticket, *extra):
+        """ファイルを補わずに、コマンドだけを実行する。"""
         return call("report", "--dir", str(self.hub), "--ticket", ticket, *extra)
 
     def answer(self, job_id, ticket, text):
@@ -362,6 +371,44 @@ class ReportTest(unittest.TestCase):
         self.answer(job_id, dispatch, "FAILED\nアプリが起動しない\n")
         self.assertEqual(self.report(dispatch)[0], 0)
         self.assertEqual(self.result(job_id), ("failed", "振り先でセッションを起こせませんでした: アプリが起動しない"))
+
+    def test_dispatch_without_a_launch_record_is_refused_without_waiting(self):
+        """セッションを起こさず次のコマンドだけ実行しても、引き渡し済みにせず、次の依頼も待たない。"""
+        job_id, out, (dispatch, _finish) = self.hand()
+        hub_part = out.split("--- 渡す依頼 ---", 1)[0]
+        self.assertLess(hub_part.index("create_session"), hub_part.index(f"{job_id}.{dispatch}.md"))
+        self.assertLess(hub_part.index(f"{job_id}.{dispatch}.md"), hub_part.index(f"--ticket {dispatch}"))
+        with patch.object(job, "print_next") as waiting:
+            code, out, _ = self.send(dispatch, "--until", "9999999999", "--chunk", "3000")
+        waiting.assert_not_called()
+        self.assertEqual(code, job.EXIT_USAGE)
+        self.assertIn("セッションを起動した記録がありません", out)
+        self.assertIn("create_session", out)
+        self.assertTrue((self.box / "running" / f"{job_id}.md").exists())
+        self.assertFalse((self.box / "dispatched" / f"{job_id}.md").exists())
+        self.answer(job_id, dispatch, "OK\n")
+        self.assertEqual(self.send(dispatch)[0], 0)
+        self.assertTrue((self.box / "dispatched" / f"{job_id}.md").exists())
+
+    def test_dispatch_never_launched_fails_and_frees_the_folder(self):
+        job_id, _, (dispatch, _finish) = self.hand()
+        for _ in range(report_ticket.FORMAT_FIXES):
+            self.assertEqual(self.send(dispatch)[0], job.EXIT_USAGE)
+        self.assertEqual(self.send(dispatch)[0], 0)
+        status, report = self.result(job_id)
+        self.assertEqual(status, "failed")
+        self.assertIn("セッションを起動した記録がありません", report)
+
+    def test_dispatch_give_up_keeps_a_worker_that_already_started(self):
+        job_id = job.submit(self.box, "ハブで作業する", stage="candidate_generation")
+        out = call("next", "--dir", str(self.hub))[1]
+        dispatch, _finish = TICKET.findall(out)
+        self.assertEqual(call("start", "--dir", str(self.hub), "--id", job_id)[0], 0)
+        for _ in range(report_ticket.FORMAT_FIXES):
+            self.assertEqual(self.send(dispatch)[0], job.EXIT_USAGE)
+        self.assertEqual(self.send(dispatch)[0], 0)
+        self.assertTrue((self.box / "dispatched" / f"{job_id}.md").exists())
+        self.assertFalse((self.box / "results" / f"{job_id}.md").exists())
 
     # ---- 4. 通しの流れ
 
