@@ -246,11 +246,11 @@ def collect(check, now):
 
 
 def markdown(text, *, limit=400):
-    # 実行結果をコメントの本文に埋めても、見出しや HTML として解釈させない。
+    # 実行結果をコメントの本文に埋めても、見出しや HTML、GitLab のメンションや参照として解釈させない。
     line = " ".join(str(text).splitlines()).strip()
     if limit is not None and len(line) > limit:
         line = line[:limit - 3] + "..."
-    return re.sub(r"([\\`*_\[\]<>#])", r"\\\1", line)
+    return re.sub(r"([\\`*_~\[\]!<>@&#])", r"\\\1", line)
 
 
 def render(results, digest_date):
