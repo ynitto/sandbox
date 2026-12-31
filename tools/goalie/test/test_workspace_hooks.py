@@ -283,6 +283,9 @@ class WorkspaceHooksTest(unittest.TestCase):
         token = ack.split("--token ")[1].split()[0]
         ticket = ack.split("--ticket ")[1].split()[0]
         finish_ticket = done.split("--ticket ")[1].split()[0]
+        launched = box / "tmp" / f"{ident}.{ticket}.md"
+        self.assertIsNone(self.hook("edit", launched))   # 起動の記録は、自動実行のセッションが書ける
+        launched.write_text("OK\n", encoding="utf-8")
         self.assertEqual(runner.main(["report", "--dir", str(self.ws), "--ticket", ticket, "--token", token]), 0)
         self.assertEqual(runner.main(["start", "--dir", str(self.ws), "--id", ident, "--token", token]), 0)
         self.assertIsNone(self.hook("shell", done))
