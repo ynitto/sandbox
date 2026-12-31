@@ -641,6 +641,9 @@ TODAY_MODES = {
 # ワークスペースにできないハブ（読めない目標の state.json がある）では使えないもの。
 WORKSPACE_ONLY = "出来事の一覧・提案・候補収集（既定は 6・13・20 時）"
 DEFAULT_WIKI_DIR = "llm-wiki"
+# ハブの自動実行が、依頼を別の作業セッションへ渡すときに Copilot が使うツール（ハブの policy.json の tools.allow）。
+SESSION_TOOL = "create_session"
+SESSION_TOOL_MODES = {"on": "許可する", "off": "許可しない"}
 # 前回のハブの場所。ハブの中の setup-state.json を見つけるために、ハブの外（ホーム）に置く。
 LAST_HUB_FILE = ".goalie-setup.json"
 MODES = (
@@ -657,7 +660,7 @@ MODES = (
 GROUPS = (
     ("保存場所", ("root_dir", "hub", "artifacts", "roots", "update_source")),
     ("Teamsとの受け渡し", ("sync", "test_request")),
-    ("自動実行", ("dagu", "stay")),
+    ("自動実行", ("dagu", "stay", "session_tool")),
     ("Obsidian", ("obsidian", "wiki_dir")),
     ("Teams・メールの読み込み", ("posts_public", "posts_private", "posts_me", "posts_sources", "posts_copilot")),
     ("Obsidianに出す機能", ("feed", "digest", "today")),
@@ -673,6 +676,7 @@ FIELDS = {
     "test_request": ("試しの依頼を1件置く", "受け渡しの確認用です。既定では置きません。"),
     "dagu": ("定期実行の置き場所", "Dagu に登録すると定期実行が始まります。"),
     "stay": ("Copilotの待ち時間", "次の依頼を待つ時間です。既定は待ちません。"),
+    "session_tool": ("作業セッションの作成", "Copilot が依頼を別のセッションへ渡すために使います。既定は許可します。"),
     "obsidian": ("使うvault", "依頼や出来事を表示する場所です。選択が必要です。"),
     "wiki_dir": ("Wikiの置き場所", "まとめの保存先です。既定は vault 内の llm-wiki です。"),
     "posts_public": ("共有の書き出しフォルダ", "共有用の集約文書を読みます。置くだけでは共有になりません。"),
@@ -723,7 +727,8 @@ class Options:
     posts_me: list[str] | None = None
     feed: str | None = None
     today: str | None = None
-    pin_source: bool = True   # 無人の自動更新だけが False にする（更新元の記録は人の操作でしか変えない）
+    session_tool: str | None = None
+    pin_source: bool = True   # 無人の自動更新だけが False にする（更新元の記録と新しい許可は人の操作でしか変えない）
 
 
 def setup_home() -> Path:
@@ -804,6 +809,15 @@ def choose_mode() -> str | None:
         print(f"1 から {len(MODES)} の番号か q を入力してください。")
 
 
+def tool_names(policy: dict, key: str) -> list:
+    """policy.json の tools.allow / tools.deny。形が違えば直さずに止める。"""
+    tools = policy.get("tools", {})
+    names = tools.get(key, []) if isinstance(tools, dict) else None
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        raise ValueError(f"policy.json の tools.{key} はツール名の配列にしてください")
+    return names
+
+
 class Wizard:
     def __init__(self, args: Options | None = None):
         self.args = args = args if args is not None else Options()
@@ -823,6 +837,7 @@ class Wizard:
         self.picked_roots: list[str] | None = None
         self.picked_stay: int | None = None
         self.picked_wiki: str | None = None
+        self.picked_session_tool: str | None = None
         self.test_request = bool(getattr(args, "test_request", False))
         self.local_skills: list[str] = []
         self.knowledge_wiki: Path | None = None
@@ -908,6 +923,7 @@ class Wizard:
         self.feed = self.feed_mode()
         self.today, self.today_block = self.resolve_today()
         self.stay = self.copilot_stay()
+        self.session_tool = self.session_tool_mode()
         self.wiki_dir = self.resolve_wiki_dir()
         self.requested_roots = self.resolve_roots()
         self.update_source = self.resolve_update_source()
@@ -940,6 +956,28 @@ class Wizard:
                 return value
         self.sources["stay"] = "既定"
         return 0
+
+    def session_tool_mode(self) -> str:
+        """作業セッションの作成を許可するか。画面での変更、渡された値、今の policy.json の順。初回の既定は許可する。
+
+        一度書いた後に人が policy.json を直したら、選び直さないかぎりその状態に従う。
+        """
+        for source, value in (("変更", self.picked_session_tool), ("指定", self.args.session_tool)):
+            if value in SESSION_TOOL_MODES:
+                self.sources["session_tool"] = source
+                return value
+        try:
+            allowed = SESSION_TOOL in tool_names(read_object(self.hub / "policy.json", {}), "allow")
+        except (OSError, ValueError, RecursionError):
+            allowed = False
+        if allowed or self.settings.get("session_tool") in SESSION_TOOL_MODES:
+            self.sources["session_tool"] = "前回"
+            return "on" if allowed else "off"
+        if not self.args.pin_source:
+            self.sources["session_tool"] = "未選択"   # 無人の更新では、新しい許可を足さない
+            return "off"
+        self.sources["session_tool"] = "既定"
+        return "on"
 
     @property
     def make_workspace(self) -> bool:
@@ -1138,6 +1176,7 @@ class Wizard:
                                   else "未選択（選んでください）" if needs_source
                                   else "未選択（自動更新を使うときに選択）"),
                 "sync": sync, "dagu": self.dagu.as_posix(), "stay": self.stay_label(),
+                "session_tool": SESSION_TOOL_MODES[self.session_tool],
                 "obsidian": vault.as_posix() if vault else "未選択（選んでください）",
                 "wiki_dir": self.wiki_dir,
                 "routines": self.routine_folder.as_posix() if self.routine_folder else "使わない",
@@ -1170,7 +1209,7 @@ class Wizard:
                 f"基準 {rows['root_dir']}、管理 {rows['hub']}、成果物 {rows['artifacts']}、"
                 f"探索 {rows['roots']}、更新元 {rows['update_source']}",
                 f"{sync}、試しの依頼 {rows['test_request']}",
-                f"{rows['dagu']}、Copilot {rows['stay']}",
+                f"{rows['dagu']}、Copilot {rows['stay']}、作業セッションの作成を{rows['session_tool']}",
                 f"{rows['obsidian']}、Wiki {self.wiki_dir}",
                 f"共有用 {len(self.posts_places['posts_public'])}件、非共有用 {len(self.posts_places['posts_private'])}件、"
                 f"呼び名{'あり' if self.posts_me else 'なし'}、{rows['posts_sources']}、非共有をCopilotに{rows['posts_copilot']}",
@@ -1292,6 +1331,12 @@ class Wizard:
             self.pick_update_source()
         elif key == "stay":
             self.pick_stay()
+        elif key == "session_tool":
+            answer = input("作業セッションの作成（1: 許可する、0: 許可しない、Enter: 変更しない） > ").strip()
+            if answer in FEED_ANSWERS:
+                self.picked_session_tool = FEED_ANSWERS[answer]
+            elif answer:
+                print("1 か 0 を入力してください。")
         elif key == "wiki_dir":
             self.pick_wiki()
         elif self.sync is None:
@@ -2345,7 +2390,55 @@ class Wizard:
                               "集約マークダウンは Wiki の外（人が編集しない場所）に置いてください。", alert=True)
         self.knowledge_wiki = wiki
 
+    def session_tool_setup(self) -> str:
+        """ハブの policy.json の tools.allow に、作業セッションの作成を足す・外す。ほかの設定は変えない。"""
+        path = self.hub / "policy.json"
+        wanted = self.session_tool == "on"
+        undecided = self.sources["session_tool"] == "未選択"
+        if undecided:
+            self.note(f"作業セッションの作成（{SESSION_TOOL}）の許可は未選択のため変えません。"
+                      f"system setup の確認画面の {item('session_tool')} で選びます。")
+            return "済"
+        if path.is_symlink():
+            raise ValueError(f"policy.json は通常のファイルにしてください ({path})")
+        if not path.is_file():
+            self.note(f"{path} が無いため、作業セッションの作成の許可は未設定です。", alert=not self.read_only)
+            return "未設定"
+
+        def current(data: dict) -> tuple[bool, bool]:
+            return SESSION_TOOL in tool_names(data, "allow"), SESSION_TOOL in tool_names(data, "deny")
+
+        allowed, denied = current(read_object(path))
+        if allowed != wanted:
+            self.note(f"{path} の tools.allow {'に' if wanted else 'から'} {SESSION_TOOL} を"
+                      f"{'足します' if wanted else '外します'}。")
+        if wanted and denied:
+            self.note(f"{path} の tools.deny に {SESSION_TOOL} があるため、許可しても止まります。使う場合は deny から外します。",
+                      alert=True)
+        if self.read_only:
+            return "未設定" if allowed != wanted else "要確認" if wanted and denied else "済"
+        if allowed != wanted:
+            import check_gate
+
+            # 業務係のリンクと同じ排他の中で読み直して書く（設定コマンドの照合〜起動と重ならない）。
+            with self.runner.result_export_lock(self.box / self.runner.TARGETS_LOCK, blocking=True), \
+                    check_gate.gate_lock(self.box):
+                if path.is_symlink():
+                    raise ValueError(f"policy.json は通常のファイルにしてください ({path})")
+                data = read_object(path)
+                names = [name for name in tool_names(data, "allow") if name != SESSION_TOOL]
+                data["tools"] = {**data.get("tools", {}), "allow": names + [SESSION_TOOL] * wanted}
+                self.runner.write_export_json(path, data)
+        self.settings["session_tool"] = self.session_tool
+        self.save_state()
+        return "要確認" if wanted and denied else "済"
+
     def copilot(self) -> str:
+        permission = self.session_tool_setup()
+        status = self.copilot_prompt()
+        return next((value for value in (permission, status) if value != "済"), "済")
+
+    def copilot_prompt(self) -> str:
         stay = self.stay
         prompt = self.hub / "copilot-automation-prompt.txt"
         self.note(f"1 回の起動で待ち行列を連続処理します。異なる宛先は並列、同じ宛先は順番に実行し、次の依頼や宛先が空くのを起動から最大 {stay} 分まで待ちます。")
