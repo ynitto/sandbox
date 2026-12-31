@@ -130,6 +130,15 @@ class DigestTest(unittest.TestCase):
         self.assertIn(r"raise SystemExit(1) \# \[comment\]", source)
         self.assertNotIn("\n# [comment]", body)
 
+    def test_gitlab_references_are_escaped(self):
+        self.config["checks"] = [
+            {"name": "コマンド", "type": "command",
+             "argv": [sys.executable, "-c", "print('@all @alice ~bug &12 !34'); raise SystemExit(1)"]},
+        ]
+        body = self.body()
+        self.assertIn(r"- \@all \@alice \~bug \&12 \!34", body)
+        self.assertNotIn(" @all", body)
+
     def test_empty_findings_and_output_file(self):
         self.config["checks"] = self.config["checks"][:1]
         self.write("lint.md", "")
