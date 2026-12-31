@@ -38,6 +38,8 @@ def _token(hub: Path, box: Path, row: dict) -> str:
 
 def _describe(row: dict) -> str:
     parts = [f"{row['state']}", f"経過 {runner.age_text(row['age'])}"]
+    if row.get("approval"):
+        parts.append("承認待ち")
     if row["held_unknown"]:
         parts.append("結果不明で保留中")
     if row["waiting"]:

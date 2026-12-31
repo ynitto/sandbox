@@ -2503,6 +2503,47 @@ class SetupWizardTests(unittest.TestCase):
         policy = json.loads((self.hub / "policy.json").read_text(encoding="utf-8"))
         self.assertNotIn("create_session", policy.get("tools", {}).get("allow", []))
 
+    def test_hook_mode_defaults_to_assist_and_keeps_later_edits(self):
+        policy = self.hub / "policy.json"
+
+        def tools():
+            return json.loads(policy.read_text(encoding="utf-8"))["tools"]
+
+        self.run_wizard()
+        self.assertEqual(tools()["mode"], "assist")
+        self.run_wizard("--hook-mode", "strict")
+        self.assertEqual(tools(), {"allow": ["create_session"], "mode": "strict"})
+        self.run_wizard()
+        self.assertEqual(tools()["mode"], "strict")
+        policy.write_text(json.dumps({"tools": {"allow": ["create_session"], "confirm": ["x"]}}), encoding="utf-8")
+        self.run_wizard()   # 人が消したら戻さない
+        self.assertNotIn("mode", tools())
+        self.run_wizard("--hook-mode", "assist")
+        self.assertEqual(tools(), {"allow": ["create_session"], "confirm": ["x"], "mode": "assist"})
+
+    def test_hook_mode_is_not_loosened_by_the_unattended_update(self):
+        self.run_wizard("--hook-mode", "strict")
+        policy = self.hub / "policy.json"
+        policy.write_text(json.dumps({"tools": {"allow": ["create_session"]}}), encoding="utf-8")
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        del state["settings"]["hook_mode"]
+        self.state.write_text(json.dumps(state), encoding="utf-8")
+        before = policy.read_bytes()
+        self.assertIn("フックの扱いを「補助」にします", self.invoke("--check", check=False))
+        wizard = system_setup.Wizard(system_setup.Options(yes=True, root_dir=str(self.root), hub=str(self.hub),
+                                                         pin_source=False))
+        with redirect_stdout(io.StringIO()):
+            wizard.resolve_settings()
+            self.assertEqual(wizard.hook_mode_setup(), "済")
+        self.assertEqual(policy.read_bytes(), before)
+
+    def test_hook_mode_can_be_changed_on_the_confirmation_screen(self):
+        code, screen, _ = self.converse(edit("hook_mode", "0") + [""], "--sync-dir", str(self.sync))
+        self.assertEqual(code, 0)
+        self.assertIn("フックの扱い: 補助（既定）", screen)
+        self.assertIn("フックの扱い: 厳格（変更）", screen)
+        self.assertEqual(json.loads((self.hub / "policy.json").read_text(encoding="utf-8"))["tools"].get("mode", "strict"), "strict")
+
     def test_wizard_takes_no_options(self):
         error = io.StringIO()
         with patch.object(system_setup.Wizard, "run", side_effect=AssertionError("動いてはいけない")), \

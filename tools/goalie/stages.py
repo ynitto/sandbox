@@ -143,7 +143,8 @@ def stage_table(hub: Path, args, g, config=None) -> list[tuple[str, list[list[st
             proposals.append(["proposal", "import-decisions", "--dir", d, "--inbox", args.proposal_inbox])
         if args.outbox:
             proposals.append(["proposal", "export", "--dir", d, "--outbox", args.outbox])
-    jobs = [["system", "targets", "sync", "--dir", d]]
+    jobs = [["system", "targets", "sync", "--dir", d],
+            ["system", "jobs", "sync-approvals", "--dir", d, *(["--outbox", args.outbox] if args.outbox else [])]]
     if args.outbox and args.ledger:
         export = ["system", "jobs", "export", "--dir", d, "--outbox", args.outbox, "--ledger", args.ledger]
         if args.artifact_root:

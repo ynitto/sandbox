@@ -952,7 +952,9 @@ def render_note(box: Path, now: "datetime | None" = None) -> str:
     blocks = visible_blocks(box, moment)
     usable = enabled(box)
     exceptions_now = list_exceptions(box, moment)
-    lines = ["---", "visibility: private", "---", "# 実行の確認待ち", "",
+    import action_approvals
+
+    lines = ["---", "visibility: private", "---", "# 実行の確認待ち", "", *action_approvals.render(box),
              "goalie が止めた検査です。チェックは申請で、確定はウィザードの「検査・設定コマンドを承認・登録する」で行います。",
              ""]
     if not usable:
@@ -1035,6 +1037,13 @@ def write_note(hub: Path, box: Path, now: "datetime | None" = None) -> "Path | N
     if chain is None or not _checked_note(*chain, prepare=True):
         return None
     try:
+        import action_approvals
+
+        try:
+            before = _read_checked(*chain)
+        except OSError:
+            before = None                  # 差し替えられたノートは読まない（書くときはリンク先に触れず置き換える）
+        action_approvals.take(box, before)   # 書き直す前に、作業の承認のチェックを失わないよう取り込む
         if not _write_checked(*chain, render_note(box, now).encode("utf-8")):
             return None
     except Exception:

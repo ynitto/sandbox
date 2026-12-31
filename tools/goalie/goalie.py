@@ -4853,7 +4853,77 @@ def check_workspace_path(ws: Path, work: "Path | None", cwd: Path, raw: str,
 
 def decide_workspace(ws: Path, cwd: Path, payload: dict, state: "dict | None", policy: dict,
                      work: "Path | None", *, diagnostic=None) -> "str | None":
+    if (policy.get("tools") or {}).get("mode") == "assist":
+        return decide_assist(ws, cwd, payload, state or {}, policy, work, diagnostic=diagnostic)
     return _decide(ws, cwd, payload, state or {}, policy, workspace=True, work=work, diagnostic=diagnostic)
+
+
+def decide_assist(ws: Path, cwd: Path, payload: dict, state: dict, policy: dict, work: "Path | None", *,
+                  diagnostic=None) -> "str | None":
+    """補助のフック。危険な操作だけを承認待ちにするか止め、知らないツールと普通の作業は通す。"""
+    import action_approvals
+    import discipline
+    import runner
+
+    ws = ws.resolve()
+    work = work.resolve() if work is not None else None
+    name = str(payload.get("toolName") or payload.get("tool_name") or payload.get("toolname") or "")
+    args = tool_args(payload)
+    kind = kind_of(name, args)
+    box = runner.box_of(ws)
+    if name in SHELL_OBSERVE_LIST | SHELL_OBSERVE_READ:
+        kind = "safe"                             # 実行済みコマンドの出力を見るだけ
+    job_id = action_approvals.hub_job(box, ws, discipline.raw_session_id(payload), work)
+    why = action_approvals.decide(ws, box, cwd, payload, policy, name, args, kind, folder=ws, job_id=job_id, work=work)
+    if why or work is None:
+        return why
+    # 調べものの回と、業務を作る・試す回の書き込み・外部送信の範囲は、業務の決まりなので補助でも変えない。
+    proactive = ((state.get("inflight") or {}).get("reasons") or []) == ["proactive"]
+    scope = routines.hook_scope(work, state, policy)
+    if kind == "write" and (proactive or scope.get("write_only")):
+        return next((reason for raw in arg_paths(args) or ["."]
+                     if (reason := check_workspace_path(ws, work, cwd, raw, True, proactive, policy, scope))), None)
+    if kind == "shell" and proactive:
+        return _decide(ws, cwd, payload, state, policy, workspace=True, work=work, diagnostic=diagnostic)
+    if kind == "shell" and scope["deny_scripts"]:
+        command = next((str(args[k]) for k in SHELL_KEYS if isinstance(args.get(k), str)), "")
+        for segment, start, _ in discipline.programs(command):
+            script = discipline.tokens(segment[start:])[0][0]
+            if any(inside(Path(x), cwd / script) is not None for x in scope["deny_scripts"]):
+                return "試運転では外へ書くスキルは動かしません。書く中身を作って、そのステートの出力にしてください: " + command[:120]
+    return None
+
+
+def decide_folder(state_dir, cwd: Path, payload: dict) -> str:
+    """振り先のフォルダで動いている依頼の、危険な操作だけを確かめる（ハブの設定が補助のときだけ）。"""
+    import action_approvals
+
+    import discipline
+
+    sid = discipline.raw_session_id(payload)
+    if (kind_of(str(payload.get("toolName") or payload.get("tool_name") or ""), tool_args(payload)) not in ("safe", "read")
+            and action_approvals.stopped(state_dir, sid)):
+        return action_approvals.STOPPED
+    found = action_approvals.folder_job(state_dir, cwd)
+    if found is None:
+        return ""
+    hub, box, job_id, folder = found
+    policy = load_policy(hub)
+    if not action_approvals.assist(policy):
+        return ""
+    name = str(payload.get("toolName") or payload.get("tool_name") or payload.get("toolname") or "")
+    args = tool_args(payload)
+    why = action_approvals.decide(hub.resolve(), box, cwd, payload, policy, name, args, kind_of(name, args),
+                                  folder=folder, job_id=job_id) or ""
+    if why:
+        action_approvals.remember_stopped(state_dir, box, sid)
+        try:
+            with (work_path(hub) / "hook.jsonl").open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps({"at": iso(now_ts()), "tool": name, "decision": "deny", "why": why},
+                                        ensure_ascii=False) + "\n")
+        except (OSError, discovery.WorkDirMigrationError):
+            pass
+    return why
 
 
 def git_url_host(url: str) -> str | None:
@@ -4990,7 +5060,8 @@ def _unsafe_git_env(name: str) -> bool:
 
 
 def git_push_guard(command: str, cwd: Path, tools: dict, *, _unsafe: bool = False,
-                   _dir_unknown: bool = False) -> str | None:
+                   _dir_unknown: bool = False, found: "list | None" = None, approved=frozenset()) -> str | None:
+    """許可外への送信なら理由を返す。found には止めた送信先を足す。approved は人が今後も許した送信先。"""
     if "git_push_hosts" not in tools:
         return None
     hosts = tools["git_push_hosts"]
@@ -5058,7 +5129,7 @@ def git_push_guard(command: str, cwd: Path, tools: dict, *, _unsafe: bool = Fals
                     break
             if inner:
                 why = git_push_guard(inner, current_dir, tools,
-                                     _unsafe=unsafe, _dir_unknown=dir_unknown)
+                                     _unsafe=unsafe, _dir_unknown=dir_unknown, found=found, approved=approved)
                 if why:
                     return why
             continue
@@ -5168,6 +5239,12 @@ def git_push_guard(command: str, cwd: Path, tools: dict, *, _unsafe: bool = Fals
         for url in urls:
             host = git_url_host(url)
             if not host or not ("*" in allowed or any(host == h or host.endswith("." + h) for h in allowed)):
+                if approved:
+                    import action_approvals
+                    if action_approvals.remote_key(url) in approved:
+                        continue
+                if found is not None:
+                    found.append(url)
                 return f"この Git 送信先は許していません（{hint}）: {host or 'ホスト不明'}"
     return None
 
@@ -5357,7 +5434,8 @@ def permission_hook(a, payload: dict) -> str:
     ws = find_workspace_from(start)
     d = ws or (start if a.dir else find_goal_from(cwd))
     if d is None:
-        return ""                                # 目標のフォルダの外では権限制御しない
+        # 目標のフォルダの外では、goalie が振った依頼の危険な操作だけを確かめる。
+        return decide_folder(getattr(a, "state", None), cwd, payload)
     ts = now_ts()
     work = state = None
     diagnostic = {}
