@@ -1308,6 +1308,9 @@ def main(argv=None) -> int:
     except SystemExit:
         return 0
     try:
+        # Copilot は UTF-8 で渡す。日本語 Windows の既定（cp932）で読むと、日本語の直後の \ や " が失われる。
+        if hasattr(sys.stdin, "reconfigure"):
+            sys.stdin.reconfigure(encoding="utf-8-sig", errors="strict")
         raw = sys.stdin.read() if not sys.stdin.isatty() else ""
         payload = json.loads(raw) if raw.strip() else {}
         out = run_hook(a.event, a.client, Path(a.state) if a.state else default_state(),
