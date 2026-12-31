@@ -1,6 +1,6 @@
 # フックでナレッジ系スキルとステートマシンを確実に使わせる設計
 
-> 2026-12-23 更新: Goalie 向けの作法フックは Goalie の配布物と `goalie policy hook` に統合する。権限と作法の判定は分けたまま、Copilot 側の入り口を共通化する。以降の hookpack の配置・コマンドは当初の設計の記録。現行の設定は[ドメイン別CLI設計](2026-12-22-goalie-domain-cli.md)を参照。
+> 2026-12-23 更新: Goalie 向けの作法フックは Goalie の配布物と `goalie policy hook` に統合する。権限と作法の判定は分けたまま、Copilot 側の入り口を共通化する。以降の hookpack の配置・コマンドは当初の設計の記録で、`tools/hookpack/` は 2026-12-31 に削除した（テストは `tools/goalie/test/test_discipline.py` へ移した）。現行の設定は[ドメイン別CLI設計](2026-12-22-goalie-domain-cli.md)を参照。
 
 > 作成 2026-12-10 ／ 状態：Phase 1 実装済み（`tools/hookpack/`、goalie の job 印と「作業の記録」、初期設定ウィザード）。Phase 2 以降は設計案
 > Phase 1 の実装上の決定：hookpack の基盤（CLI・doctor・印付きインストーラ）は未実装のため、`tools/hookpack/runtime/hook_dispatch.py` を discipline パック単体の実行系として置いた。状態フォルダは goalie からは `targets.json` の `discipline.state_dir`、フックからは `--state` で明示する。ack は `hookpack ack` の代わりに `hook_dispatch.py ack` で打つ。G0 と ack の記録は Phase 1 に含めた（quiet では止めない）。指名マシンは `job run --machine` で依頼に持たせる。

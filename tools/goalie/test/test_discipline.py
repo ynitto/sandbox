@@ -13,15 +13,14 @@ from pathlib import Path
 from unittest import mock
 
 HERE = Path(__file__).resolve()
-RUNTIME = HERE.parents[1] / "runtime"
-GOALIE = HERE.parents[2] / "goalie"
-sys.path.insert(0, str(RUNTIME))
+GOALIE = HERE.parents[1]
 sys.path.insert(0, str(GOALIE))
 
-import hook_dispatch as hd  # noqa: E402
+import discipline as hd  # noqa: E402
 import runner  # noqa: E402
 
-HOOK = RUNTIME / "hook_dispatch.py"
+HOOK = GOALIE / "discipline.py"
+ACK = GOALIE / "goalie.py"
 NEXT = ".github/skills/statemachine-use/scripts/next_state.py"
 FINISH = 'python "C:/work/tools/goalie/goalie.py" job finish --dir "C:/work/hub" --id {id} --status {status} --report-file "{report}"'
 
@@ -244,7 +243,7 @@ class LedgerTest(Base):
         self.mark()
         self.shell("post", f"echo python {NEXT} monthly --state report", "TERMINAL")
         self.shell("post", "echo agent-herd harness statemachine --workflow .statemachine/b/workflow.yaml", "TERMINAL")
-        self.shell("pre", f'echo python "{HOOK}" ack sm-none --reason "一回限りの文書の誤字修正で繰り返さない"')
+        self.shell("pre", f'echo python "{ACK}" policy ack sm-none --reason "一回限りの文書の誤字修正で繰り返さない"')
         ledger = self.ledger()
         self.assertEqual((ledger["machines"], ledger["acks"]), ({}, []))
 
@@ -364,7 +363,7 @@ class FinishTest(Base):
         self.assertIn("E1", out["permissionDecisionReason"])
         self.assertLessEqual(len(out["permissionDecisionReason"].splitlines()), 3)
         self.shell("post", "python skills/ltm-use/scripts/recall_memory.py x")
-        self.shell("pre", f'python "{HOOK}" ack sm-none --reason "一回限りの文書の誤字修正で繰り返さない"')
+        self.shell("pre", f'python "{ACK}" policy ack sm-none --reason "一回限りの文書の誤字修正で繰り返さない"')
         self.assertEqual(self.finish("ナレッジ: ltm-use で検索、記録なし\n"), "")
         self.assertEqual(self.violations(), [])
 
@@ -398,7 +397,7 @@ class FinishTest(Base):
         self.assertTrue(any(v.startswith("E3") for v in self.violations()))
         self.finish("マシン: monthly（start で中断）\n", status="failed")
         self.assertEqual(self.violations(), [])
-        self.shell("pre", f'python "{HOOK}" ack sm-skip --reason "指名のマシンは様式変更前の版で今回に合わない"')
+        self.shell("pre", f'python "{ACK}" policy ack sm-skip --reason "指名のマシンは様式変更前の版で今回に合わない"')
         self.finish("マシン: monthly は使わず\n")
         self.assertEqual(self.violations(), [])
 
@@ -416,9 +415,9 @@ class FinishTest(Base):
     def test_short_or_unknown_ack_is_not_recorded(self):
         self.mode("active")
         self.mark()
-        out = self.shell("pre", f'python "{HOOK}" ack knowledge-skip --reason "短い"')
+        out = self.shell("pre", f'python "{ACK}" policy ack knowledge-skip --reason "短い"')
         self.assertIn("10 字以上", json.loads(out)["permissionDecisionReason"])
-        out = self.shell("pre", f'python "{HOOK}" ack whatever --reason "十分に長い理由をここに書いておく"')
+        out = self.shell("pre", f'python "{ACK}" policy ack whatever --reason "十分に長い理由をここに書いておく"')
         self.assertIn("knowledge-skip", json.loads(out)["permissionDecisionReason"])
         self.assertEqual(self.ledger()["acks"], [])
 
@@ -484,7 +483,7 @@ class GuardTest(Base):
             for command in (
                 "rm -rf build",
                 "python skills/ltm-use/scripts/recall_memory.py 月次",
-                f'python "{HOOK}" ack sm-none --reason "一回限りの文書の誤字修正で繰り返さない"',
+                f'python "{ACK}" policy ack sm-none --reason "一回限りの文書の誤字修正で繰り返さない"',
                 FINISH.format(id=self.job, status="ok", report=self.report),
                 "git status && echo $HOME",
                 "cd ../hub && ls",
