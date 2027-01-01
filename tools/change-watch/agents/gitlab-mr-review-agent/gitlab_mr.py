@@ -98,8 +98,9 @@ class GitLab:
         self.timeout = timeout
 
     def call(self, method: str, path: str, query: dict | None = None, body: Any = None,
-             raw: bool = False) -> tuple[Any, dict]:
-        url = f"{self.api}/projects/{self.project}{path}"
+             raw: bool = False, top: bool = False) -> tuple[Any, dict]:
+        """top なら、プロジェクトの下ではない口（/user など）を呼ぶ。"""
+        url = f"{self.api}{path}" if top else f"{self.api}/projects/{self.project}{path}"
         if query:
             url += "?" + urllib.parse.urlencode(query)
         data = json.dumps(body).encode("utf-8") if body is not None else None
@@ -144,6 +145,9 @@ class GitLab:
                 return out
             else:
                 page += 1
+
+    def me(self) -> Any:
+        return self.call("GET", "/user", top=True)[0]["id"]
 
     def project_info(self) -> dict:
         return self.get("") or {}
@@ -525,7 +529,8 @@ def new_lines(diff: str) -> dict[int, int | None]:
     """差分の新しい側の行番号 → 古い側の行番号（足した行は None）。差分に出ている行だけ。"""
     out: dict[int, int | None] = {}
     old = new = 0
-    for line in (diff or "").splitlines():
+    # git の行の区切りは \n だけ。splitlines() は改ページ・U+2028 などでも切り、行番号がずれる
+    for line in (diff or "").removesuffix("\n").split("\n"):
         m = HUNK_RE.match(line)
         if m:
             old, new = int(m.group(1)), int(m.group(2))

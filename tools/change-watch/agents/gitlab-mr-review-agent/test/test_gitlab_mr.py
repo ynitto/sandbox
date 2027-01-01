@@ -232,6 +232,10 @@ class _GitLabBase(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class UnitTest(unittest.TestCase):
+    def test_lines_are_counted_only_by_newlines(self):
+        diff = "@@ -1,2 +1,3 @@\n a\x0cb\u2028c\n+new\n last\n"
+        self.assertEqual(gm.new_lines(diff), {1: 1, 2: None, 3: 2})
+
     def test_new_lines_and_position(self):
         self.assertEqual(gm.new_lines(DIFF_A), {1: 1, 2: None, 3: None, 4: 3})
         mr = make_mr(1)

@@ -138,7 +138,7 @@ class AgentInstallTest(unittest.TestCase):
         import install
         names = install.available_agents()
         self.assertEqual(names, ["gitlab-ci-triage-agent", "gitlab-decision-stagnation-agent", "gitlab-issue-agent", "gitlab-issue-hub-agent", "gitlab-issue-investigate-agent", "gitlab-merge-followup-agent",
-                                 "gitlab-mr-review-agent", "gitlab-notify-agent",
+                                 "gitlab-mr-review-agent", "gitlab-notify-agent", "goalie-mr-review-agent",
                                  "redmine-ticket-agent", "teams-sharepoint-bridge-agent"])
         out = self.install("install", *[x for n in names for x in ("--agent", n)])
         cfg_root = self.home / ".config" / "change-watch"
@@ -202,6 +202,14 @@ class AgentInstallTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertFalse(prog.parent.exists())
         self.assertTrue(cfg.exists())                                        # 設定は残す
+
+    def test_goalie_mr_runs_alone_and_shares_gitlab_without_a_name_clash(self):
+        self.install("install", "--agent", "goalie-mr-review-agent", "--agent", "gitlab-mr-review-agent")
+        app = self.bin / ("change-watch.pyz" if os.name == "nt" else "change-watch")
+        for plugin, command in (("goalie_mr", "goalie-mr"), ("gitlab_mr", "mr")):
+            p = run([sys.executable, str(app), "--plugin", plugin, command, "--help"], env=self.osenv)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertTrue((self.agents_dir() / "goalie-mr-review-agent" / "lib" / "gitlab_mr.py").is_file())
 
     def test_unknown_agent_is_refused(self):
         p = run([sys.executable, str(INSTALL), "install", "--agent", "nope", "--dir", str(self.bin)], env=self.osenv)
