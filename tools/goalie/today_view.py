@@ -138,7 +138,7 @@ def render(service, requests=None, *, note=None):
     cards, feed = decision_cards(service, active + results) if note else ([], {})
     if cards:
         # 同じ投稿の案は、背景まで書いたカードの方だけを出す。
-        covered = {candidates.source_key(now[ref]) for ref in now if now[ref]["identity"]
+        covered = {candidates.source_key(now[ref]) for ref in now if now[ref] and now[ref]["identity"]
                    in {ident for card in cards for ident in card["identities"]}}
         offers = [row for row in offers if not covered.intersection(row["source_ids"])]
     proposals = waiting_proposals(service) if note else []
@@ -166,7 +166,8 @@ def render(service, requests=None, *, note=None):
     if len(results) > RESULT_LIMIT:
         text += ["", f"ほか {len(results)-RESULT_LIMIT} 件（確認後に次の結果を表示します）"]
     def offer_due(row):
-        return min((now[ref]["due_at"][:10] for ref in row["source_ids"] if now[ref].get("due_at")), default="")
+        return min((now[ref]["due_at"][:10] for ref in row["source_ids"]
+                    if now.get(ref) and now[ref].get("due_at")), default="")
 
     queue = [(card["due"] or "9999", 0, card) for card in cards] + [
         (offer_due(row) or "9999", 1, row) for row in offers] + [("9999", 2, row) for row in proposals]
@@ -254,14 +255,17 @@ def waiting_proposals(service):
         if (row["status"] == "pending" and entry.get("hash") == digest and isinstance(entry.get("note"), dict)
                 and goalie.proposal_sources(service.hub, row, cache)[1] == "ok"):
             rows.append({"title": ob.safe(row["title"]), "why": ob.safe(row["why"]),
+                         "visibility": row.get("visibility") or "private",
                          "note": entry["note"]["path"].removesuffix(".md"), "received": row["received_at"]})
     return sorted(rows, key=lambda row: row["received"])
 
 
 def proposal_lines(row):
     import feed_events
+    why = ("非共有のため詳細は提案ノートで確認してください。" if row.get("visibility") != "public"
+           else candidates._markdown(feed_events.excerpt(row["why"], 240)))
     return ["", "### 提案「" + candidates._markdown(row["title"].replace("\n", " ")) + "」を進めますか？", "",
-            candidates._markdown(feed_events.excerpt(row["why"], 240)), "", f"[[{row['note']}|提案を開いて判定する]]"]
+            why, "", f"[[{row['note']}|提案を開いて判定する]]"]
 
 
 def due_label(due, today):
@@ -277,8 +281,13 @@ def card_lines(card, now, *, buttons):
 
     due = "　" + due_label(card["due"], now.astimezone().date()) if card["due"] else ""
     sources = " ・ ".join(card["sources"][:5])
+    private = card.get("visibility") != "public"
     lines = ["", "### " + plain(card.get("ask") or card["title"]) + due, ""]
-    if card.get("ask"):
+    if card.get("floor"):
+        lines += ["判断カードはありませんが、残す条件に当たるため表示しています。", "", "出典 " + sources]
+    elif card.get("ask") and private:
+        lines += ["非共有のため詳細は元の会話で確認してください。", "", "出典 " + sources]
+    elif card.get("ask"):
         lines += ["**背景**　" + plain(card["background"]), "",
                   "**おすすめ**　" + plain(card["recommend"]) + "（" + plain(card["why"]) + "）"]
         if card["unknown"]:
@@ -287,15 +296,18 @@ def card_lines(card, now, *, buttons):
         if card["draft"]:
             lines += ["", "> [!quote]- 返信の下書き", *("> " + line for line in fence(card["draft"]).split("\n"))]
     else:
-        lines += ["期限が近いのに、何を決めればよいか整理できませんでした。元の会話を見てください。", "", "出典 " + sources]
+        lines += ["判断カードはありません。元の会話を見てください。", "", "出典 " + sources]
     if card.get("problem"):
         lines += ["", "進められませんでした: " + plain(card["problem"])]
     if not buttons:
         return lines
     key = f"today_card_{card['event'][3:]}"
+    hold = card.get("visibility") != "public" or bool(card.get("draft"))
     for choice, label in feed_cards.ACTIONS.items():
         if choice == "go" and not card.get("ask"):
             continue
+        if choice == "go" and hold:
+            label = "提案を作る（承認は別に確認）"
         lines += metadata_button(label, key, f"{card['version']}:{choice}",
                                  style="primary" if choice == "go" else "default")
         if choice == "go" and card["note"]:
@@ -325,7 +337,7 @@ def take_card_choices(service, snapshot):
 def release_offers(service, card):
     """同じ投稿から作った案を下げ、返信を二重に作らない。既に依頼した案は下げられないので、そのまま残す。"""
     state, current = service.state(), service._current()
-    refs = {ref for ref, item in current.items() if item["identity"] in card["identities"]}
+    refs = {ref for ref, item in current.items() if item and item["identity"] in card["identities"]}
     for row in service._catalog()["rows"].values():
         if refs.intersection(row["source_ids"]):
             try:
@@ -510,6 +522,8 @@ def source_lines(row, sources, allowed_hosts, label, *, identify_unlinked=False)
     values = []
     for ref in row["source_ids"]:
         item = sources[ref]
+        if not item:
+            continue
         url = source_url(item.get("url"), allowed_hosts)
         if url:
             values.append(f"<{url}>")
