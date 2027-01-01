@@ -79,6 +79,19 @@ test("duplicate and Japanese anchors", () => {
   assert.equal(result.stdout.toString(), source.replace("<!-- /toc -->", expected + "<!-- /toc -->"));
 });
 
+test("linked headings use only the visible text", () => {
+  const source = "<!-- toc -->\n<!-- /toc -->\n" +
+    "## [手順](https://example.com/a_(b) \"title\") の確認\n" +
+    "## See [docs](<a b.md>) and [more](x#y)\n" +
+    "## `[code](x)` and \\[plain](y)\n";
+  const result = stdin(source);
+  assert.equal(result.status, 0, result.stderr.toString());
+  const expected = "- [手順 の確認](#手順-の確認)\n" +
+    "- [See docs and more](#see-docs-and-more)\n" +
+    "- [`\\[code\\](x)` and \\\\\\[plain\\](y)](#codex-and-plainy)\n";
+  assert.equal(result.stdout.toString(), source.replace("<!-- /toc -->", expected + "<!-- /toc -->"));
+});
+
 test("level limits and stdout", (t) => {
   const source = "<!-- toc -->\n<!-- /toc -->\n## Same\n### Same\n#### Four\n##### Five\n";
   const run = fixture(t, source);
