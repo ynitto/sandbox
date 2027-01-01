@@ -25,6 +25,7 @@ sys.path.insert(0, str(WIZARD.parent))
 
 import system_setup  # noqa: E402
 import runner  # noqa: E402
+import posts_mark  # noqa: E402
 import wizard_options  # noqa: E402
 import posts_fixtures as fixtures  # noqa: E402
 
@@ -1939,8 +1940,15 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         output = result.stdout + result.stderr
         self.assertIn("batch: marking 開始", output)   # まだ一度も動いていなければ、印付けが先
-        # 共有の 2 投稿と、非共有の 1 投稿（既定では Copilot に渡す）
-        self.assertIn("3 件を判定に出しました", output)
+        # --yes では非共有の転送許可を記録しない。共有の 2 投稿だけを渡す。
+        self.assertIn("2 件を判定に出しました", output)
+        pending = posts_mark.load_ledger(self.hub)["pending"]
+        self.assertCountEqual([item["identity"] for item in pending["items"]],
+                              ["teams:開発:x1", "teams:開発:x2"])
+        prompt = (self.box / "pending" / f"{pending['job_id']}.md").read_text(encoding="utf-8")
+        self.assertIn("山田さん、確認をお願いします", prompt)
+        self.assertIn("補足です", prompt)
+        self.assertNotIn("山田さん、今日話せますか", prompt)
         self.assertEqual({path: path.read_bytes() for path in originals}, originals)   # 集約マークダウンは書き換えない
         self.assertFalse((vault / "inbox").exists())
         self.assertFalse((vault / "llm-wiki/sources").exists())   # 原文を Wiki に写さない
