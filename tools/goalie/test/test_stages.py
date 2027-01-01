@@ -329,7 +329,7 @@ class SlowStageTests(unittest.TestCase):
         self.feed()
         now = dt.datetime(2026, 12, 20, 9, tzinfo=dt.timezone.utc)
         config = dict(posts={"public": ["C:/aggregated"], "me": ["にっと"]}, feed_triage={},
-                      knowledge_curate={}, harvest={})
+                      knowledge_curate={}, harvest={}, retention={"enabled": True})
         rules = {key: rule for key, _, _, rule in stages.batch_stages(self.ws, config, now)}
         self.assertEqual(rules, {
             "marking": {"every_min": 5},
@@ -340,6 +340,7 @@ class SlowStageTests(unittest.TestCase):
             "derivatives": {"at": "04:30", "grace_hours": 6},
             "retention": {"at": "03:30", "grace_hours": 20},
         })
+        self.assertNotIn("retention", {key for key, _, _, _ in stages.batch_stages(self.ws, dict(config, retention={}), now)})
         for key in rules.keys() - {"knowledge_curate_audit"}:  # 監査は schedule の対象外
             for bad in ([], None, False, {}):
                 with self.subTest(stage=key, rule=bad):

@@ -13,9 +13,12 @@ sources はソースごとの共有の上限。未登録のソースは非共有
 ファイルの frontmatter（必須）: schema_version・source・scope。
 visibility（public か private）は任意。省略時は置き場所に従い、共有には取得元の public 登録も必要。
 任意: title・thread_id（ファイル単位の所属）・channel・updated_at（版の日時の既定値）・count（属性行の複数投稿では必須、明示された JSON の投稿境界では任意）・
-投稿の種類（kind）は使わない。書いてあっても読み飛ばし、共有区分にも影響しない。
-visibility は重複キー・大文字小文字の違うキーで重ねても、ファイルと投稿の両方にあっても、最も厳しい値
-（private）を効かせる。投稿の緩い値でファイルの値を上書きしない。
+kind（投稿の種類。投稿の属性でも書け、無ければファイルから継ぐ）。kind が DM・会議の種類、または未知の
+種類なら、取得元・visibility・posts.sources にかかわらず常に非共有（共有の置き場にあれば読まずに警告する）。
+既知の共有 kind（channel・mail など）と kind: chat・group-chat は種類だけで非共有にせず、置き場所・
+visibility・取得元の上限に従う。kind の無いファイルは従来どおり。kind は共有化の根拠にしない。
+visibility・kind は重複キー・大文字小文字の違うキーで重ねても、ファイルと投稿の両方にあっても、最も厳しい値
+を効かせる。投稿の緩い値でファイルの値を上書きしない。
 
 check コマンドは警告の一覧の後に書式の棚卸し（inventory。件数・種別・キー名だけ）を出す。
 
@@ -76,15 +79,18 @@ ALIASES = {
     "日時": "posted_at", "date": "posted_at", "datetime": "posted_at",
 }
 POST_KEYS = ("id", "thread_id", "posted_at", "author", "url", "visibility", "deleted", "assignee", "due_at",
-             "needs_reply", "status", "title", "channel", "thread_rule")
-# 使わないが、投稿の属性の並びを途切れさせないために読み飛ばすキー（既存の集約マークダウンにある）。
-IGNORED_KEYS = ("kind",)
+             "needs_reply", "status", "title", "channel", "thread_rule", "kind")
 VERSION_KEYS = ("observed_at", "updated_at", "edited_at")
 FILE_KEYS = ("schema_version", "source", "scope")
 # frontmatter の任意項目（必須の FILE_KEYS・投稿の属性・版の日時と合わせて「既知のキー」とする。棚卸しで使う）。
-FILE_OPTIONAL_KEYS = ("title", "thread_id", "channel", "updated_at", "count", "posts")
+FILE_OPTIONAL_KEYS = ("title", "thread_id", "channel", "updated_at", "count", "kind", "posts")
 # goalie.json の posts で読むキー。これ以外（旧設定の archive_shared・teams・wiki など）は読まない。
 CONFIG_KEYS = frozenset({"public", "private", "sources", "me", "allow_private_copilot"})
+# 投稿の種類（kind）。KINDS は共有の上限に従う既知の種類。PRIVATE_KINDS（DM・会議）は既知の集合に
+# 入れず、正規化した値が一致すれば常に非共有。未知の値は安全側で非共有として扱う。kind は共有化しない。
+KINDS = frozenset({"channel", "mail", "email", "thread", "post", "announcement", "task", "ticket", "document",
+                   "chat", "group-chat", "groupchat", "チャット", "グループチャット"})
+PRIVATE_KINDS = frozenset({"dm", "meeting"})
 UNRESOLVED_IDS = {"未確定", "id未確定", "unresolved", "undetermined", "unknown", "tbd", "?"}
 # 資格情報らしい名前のファイル・フォルダは走査しない（discovery と同じ考え方）。
 PRIVATE_NAME = re.compile(
@@ -163,6 +169,28 @@ def forced_private(source: str, *places: str) -> bool:
     return False
 
 
+def kind_name(kind: str) -> str:
+    return unicodedata.normalize("NFKC", str(kind or "")).strip().casefold().replace("_", "-")
+
+
+def kind_state(kind: str) -> str:
+    """投稿の種類（kind）の扱い。"" は記載なし、known は既知、private は DM・会議（常に非共有）、
+    unknown は未知の値（安全側で非共有として扱う）。kind は共有化の根拠にしない。"""
+    if not str(kind or "").strip():
+        return ""
+    name = kind_name(kind)
+    # 種類の明示と公開範囲は別。既知の chat は取得元・配置・visibility の判定に委ねる。
+    if name in KINDS:
+        return "known"
+    if name in PRIVATE_KINDS or forced_private_source(kind):
+        return "private"
+    return "unknown"
+
+
+KIND_REASONS = {"private": "種類がチャット・DM・会議", "unknown": "未知の種類（kind）のため安全側で非共有"}
+_KIND_STRICTNESS = {"private": 3, "unknown": 2, "known": 1}
+
+
 def _strictness(value) -> int:
     lowered = str(value or "").strip().lower()
     return 0 if not lowered else 3 if lowered == "private" else 1 if lowered == "public" else 2   # 不正な値は読まない側へ
@@ -178,12 +206,26 @@ def strictest(*values) -> str:
     return best
 
 
+def strictest_kind(*values) -> str:
+    """kind の宣言のうち最も厳しい値（非共有固定 ＞ 未知 ＞ 既知。同じ強さなら先の値、無ければ ""）。"""
+    best = ""
+    for value in values:
+        text = str(value or "").strip()
+        if not text:
+            continue
+        if not best or _KIND_STRICTNESS[kind_state(text)] > _KIND_STRICTNESS[kind_state(best)]:
+            best = text
+    return best
+
+
 def _put(fields: dict, name: str, value: str, *, first: bool = False) -> None:
-    """属性を 1 つ貯める。visibility は同じ名前で重ねても厳しい方を残し、それ以外は first なら先、
+    """属性を 1 つ貯める。visibility・kind は同じ名前で重ねても厳しい方を残し、それ以外は first なら先、
     でなければ後の値を使う。"""
     key = _key(name)
     if key == "visibility":
         fields[name] = strictest(fields.get(name, ""), value) or value
+    elif key == "kind":
+        fields[name] = strictest_kind(fields.get(name, ""), value) or value
     elif first:
         fields.setdefault(name, value)
     else:
@@ -306,8 +348,8 @@ def config_block(data: dict, *, migrate=False) -> dict:
         merged["sources"] = {k: "public" if a.get(k) == b.get(k) == "public" else "private"
                              for k in dict.fromkeys([*a, *b])}
     flag = "allow_private_copilot"
-    if flag in current or flag in old:   # どちらかで止めていれば止めたままにする
-        merged[flag] = allow_private(current) and allow_private(old)
+    if flag in current or flag in old:   # 明示した側だけで止める。未設定は明示 false にしない
+        merged[flag] = all(block[flag] is True for block in (current, old) if flag in block)
     return merged
 
 
@@ -430,7 +472,7 @@ def parse_frontmatter(text: str, *, strict_visibility: bool = False) -> tuple[di
         if not match or not match[2]:
             continue
         key, value = match.groups()
-        _put(fields, key, _value(value))   # visibility は重ねても厳しい方を残す
+        _put(fields, key, _value(value))   # visibility・kind は重ねても厳しい方を残す
     return {}, text
 
 
@@ -517,6 +559,9 @@ def _normalize(fields: dict) -> dict:
         if key == "visibility":
             if picked := strictest(out.get(key, ""), value):
                 out[key] = "private" if picked.lower() == "private" else picked
+        elif key == "kind":
+            if picked := strictest_kind(out.get(key, ""), value):
+                out[key] = picked
         elif key not in out and str(value).strip():
             out[key] = str(value).strip()
     return out
@@ -645,6 +690,8 @@ def _record_fields(raw) -> tuple[dict, bool]:
             valid = False
             if key == "visibility":
                 _put(fields, key, "?")
+            elif key == "kind":
+                _put(fields, key, "?")   # 読めない種類は未知として非共有側へ
             continue
         value = value.strip()
         if key == "id" and value:
@@ -658,7 +705,7 @@ def _record_fields(raw) -> tuple[dict, bool]:
         if key == "visibility":
             # share と visibility が重なれば、厳しい宣言を選ぶ。空値は省略ではない。
             value = value or "?"
-        if key == "visibility":
+        if key in ("visibility", "kind"):
             _put(fields, key, value)
         elif key in fields and fields[key] != value:
             valid = False
@@ -804,7 +851,7 @@ def _sections(body: str, *, audit_comments=False) -> list[tuple[str, dict, str]]
         heading = SECTION.match(lines[start])[1]
         fields, cursor = {}, start + 1
         while cursor < end and (pair := _attribute(lines[cursor])):
-            _put(fields, pair[0], pair[1], first=True)   # visibility は重ねても厳しい方を残す
+            _put(fields, pair[0], pair[1], first=True)   # visibility・kind は重ねても厳しい方を残す
             cursor += 1
         text = "\n".join(lines[cursor:end])
         posts.append((heading, fields, text.strip("\n")))
@@ -818,7 +865,7 @@ def _attribute(line: str) -> tuple[str, str] | None:
     if not match:
         return None
     key = _key(match[1])
-    if key not in POST_KEYS + VERSION_KEYS + IGNORED_KEYS:
+    if key not in POST_KEYS + VERSION_KEYS:
         return None
     return match[1], _value(match[2])
 
@@ -933,8 +980,8 @@ VAULT_KINDS = frozenset({"vault_orphan", "vault_tag_cluster", "stale_linked_note
 
 
 def allow_private(block: dict) -> bool:
-    """非共有の投稿を Copilot に渡すか。既定は渡す。posts.allow_private_copilot が false（または不正な値）なら渡さない。"""
-    return block.get("allow_private_copilot", True) is True
+    """非共有の投稿を Copilot に渡すか。未設定は渡さない。明示の true だけ渡す。"""
+    return isinstance(block, dict) and block.get("allow_private_copilot") is True
 
 
 def allowed(hub: Path, *rows: dict) -> bool:
@@ -1179,11 +1226,15 @@ def misplaced_reason(meta: dict, folder: str, sources: dict[str, str]) -> str:
     """共有の置き場で、本文を解析せずにファイルごと拒否する理由（なければ ""）。読み取りと棚卸しが同じ判定を使う。
 
     判定は frontmatter だけで行う（visibility: private・常に非共有の取得元/channel/scope/フォルダ・
-    共有の上限が非共有のソース）。"""
+    種類が非共有固定か未知・共有の上限が非共有のソース）。"""
     if meta.get("visibility", "").lower() == "private":
         return "共有の置き場に非共有（visibility: private）のファイルがあります。本文は取り込みません"
     if forced_private(meta.get("source", ""), meta.get("channel", ""), meta.get("scope", ""), folder):
         return MISROUTED.format("Teams のチャット・会議")
+    kind = kind_state(meta.get("kind", ""))
+    if kind in KIND_REASONS:
+        # 種類の明示は取得元の登録・visibility より強く、非共有に狭める方向にだけ効く。
+        return MISROUTED.format(KIND_REASONS[kind])
     source = _source_name(meta.get("source", ""))
     if source in sources and sources[source] == "private":
         return MISROUTED.format(f"共有の上限が非共有のソース {meta['source']}")
@@ -1191,7 +1242,7 @@ def misplaced_reason(meta: dict, folder: str, sources: dict[str, str]) -> str:
 
 
 def declared_private(meta: dict, post: dict, folder: str) -> str:
-    """投稿の宣言（ファイルから継ぐ visibility・常に非共有の取得元/channel/scope/フォルダ）で非共有と
+    """投稿の宣言（ファイルから継ぐ visibility・kind・常に非共有の取得元/channel/scope/フォルダ）で非共有と
     決まる理由（なければ ""）。必須欄の検証より先に使い、不完全な投稿でも非共有の宣言を効かせる。
     読み取りと棚卸しが同じ判定を使う。"""
     if strictest(post.get("visibility", ""), meta.get("visibility", "")).lower() == "private":
@@ -1199,6 +1250,10 @@ def declared_private(meta: dict, post: dict, folder: str) -> str:
     channel = post.get("channel") or meta.get("channel", "")
     if forced_private(meta.get("source", ""), channel, meta.get("scope", ""), folder):
         return MISROUTED.format("Teams のチャット・会議")
+    # 投稿の種類はファイルの kind を継ぎ、両方あれば厳しい方。共有化には使わない。
+    kind = kind_state(strictest_kind(post.get("kind", ""), meta.get("kind", "")))
+    if kind in KIND_REASONS:
+        return MISROUTED.format(KIND_REASONS[kind])
     return ""
 
 
@@ -1284,7 +1339,7 @@ def _read_posts(path: Path, root: Path, place: str, out: _FileReader, raw_meta: 
     base = {"source": meta["source"], "scope": meta["scope"], "thread_id": meta.get("thread_id", ""),
             "channel": meta.get("channel", ""), "folder": folder, "title": meta.get("title", ""),
             "visibility": visibility, "version": meta.get("observed_at") or meta.get("updated_at"),
-            "root": str(root)}
+            "root": str(root), "kind": meta.get("kind", "")}
     count = meta.get("count")
     if "posts" in meta:
         sections, valid = _front_sections(meta, body)
@@ -2523,12 +2578,12 @@ def describe_warning(warning: dict) -> str:
 INVENTORY_LIMIT = 20   # 名前ごとの内訳を出す上限（超えた分は「ほか N 種」）
 GENERIC_ATTRIBUTE = re.compile(r"^\s*([A-Za-z][\w-]*|日時)\s*[:：]\s*(.*?)\s*$")
 FRONT_PAIR = re.compile(r"^([\w-]+)\s*:\s*(.*?)\s*$")
-KNOWN_FRONT_KEYS = frozenset(FILE_KEYS + FILE_OPTIONAL_KEYS + POST_KEYS + VERSION_KEYS + IGNORED_KEYS)
+KNOWN_FRONT_KEYS = frozenset(FILE_KEYS + FILE_OPTIONAL_KEYS + POST_KEYS + VERSION_KEYS)
 SHAPES = {"single": "1ファイル1投稿", "multi": "複数投稿", "no_posts": "投稿なし",
           "no_frontmatter": "frontmatterなし", "unclosed": "frontmatter未終端",
           "misplaced": "誤配置（本文は読まない）"}
 INVENTORY_LINE_CHARS = 64 * 1024   # 1 回に読む行の長さの上限（超える行は先頭だけで判定し、残りは読み流す）
-META_KEYS = frozenset({"id", "schema_version", "source", "scope", "channel", "visibility"})
+META_KEYS = frozenset({"id", "schema_version", "source", "scope", "channel", "visibility", "kind"})
 # source の名前を出すのは posts.sources に public で登録済みか、この既知の取得元のときだけ。どちらも非共有で
 # 登録したものは除く（「(非共有の取得元)」の件数）。ほかは「(未登録)」の件数。
 KNOWN_SOURCES = frozenset({"teams", "mail"})
@@ -2676,7 +2731,7 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
     misplaced = place == "public" and bool(misplaced_reason(meta, folder, sources))
     shared = place == "public" and not misplaced and shared_file(meta, sources)
     for key, count in keys.items():
-        if count > 1 and key not in IGNORED_KEYS:
+        if count > 1:
             local["duplicates"][_label(key) if key in KNOWN_FRONT_KEYS else _name_label(key, shared)] += 1
     local["aliases"].update(aliases)
     for name, count in unknown.items():
@@ -2888,6 +2943,138 @@ def refresh_cache(hub: Path) -> int:
         return 1
     print(f"読取キャッシュを再作成しました（保存 {len(cache.fresh)} ファイル）。投稿・版台帳は変更していません。")
     return 0
+
+
+def _read_json(path: Path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, TypeError):
+        return False   # あるが読めない
+
+
+_PASSED_STATUSES = frozenset({"できた"})   # 作成中・失敗・上限は送信の裏付けにならないので不明
+
+
+def _passed_private(hub: Path) -> str:
+    """非共有を Copilot に渡した実績。提案が実際に動いた記録だけを「あり」とし、それ以外は不明。"""
+    import layout
+    try:
+        feed = _read_json(layout.place(hub, "feed-events.json"))
+    except Exception:   # noqa: BLE001  置き場所の移行中などは判定できない
+        return "不明"
+    if not isinstance(feed, dict):
+        return "不明"
+    events = feed.get("events") if isinstance(feed.get("events"), dict) else feed
+    rows = events.values() if isinstance(events, dict) else events if isinstance(events, list) else []
+    for event in rows:
+        if not isinstance(event, dict) or event.get("visibility") != "private":
+            continue
+        propose = event.get("propose")
+        status = str(propose.get("status") or "") if isinstance(propose, dict) else ""
+        status = status or str(event.get("propose_status") or "")
+        if status in _PASSED_STATUSES:
+            return "あり"
+    return "不明"
+
+
+def _kind_narrowed_ids(hub: Path) -> tuple[set[str] | None, bool]:
+    """共有の置き場で kind により狭まる投稿 ID。読めなければ (None, False)。走査は読むだけ。"""
+    try:
+        places = read_roots(hub)
+        block = read_config(hub)
+        sources = read_sources(block)
+    except (OSError, ValueError, TypeError):
+        return None, False
+    if not places:
+        return set(), True
+    try:
+        items, warnings = read_places(places, sources=sources,
+                                      all_private_declared=sources_state(block) == "empty")
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None, False
+    if any(warning.get("kind") in ("root", "encoding") for warning in warnings):
+        complete = False
+    else:
+        complete = True
+    narrowed = {warning["identity"] for warning in warnings
+                if warning.get("kind") == "misplaced" and warning.get("identity")
+                and any(reason in str(warning.get("reason") or "") for reason in KIND_REASONS.values())}
+    for item in items:
+        if kind_state(item.get("kind", "")) in KIND_REASONS and item.get("identity"):
+            narrowed.add(item["identity"])
+    return narrowed, complete
+
+
+def _shared_by_kind(hub: Path) -> str:
+    """kind で狭める投稿が、版台帳で共有として残っているか。投稿単位の kind も見る。復元できなければ不明。"""
+    ledger = _read_json(Path(hub) / ".goalie/discovery/intake-versions.json")
+    if ledger is False:
+        return "不明"
+    versions = ledger.get("versions") if isinstance(ledger, dict) else None
+    if ledger is not None and not isinstance(versions, dict):
+        return "不明"
+    narrowed, complete = _kind_narrowed_ids(hub)
+    if narrowed is None or not complete:
+        if isinstance(versions, dict) and narrowed:
+            if any(isinstance(versions.get(key), dict) and versions[key].get("visibility") == "public"
+                   for key in narrowed):
+                return "あり"
+        return "不明"
+    if not isinstance(versions, dict):
+        return "不明"
+    if any(isinstance(versions.get(key), dict) and versions[key].get("visibility") == "public" for key in narrowed):
+        return "あり"
+    return "不明"
+
+
+def _deleted_records(hub: Path) -> str:
+    """削除の実績。段の成功は対象なしでも起きるため、削除件数の記録が無い現状では常に不明。"""
+    import layout
+    try:
+        data = _read_json(layout.place(hub, "batch.json"))
+    except Exception:   # noqa: BLE001
+        return "不明"
+    if not isinstance(data, dict):
+        return "不明"
+    stages = data.get("stages") if isinstance(data.get("stages"), dict) else None
+    if not isinstance(stages, dict):
+        return "不明"
+    row = stages.get("retention")
+    if not isinstance(row, dict):
+        return "不明"
+    return "不明"   # 成功した段が実際に消したかは記録に残らない
+
+
+def defaults_doctor_line(hub: Path) -> str:
+    """未設定・未移行と、#1543 後の渡し・共有化・削除の実績を 1 行で返す。設定は書かない。"""
+    hub = Path(hub)
+    try:
+        data = _read_settings(hub)
+        block = config_block(data)
+    except (OSError, ValueError, TypeError):
+        return "警告 既定の移行 — 設定を読めません。渡し=不明、共有化=不明、削除=不明"
+    if "allow_private_copilot" not in block:
+        copilot = "未設定（渡さない）"
+    elif allow_private(block):
+        copilot = "渡す"
+    else:
+        copilot = "渡さない"
+    retention = data.get("retention") if isinstance(data.get("retention"), dict) else {}
+    if "enabled" not in retention:
+        prune = "未設定（消さない）"
+    elif retention.get("enabled") is True:
+        prune = "消す"
+    elif retention.get("enabled") is False:
+        prune = "消さない"
+    else:
+        prune = "設定エラー（消さない）"
+    unset = "allow_private_copilot" not in block or "enabled" not in retention
+    days = retention.get("days") if isinstance(retention.get("days"), int) else 90
+    line = (f"既定の移行：非共有のCopilot渡しは{copilot}、{days}日削除は{prune}。"
+            f"#1543後の実績：渡し={_passed_private(hub)}、共有化={_shared_by_kind(hub)}、削除={_deleted_records(hub)}")
+    return ("警告 " + line) if unset else line
 
 
 def main(argv: list[str] | None = None) -> int:

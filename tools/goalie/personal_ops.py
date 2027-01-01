@@ -711,6 +711,13 @@ def doctor(args):
             print(f"警告 {line}")
         else:
             print(line)
+        # 未設定の既定と #1543 後の実績。合否には数えず、設定も書き換えない。
+        try:
+            line = post_store.defaults_doctor_line(hub)
+        except (OSError, ValueError, TypeError) as error:
+            print(f"警告 既定の移行 — 状態を読めません（{type(error).__name__}）。渡し=不明、共有化=不明、削除=不明")
+        else:
+            print(line)
         # 読まないキー（旧設定の archive_shared など）はキー名だけ。表示だけで設定は書き換えず、合否にも数えない。
         unknown = post_store.unknown_config_keys(block)
         if unknown:

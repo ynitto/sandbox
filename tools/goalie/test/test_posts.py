@@ -1,6 +1,8 @@
 """集約マークダウンのリーダー（posts.py）を確かめる。goalie は読むだけで、集約マークダウンに書き戻さない。"""
 import io
 import json
+import os
+import time
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 import sys
@@ -105,6 +107,16 @@ class PostsTests(unittest.TestCase):
             self.assertEqual(block["private"], ["/private"])
             self.assertEqual(block["sources"], {"teams": "private", "mail": "private"})
             self.assertIs(block["allow_private_copilot"], a and b)
+        path.write_text(json.dumps({"intake": {"public": [str(self.public)], "sources": {"teams": "private"}},
+                                    "posts": {"public": [str(self.public)], "sources": {"teams": "public"},
+                                              "allow_private_copilot": True}}))
+        self.assertIs(posts.read_config(self.hub)["allow_private_copilot"], True)
+        path.write_text(json.dumps({"intake": {"allow_private_copilot": False},
+                                    "posts": {"public": [str(self.public)]}}))
+        self.assertIs(posts.read_config(self.hub)["allow_private_copilot"], False)
+        path.write_text(json.dumps({"intake": {"public": [str(self.public)]},
+                                    "posts": {"public": [str(self.public)]}}))
+        self.assertNotIn("allow_private_copilot", posts.read_config(self.hub))
 
     def test_mixed_places_normalize_and_keep_private_copies(self):
         data = {"posts": {"public": ["C:/A", "C:/B"], "private": ["C:/P", "C:/Q"]},
@@ -2116,43 +2128,67 @@ body
         items = {item["external_id"]: item["visibility"] for item in self.load()[0]}
         self.assertEqual(items["w1"], "private")
 
-    def test_kind_is_ignored_in_all_post_formats(self):
-        """種類（kind）は書いてあってもなくても、何であっても、共有区分・属性の読み取り・棚卸しに影響しない。"""
+    def test_kind_narrows_dm_meeting_and_unknown_but_known_shared_kinds_follow_other_rules(self):
+        """kind: dm / meeting / 未知は非共有に狭める。既知の共有 kind は従来どおり。共有化の根拠にはしない。"""
         configure(self.hub, [self.public], [self.private], sources={"teams": "public", "mail": "private"})
         at = "2026-12-19T09:00:00+09:00"
+        post_file(self.public, "ok.md", id="ok", kind="channel")
+        post_file(self.public, "chat.md", id="chat", kind="chat")
+        post_file(self.public, "plain.md", id="plain")
         post_file(self.public, "dm.md", id="dm", kind="dm")
-        post_file(self.public, "inherited.md", id="inherited", kind="whiteboard", visibility="")
+        post_file(self.public, "meet.md", id="meet", kind="meeting")
+        post_file(self.public, "odd.md", id="odd", kind="whiteboard")
+        post_file(self.public, "public-dm.md", id="public-dm", kind="dm", visibility="public")
         post_file(self.private, "private.md", id="private", kind="channel")
         post_file(self.public, "explicit.md", id="explicit", kind="channel", visibility="private")
-        post_file(self.public, "ceiling.md", id="ceiling", kind="channel", source="mail")
-        post_file(self.public, "restricted.md", id="restricted", kind="channel", scope="chat/person")
         header = "---\nschema_version: 1\nsource: teams\nscope: general\nvisibility: public\n"
-        # 投稿節の kind は属性の並びを途切れさせず、重ねて書いても本文に混ざらない。
         self.write(self.public, "sections.md", header + (
-            f"kind: meeting\nKind: chat\ncount: 2\n---\n\n## a\nkind: dm\nkind: 会議\nid: section\nposted_at: {at}\n"
-            f"author: a\n\n共有\n\n## b\nid: secret\nkind: channel\nvisibility: private\nposted_at: {at}\nauthor: a\n\n秘密\n"))
+            f"kind: meeting\nKind: chat\ncount: 2\n---\n\n## a\nkind: dm\nid: section\nposted_at: {at}\n"
+            f"author: a\n\n秘密\n\n## b\nid: shared-section\nkind: channel\nposted_at: {at}\nauthor: a\n\n共有\n"))
         comment = {"id": "comment", "at": at, "kind": "meeting", "share": "public"}
         self.write(self.public, "comment.md", header + "---\n# 投稿\n<!-- post " + json.dumps(comment) + " -->\n本文\n")
         front = {"id": "array", "posted_at": at, "kind": "dm", "visibility": "public"}
         self.write(self.public, "array.md", header + "posts: " + json.dumps([front]) + "\n---\n## [post:1] 投稿\n本文\n")
         items, warnings = self.load()
-        shared = {"dm", "inherited", "section", "comment", "array"}
+        shared = {"ok", "chat", "plain"}
         self.assertEqual({r["external_id"]: r["visibility"] for r in items},
                          {**dict.fromkeys(shared, "public"), "private": "private"})
-        self.assertEqual(next(r["body"] for r in items if r["external_id"] == "section"), "共有")
-        self.assertEqual({w["identity"] for w in warnings if w["kind"] == "misplaced"},
-                         {"teams:general:explicit", "mail:general:ceiling", "teams:chat/person:restricted", "teams:general:secret"})
-        self.assertEqual(posts.guard(self.hub, ["teams:general:dm"]), "ok")
+        misplaced = {w["identity"] for w in warnings if w["kind"] == "misplaced"}
+        self.assertTrue({"teams:general:dm", "teams:general:meet", "teams:general:odd", "teams:general:public-dm",
+                         "teams:general:comment", "teams:general:array", "teams:general:explicit"} <= misplaced)
+        self.assertEqual(posts.guard(self.hub, ["teams:general:dm"]), "private")
+        self.assertEqual(posts.guard(self.hub, ["teams:general:ok"]), "ok")
+        self.assertEqual(posts.kind_state("dm"), "private")
+        self.assertEqual(posts.kind_state("whiteboard"), "unknown")
+        self.assertEqual(posts.kind_state("channel"), "known")
         report = posts.inventory(self.hub)
         self.assertEqual((report["unknown_front"], report["unknown_attributes"]), ({}, {}))
-        self.assertNotIn("kind", report["duplicates"])
 
-    def test_private_posts_reach_the_model_unless_turned_off(self):
+    def test_kind_file_channel_post_dm_duplicate_and_unregistered_source(self):
+        configure(self.hub, [self.public], [self.private], sources={"teams": "public"})
+        at = "2026-12-19T09:00:00+09:00"
+        header = "---\nschema_version: 1\nsource: teams\nscope: general\nvisibility: public\nkind: channel\n"
+        self.write(self.public, "mixed.md", header + (
+            f"count: 1\n---\n\n## a\nkind: dm\nid: post-dm\nposted_at: {at}\nauthor: a\n\n秘密\n"))
+        self.write(self.public, "dup.md",
+                   "---\nschema_version: 1\nsource: teams\nscope: general\nvisibility: public\n"
+                   f"kind: dm\nKind: channel\nid: dup\nposted_at: {at}\nauthor: a\n---\n本文\n")
+        post_file(self.public, "open.md", id="open-kind", source="wiki", kind="channel")
+        items, warnings = self.load()
+        misplaced = {w["identity"] for w in warnings if w["kind"] == "misplaced"}
+        self.assertTrue({"teams:general:post-dm", "teams:general:dup"} <= misplaced)
+        self.assertEqual({item["external_id"]: item["visibility"] for item in items}.get("open-kind"), "private")
+        # 共有登録なしの取得元は kind: channel でも共有にしない
+        configure(self.hub, [self.public], [self.private], sources={})
+        items, _ = self.load()
+        self.assertEqual({item["external_id"]: item["visibility"] for item in items}.get("open-kind"), "private")
+
+    def test_private_posts_reach_the_model_only_when_explicitly_allowed(self):
         post_file(self.private, "dm.md", id="d1", visibility="private", body="非共有の本文")
         path = self.hub / posts.CONFIG
         data = json.loads(path.read_text(encoding="utf-8"))
         identity = "teams:general:d1"
-        for value, allowed in ((None, True), (True, True), (False, False), ("yes", False), (1, False)):
+        for value, allowed in ((None, False), (True, True), (False, False), ("yes", False), (1, False)):
             with self.subTest(value):
                 data["posts"].pop("allow_private_copilot", None)
                 if value is not None:
@@ -2487,6 +2523,131 @@ body
         post_file(self.public, "b.md", id="b", visibility="private")
         _, warnings = self.load()
         self.assertTrue(any(item["kind"] == "misplaced" for item in warnings))
+
+    def test_doctor_line_reports_unset_defaults_and_unknown_history(self):
+        path = self.hub / posts.CONFIG
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["posts"].pop("allow_private_copilot", None)
+        path.write_text(json.dumps(data), encoding="utf-8")
+        line = posts.defaults_doctor_line(self.hub)
+        self.assertIn("未設定（渡さない）", line)
+        self.assertIn("未設定（消さない）", line)
+        self.assertIn("渡し=", line)
+        self.assertIn("共有化=", line)
+        self.assertIn("削除=", line)
+        self.assertIn("不明", line)
+        data["posts"]["allow_private_copilot"] = True
+        data["retention"] = {"enabled": True}
+        path.write_text(json.dumps(data), encoding="utf-8")
+        line = posts.defaults_doctor_line(self.hub)
+        self.assertNotIn("未設定", line)
+        self.assertIn("渡す", line)
+        self.assertIn("消す", line)
+
+    def test_doctor_history_is_unknown_without_backed_evidence(self):
+        import layout
+        line = posts.defaults_doctor_line(self.hub)
+        self.assertIn("渡し=不明", line)
+        self.assertIn("共有化=不明", line)
+        self.assertIn("削除=不明", line)
+        feed = layout.place(self.hub, "feed-events.json")
+        feed.parent.mkdir(parents=True, exist_ok=True)
+        feed.write_text(json.dumps({"events": {"e1": {"visibility": "private", "propose": {}}}}), encoding="utf-8")
+        catalog = layout.place(self.hub, "today-pilot") / "catalog.json"
+        catalog.parent.mkdir(parents=True, exist_ok=True)
+        catalog.write_text(json.dumps({"rows": {"c1": {"visibility": "private"}}}), encoding="utf-8")
+        batch = layout.place(self.hub, "batch.json")
+        batch.write_text(json.dumps({"stages": {"retention": {"state": "対象なし"}}}), encoding="utf-8")
+        line = posts.defaults_doctor_line(self.hub)
+        self.assertIn("渡し=不明", line)
+        self.assertIn("削除=不明", line)
+        self.assertNotIn("渡し=あり", line)
+        self.assertNotIn("削除=あり", line)
+        batch.write_text(json.dumps({"stages": {"retention": {"state": "失敗"}}}), encoding="utf-8")
+        self.assertIn("削除=不明", posts.defaults_doctor_line(self.hub))
+        feed.write_text(json.dumps({"events": {"e1": {"visibility": "private",
+                                                      "propose": {"status": "作成中"}}}}), encoding="utf-8")
+        batch.write_text(json.dumps({"stages": {"retention": {"state": "成功"}}}), encoding="utf-8")
+        line = posts.defaults_doctor_line(self.hub)
+        self.assertIn("渡し=不明", line)   # 作成中は送信の裏付けにならない
+        self.assertIn("削除=不明", line)   # 段の成功は実際に消した裏付けにならない
+        feed.write_text(json.dumps({"events": {"e1": {"visibility": "private",
+                                                      "propose": {"status": "できた"}}}}), encoding="utf-8")
+        self.assertIn("渡し=あり", posts.defaults_doctor_line(self.hub))
+
+    def test_doctor_kind_share_looks_at_post_level_kind(self):
+        configure(self.hub, [self.public], [self.private], sources={"teams": "public"})
+        at = "2026-12-19T09:00:00+09:00"
+        header = "---\nschema_version: 1\nsource: teams\nscope: general\nvisibility: public\n"
+        self.write(self.public, "sections.md", header + (
+            f"count: 1\n---\n\n## a\nkind: dm\nid: section-dm\nposted_at: {at}\nauthor: a\n\n秘密\n"))
+        comment = {"id": "json-dm", "at": at, "kind": "dm"}
+        self.write(self.public, "comment.md", header + "---\n# 投稿\n<!-- post " + json.dumps(comment) + " -->\n本文\n")
+        front = {"id": "array-dm", "posted_at": at, "kind": "meeting"}
+        self.write(self.public, "array.md", header + "posts: " + json.dumps([front]) + "\n---\n## [post:1] 投稿\n本文\n")
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_text(json.dumps({"versions": {
+            "teams:general:section-dm": {"visibility": "public"},
+            "teams:general:json-dm": {"visibility": "private"},
+            "teams:general:array-dm": {"visibility": "private"},
+        }, "sources": {}}), encoding="utf-8")
+        self.assertEqual(posts._shared_by_kind(self.hub), "あり")
+        ledger.write_text(json.dumps({"versions": {
+            "teams:general:section-dm": {"visibility": "private"},
+        }, "sources": {}}), encoding="utf-8")
+        self.assertEqual(posts._shared_by_kind(self.hub), "不明")
+        self.assertNotEqual(posts._shared_by_kind(self.hub), "なし")
+
+    def test_old_parser_cache_is_discarded_and_kind_dm_is_reread(self):
+        cache = self.base / "local-cache"
+        configure(self.hub, [self.public], [self.private], sources={"teams": "public"})
+        path = post_file(self.public, "dm.md", id="dm-old", kind="dm", body="秘密の本文")
+        aged = time.time() - 60
+        os.utime(path, (aged, aged))
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        stamp = posts._moment("2026-12-19T09:00:00+09:00").timestamp()
+        ledger.write_text(json.dumps({"hash_version": posts.HASH_VERSION, "sources": {}, "versions": {
+            "teams:general:dm-old": {"visibility": "public", "rank": [stamp, False], "hash": "0" * 64},
+        }}), encoding="utf-8")
+        with patch.object(posts, "_cache_dir", lambda: cache):
+            cache.mkdir()
+            db = posts._cache_path(self.hub)
+            connection = posts.connect_cache(db)
+            try:
+                with connection:
+                    connection.execute("CREATE TABLE meta (stamp TEXT)")
+                    connection.execute("CREATE TABLE files (key BLOB PRIMARY KEY, mtime INTEGER,"
+                                       " ctime INTEGER, size INTEGER, read_at REAL, data BLOB)")
+                    connection.execute("INSERT INTO meta VALUES (?)", ("old-parser-stamp",))
+                    info = path.stat()
+                    item = {"identity": "teams:general:dm-old", "source": "teams", "external_id": "dm-old",
+                            "scope": "general", "visibility": "public", "place": "public", "deleted": False,
+                            "observed_at": "2026-12-19T00:00:00+00:00", "content_hash": "0" * 64,
+                            "path": str(path), "body": "秘密の本文"}
+                    record = {"ops": [["item", [stamp, False], item]], "restricted": [], "partial": []}
+                    connection.execute("INSERT INTO files VALUES (?, ?, ?, ?, ?, ?)",
+                                       (posts._Cache.key("public", self.public, path), info.st_mtime_ns,
+                                        info.st_ctime_ns, info.st_size, time.time(),
+                                        json.dumps(record, ensure_ascii=False).encode()))
+            finally:
+                connection.close()
+            opened = []
+            read = posts._read_file
+
+            def spy(target, *args):
+                opened.append(Path(target).name)
+                return read(target, *args)
+
+            with patch.object(posts, "_read_file", spy):
+                items, warnings = posts.load(self.hub)
+        self.assertIn("dm.md", opened)
+        self.assertNotIn("dm-old", {item["external_id"] for item in items})
+        self.assertTrue(any(w["kind"] == "misplaced" and w["identity"] == "teams:general:dm-old" for w in warnings))
+        saved = json.loads(ledger.read_text(encoding="utf-8"))
+        self.assertEqual(saved["versions"]["teams:general:dm-old"]["visibility"], "private")
+        self.assertEqual(posts.guard(self.hub, ["teams:general:dm-old"]), "private")
 
 
 if __name__ == "__main__":

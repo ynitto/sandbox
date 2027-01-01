@@ -172,7 +172,8 @@ class RetentionTest(unittest.TestCase):
     def test_settings_control_the_daily_stage_and_mistakes_delete_nothing(self):
         def stage(config):
             return [spec for spec in stages.batch_stages(self.hub, config) if spec[0] == "retention"]
-        (_, _, commands, rule), = stage({"harvest": {"goals": [str(self.hub), "/goal"]}})
+        self.assertEqual(stage({}), [])   # 未設定は自動では消さない
+        (_, _, commands, rule), = stage({"retention": {"enabled": True}, "harvest": {"goals": [str(self.hub), "/goal"]}})
         self.assertEqual(commands, [["goalie", "system", "prune", "--dir", str(self.hub), "--apply"],
                                     ["goalie", "system", "prune", "--dir", "/goal", "--days", "90", "--apply"]])
         self.assertEqual(rule["at"], "03:30")
@@ -184,11 +185,36 @@ class RetentionTest(unittest.TestCase):
                 self.config(retention=value)
                 self.assertEqual(self.prune("--apply")[0], 2)
                 self.assertTrue(all(path.exists() for path in old))
+        self.assertEqual(stage({"retention": {"days": 120}}), [])
         self.config(retention={"days": 120})
         self.assertEqual(self.prune("--apply")[0], 0)
         self.assertTrue(all(path.exists() for path in old))
         self.assertEqual(self.prune("--apply", "--days", "30")[0], 0)
         self.assertFalse(any(path.exists() for path in old))
+
+    def test_preview_all_counts_hub_and_goals_and_reports_problems(self):
+        self.job("hub-old")
+        goal = self.hub.parent / "goal"
+        (goal / ".copilot-jobs/done").mkdir(parents=True)
+        old = goal / ".copilot-jobs/done/goal-old.md"
+        old.write_text("依頼", encoding="utf-8")
+        result = goal / ".copilot-jobs/results/goal-old.md"
+        result.parent.mkdir(parents=True, exist_ok=True)
+        result.write_text("status: ok\n\n報告\n", encoding="utf-8")
+        os.utime(old, (self.now - 40 * DAY,) * 2)
+        os.utime(result, (self.now - 40 * DAY,) * 2)
+        config = {"retention": {"days": 30}, "harvest": {"goals": [str(self.hub), str(goal)]}}
+        count, oldest, days, problems = retention.preview_all(self.hub, config)
+        self.assertEqual(days, 30)
+        self.assertGreaterEqual(count, 4)
+        self.assertNotEqual(oldest, "なし")
+        self.assertEqual(problems, [])
+        hub_only, _, _ = retention.preview(self.hub, {"retention": {"days": 30}})
+        self.assertLess(hub_only, count)
+        missing = {"retention": {"days": 30}, "harvest": {"goals": [str(self.hub.parent / "missing")]}}
+        _, _, days, problems = retention.preview_all(self.hub, missing)
+        self.assertEqual(days, 30)
+        self.assertTrue(problems)
 
 
 if __name__ == "__main__":
