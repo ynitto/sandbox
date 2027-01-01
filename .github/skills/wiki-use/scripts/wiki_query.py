@@ -300,7 +300,7 @@ def _normalize_search_results(primary: list, wiki_root: Path, stored_fields=None
         rel = display_path(page_path, wiki_root)
         links = sorted({m.strip() for m in _WIKILINK_RE.findall(fields.get("raw", fields["body"])) if m.strip()})
         norm.append({
-            "id": str(rel.with_suffix("")),
+            "id": rel.with_suffix("").as_posix(),
             "title": fields["title"],
             "summary": fields["summary"],
             "tags": fields["tags"] + fields["aliases"],
@@ -434,7 +434,7 @@ def search_store(config, category, query_tokens):
 
 def _page_ref(page_path: Path, wiki_root: Path) -> dict:
     fields = get_page_fields(page_path)
-    return {"id": str(page_path.relative_to(wiki_root).with_suffix("")),
+    return {"id": page_path.relative_to(wiki_root).with_suffix("").as_posix(),
             "title": fields["title"], "summary": fields["summary"]}
 
 
@@ -520,7 +520,7 @@ def cmd_search(args, wiki_root: Path, config=None) -> None:
                 out["neighbors"] = _normalize_search_results(weak, wiki_root, stored_fields)
             else:
                 out["neighbors"] = [
-                    {"id": str(display_path(p, wiki_root).with_suffix("")), "title": t}
+                    {"id": display_path(p, wiki_root).with_suffix("").as_posix(), "title": t}
                     for t, _cat, p in neighbors
                 ]
         if _SHARED_HINTS is not None:
