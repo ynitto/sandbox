@@ -262,6 +262,11 @@ class MachineStepsTest(unittest.TestCase):
     def result(self, job_id: str) -> str:
         return (self.box / "results" / f"{job_id}.md").read_text(encoding="utf-8")
 
+    def test_each_state_is_told_to_run_the_report_alone(self):
+        self.machine("linear", LINEAR)
+        job_id, _ = self.hand("linear")
+        self.assertIn(job.REPORT_ALONE, self.current(job_id))
+
     def test_machine_only_rejects_fallback_and_external_tool_selection(self):
         args = ["run", "--dir", str(self.hub), "--prompt", "ツールを指定", "--machine-only", "--no-wait"]
         self.assertEqual(call(*args, "--machine", "linear")[0], job.EXIT_USAGE)

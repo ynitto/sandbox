@@ -142,6 +142,7 @@ class StepTest(unittest.TestCase):
         self.configure(False)
         old, text = self.hand()
         self.assertIn("report --dir", text.split("--- 渡す依頼 ---", 1)[1])
+        self.assertIn(job.REPORT_ALONE, text.split("--- 渡す依頼 ---", 1)[1])
         self.assertNotIn("step --dir", text)
         call("finish", "--dir", str(self.hub), "--id", old, "--status", "failed", "--note", "x")
         self.configure({})
@@ -156,6 +157,16 @@ class StepTest(unittest.TestCase):
         (self.dest / "policy.json").write_text("{}", encoding="utf-8")
         _, text = self.hand()
         self.assertNotIn("step --dir", text)
+
+    def test_proposal_job_is_told_to_run_the_report_alone(self):
+        job_id = job.submit(self.box, "提案を書く", to=str(self.dest))
+        self.assertEqual(job.claim_next(self.box), job_id)
+        meta = job.job_meta(self.box, "running", job_id)
+        with patch.object(job, "job_meta", lambda *_: {**meta, "capability": "propose"}), \
+                patch.object(job, "start_steps", lambda *_a, **_k: None):
+            text = job.job_text(self.box, job_id, job.self_command("python", self.hub, None), 0, 0, "python", hub=self.hub)
+        self.assertIn("[2/2 報告]", text)
+        self.assertIn(job.REPORT_ALONE, text)
 
     def test_four_steps_run_the_skills_and_finish_ok(self):
         self.configure({"check": [sys.executable, self.script("ok.py", "print('ok')\n")], "check_timeout_min": 1})
@@ -442,8 +453,9 @@ class StepTest(unittest.TestCase):
         call("dispatched", "--dir", str(self.hub), "--id", reply)
         out = self.step(reply, 1, "--words", "返信")[1]
         self.assertIn("2 行目から: 返信の本文", out)
+        self.assertIn(job.REPORT_ALONE, out)
         self.write(reply, "work", "OK\nご連絡ありがとうございます。\n")
-        self.report(reply)
+        self.assertIn(job.REPORT_ALONE, self.report(reply)[1])   # 学びを残す手
         self.write(reply, "record", "なし\n")
         self.report(reply)
         result = self.result(reply)

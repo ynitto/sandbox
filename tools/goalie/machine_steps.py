@@ -556,7 +556,7 @@ def step_text(box: Path, data: dict, base: str, token_arg: str, note: str = "", 
         if record and record.get("pending"):
             command = runner.report_command(base, data["ticket"], token_arg=token_arg)
             return ("前の報告の処理が途中で止まりました（次のステートへの入場の前）。"
-                    "答えのファイルを変えずに、次を実行します。\n" f"  {command}\n")
+                    f"答えのファイルを変えずに、次を実行します。{runner.REPORT_ALONE}\n" f"  {command}\n")
         _enter_safely(box, data)   # 始めるときの入場が途中で止まっていた
         data = runner.load_steps(box, job_id) or data
         if data["machine"].get("entering"):
@@ -612,7 +612,7 @@ def step_text(box: Path, data: dict, base: str, token_arg: str, note: str = "", 
         if choices and machine["phase"] in ("state", "evidence"):
             lines += ["  最後の行: 結果: <番号> 根拠: <1 文>（番号は次のどれか。決められなければ 0）",
                       *[f"    {i + 1}. {c['text']}" for i, c in enumerate(choices)]]
-    lines += ["書いたら次を実行します。", f"  {command}"]
+    lines += [f"書いたら次を実行します。{runner.REPORT_ALONE}", f"  {command}"]
     return "\n".join(lines) + "\n"
 
 

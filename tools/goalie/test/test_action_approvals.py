@@ -119,6 +119,30 @@ class AssistModeTest(Base):
         goalie.write_json(self.ws / "policy.json", policy)
         self.assertIn("担当の仕事が特定できない", self.shell("Get-ChildItem"))
 
+    def test_report_joined_with_a_read_only_check_passes_when_installed(self):
+        # 配置済みの goalie は本体が保護対象。報告の前に python -c で検査しても、動かすだけなら止めない。
+        installed = self.root / "tools" / "goalie"
+        installed.mkdir(parents=True)
+        script = installed / "runner.py"
+        script.write_text("", encoding="utf-8")
+        answer = self.box / "tmp" / "x.t1.md"
+        check = f"""python -c "import pathlib; assert pathlib.Path(r'{answer}').read_text(encoding='utf-8')" """
+        report = f'python "{script}" report --dir "{self.ws}" --ticket t1'
+        with patch.object(aa, "__file__", str(installed / "action_approvals.py")):
+            for command in (report, f"{check}; if ($LASTEXITCODE -eq 0) {{ {report} }}", f"{check} && {report}",
+                            f"{check}\n{report}"):
+                with self.subTest(command=command):
+                    self.assertEqual(self.shell(command), "")
+            for command in (f'Set-Content "{script}" x; {report}', f"{report} > \"{script}\"",
+                            f'{report} | Set-Content "{script}"', f'rm python "{script}" report',
+                            f'rm {{ python "{script}" report', f'echo python "{script}" report | xargs rm',
+                            f"""python -c "open(r'{script}', 'w')"; {report}""",
+                            f"{check}; {report}; Set-Content policy.json x",
+                            f'{check}; python "{installed / "other.py"}" report',
+                            f'{check}; python "{script}" unknown'):
+                with self.subTest(command=command):
+                    self.assertIn("変えられません", self.shell(command))
+
     def test_settings_records_and_human_commands_are_stopped_and_reported(self):
         note = ee.note_path(self.ws)
         for path in ("policy.json", ".goalie/workspace.json", ".copilot-jobs/pending/x.md", ".github/hooks/goalie.json", note):

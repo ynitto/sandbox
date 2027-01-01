@@ -1981,6 +1981,10 @@ def choose_text(job_id: str, base: str, body: str, meta: dict, until: float, chu
     return "\n".join(lines) + "\n"
 
 
+# 検査とつなげたコマンドは、フックが書き込みと見分けられずに止めることがある。
+REPORT_ALONE = "報告のコマンドは、検査などほかのコマンドとつなげず、単独で実行します。"
+
+
 def report_command(base: str, ticket: str, until: float | None = None, chunk: float | None = None,
                    python: str = "python", stale_sec: float | None = None, token_arg: str = "") -> str:
     """モデルに渡す report のコマンド（目印・待ち時間・トークンは埋めた形）。"""
@@ -2130,7 +2134,7 @@ def dispatch_text(box: Path, job_id: str, base: str, body: str, to: str, until: 
             f"書いたら、結果を {report_file} に書きます。\n"
             "  1 行目: OK か FAILED\n"
             "  2 行目から: 書いた提案の要点。書けなかったときは理由\n"
-            "[2/2 報告] 書いたら次を実行します。出力が「このセッションはここで終わります」なら終わりです。\n"
+            f"[2/2 報告] 書いたら次を実行します。{REPORT_ALONE}出力が「このセッションはここで終わります」なら終わりです。\n"
             f"  {finish_cmd}\n"
         )
     else:
@@ -2150,7 +2154,7 @@ def dispatch_text(box: Path, job_id: str, base: str, body: str, to: str, until: 
             + f"{toolkit_guidance(box)}"
             f"{statemachine_guidance(box)}"
             f"{report_instruction}"
-            f"書いたら次を実行します。\n"
+            f"書いたら次を実行します。{REPORT_ALONE}\n"
             f"  {finish_cmd}\n"
         )
     if hub_worker and not steps:
@@ -2829,16 +2833,16 @@ def _step_text_v2(box: Path, data: dict, base: str, token_arg: str, note: str, p
         wait = (f"検査で最大 {data['config']['check_timeout_min']:g} 分何も出力しないことがあります。"
                 "実行中と表示されたら、終了するまで出力を読み直します。") if check else ""
         tail = "完了の記録まで goalie が続けて行います。" if hub else ""
-        lines += [f"書いたら次を実行します。{tail}{wait}", f"  {command}"]
+        lines += [f"書いたら次を実行します。{REPORT_ALONE}{tail}{wait}", f"  {command}"]
     elif at == 3:
         lines += [f"{head}今回の作業で、次に役立つ学びを残すか決めます。",
                   f"{answer} に書きます。",
                   "  1 行目: なし / 手順（手順・判断・エラーの原因と対処）/ 利用者（利用者本人の好みや得意分野）",
                   "  なし以外は 2 行目に題、3 行目に要約、4 行目から本文",
                   "秘密情報、個人情報の細部、作業の経過そのものは書きません。",
-                  "書いたら次を実行します。完了の記録まで goalie が続けて行います。", f"  {command}"]
+                  f"書いたら次を実行します。{REPORT_ALONE}完了の記録まで goalie が続けて行います。", f"  {command}"]
     else:
-        lines += [f"{head}完了の記録をやり直します。{answer} はそのままにして、次を実行します。", f"  {command}"]
+        lines += [f"{head}完了の記録をやり直します。{answer} はそのままにして、次を実行します。{REPORT_ALONE}", f"  {command}"]
     return "\n".join(lines) + "\n"
 
 

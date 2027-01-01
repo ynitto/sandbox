@@ -449,9 +449,30 @@ def protected(hub: Path, target: Path, work: "Path | None" = None) -> bool:
     return False
 
 
+def _without_own_runner(text: str, cwd: Path) -> str:
+    """受け箱のコマンドとして起こす、この goalie の runner.py のパスだけを外す（動かすだけで、変えないため）。
+
+    同じ区切りの中に書き込みの語があるとき、python がコマンドの位置に無いときは外さない。
+    """
+    own, out = Path(__file__).resolve().parent / "runner.py", []
+    for segment in discipline.split_segments(text):
+        toks = discipline.tokens(segment)
+        for at in range(1, len(toks) - 1):
+            value, start, end = toks[at]
+            if (discipline.basename(value) == "runner.py" and toks[at + 1][0].lower() in RUNNER_VERBS
+                    and discipline.INTERPRETER.fullmatch(discipline.basename(toks[at - 1][0]))
+                    and (at == 1 or toks[at - 2][0].endswith("{")) and not WRITERS.search(segment)
+                    and runner.norm(cwd / value) == runner.norm(own)):
+                segment = segment[:start] + segment[end:]
+                break
+        out.append(segment)
+    return "\n".join(out)
+
+
 def shell_protected(hub: Path, cwd: Path, command: str, work: "Path | None" = None) -> bool:
     text = discipline.expand(HARMLESS_REDIRECT.sub(" ", command))
-    return bool(WRITERS.search(text)) and any(protected(hub, target, work) for target in discipline.shell_targets(text, cwd))
+    return bool(WRITERS.search(text)) and any(
+        protected(hub, target, work) for target in discipline.shell_targets(_without_own_runner(text, cwd), cwd))
 
 
 def human_command(command: str) -> bool:
