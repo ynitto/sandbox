@@ -159,12 +159,13 @@ jobs:
               .github/skills/persona-use/tests
               .github/skills/skill-creator/tests
           # change-watch のエージェントのうち、上で個別に回していないもの（失敗したパイプラインの診断・通知・
-          # マージ後の下書き・判断待ちの滞留・チケットのスモークテスト）。GitLab などは差し替えて回す。
+          # マージ後の下書き・goalie への MR の受け渡し・判断待ちの滞留・チケットのスモークテスト）。GitLab などは差し替えて回す。
           - package: change-watch-agents
             suites: >-
               tools/change-watch/agents/gitlab-ci-triage-agent/test
               tools/change-watch/agents/gitlab-notify-agent/test
               tools/change-watch/agents/gitlab-merge-followup-agent/test
+              tools/change-watch/agents/goalie-mr-review-agent/test
               tools/change-watch/agents/gitlab-decision-stagnation-agent/test
               tools/change-watch/agents/ticket-verify/test
           # 標準ライブラリと PyYAML だけで動く小さなツールの集まり。nightly-check-digest の YAML 設定の

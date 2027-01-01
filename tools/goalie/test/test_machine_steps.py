@@ -147,6 +147,52 @@ transitions:
 """
 
 
+NAMED = """
+name: named
+initial_state: scope
+states:
+  scope:
+    action: 範囲を決める
+    output_key: scope
+  review:
+    action: "範囲[{{scope}}] 直前[{{last_output}}]"
+  report:
+    terminal: true
+    action: "報告 範囲[{{scope}}]"
+  skipped:
+    terminal: true
+    action: 対象なし
+transitions:
+  - from: scope
+    to: review
+    condition_rule: "startswith:scope:OK"
+    priority: 1
+  - from: scope
+    to: skipped
+    condition_rule: "startswith:scope:SKIP"
+    priority: 2
+  - from: review
+    to: report
+    condition_rule: "contains:scope:設計"
+"""
+
+TYPED = """
+name: typed
+initial_state: run
+inputs:
+  head: {label: コミット}
+  mode: {label: 投稿, type: choice, options: [none, draft], default: none}
+  note: {label: 補足, required: false}
+states:
+  run:
+    action: "{{head}}|{{mode}}|{{note}}|"
+  done:
+    terminal: true
+transitions:
+  - {from: run, to: done, condition: ""}
+"""
+
+
 def call(*argv: str) -> "tuple[int, str, str]":
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -215,6 +261,11 @@ class MachineStepsTest(unittest.TestCase):
 
     def result(self, job_id: str) -> str:
         return (self.box / "results" / f"{job_id}.md").read_text(encoding="utf-8")
+
+    def test_each_state_is_told_to_run_the_report_alone(self):
+        self.machine("linear", LINEAR)
+        job_id, _ = self.hand("linear")
+        self.assertIn(job.REPORT_ALONE, self.current(job_id))
 
     def test_machine_only_rejects_fallback_and_external_tool_selection(self):
         args = ["run", "--dir", str(self.hub), "--prompt", "ツールを指定", "--machine-only", "--no-wait"]
@@ -473,6 +524,75 @@ class MachineStepsTest(unittest.TestCase):
         other, _ = self.hand("monthly", "2026-12 の集計")
         ticket = self.answer(other, "month: 2026-12\n")
         self.assertIn("2026-12 の集計をする", self.report(ticket))
+
+    def test_named_output_reaches_later_actions_and_rules(self):
+        self.machine("named", NAMED)
+        job_id, _ = self.hand("named")
+        first = self.current(job_id)
+        self.assertNotIn("結果: <番号>", first)   # 名前付きの出力で決まる分岐は Luna に聞かない
+        second = self.report(self.answer(job_id, "OK 2 件\n観点: 設計"))
+        self.assertIn("範囲[OK 2 件\n観点: 設計] 直前[OK 2 件]", second)
+        last = self.report(self.answer(job_id, "見た"))   # 1 つ前より前の出力の 2 行目で遷移が決まる
+        self.assertIn("報告 範囲[OK 2 件\n観点: 設計]", last)
+
+    def test_named_output_is_replaced_when_the_state_runs_again(self):
+        self.machine("loop", NAMED.replace('condition_rule: "contains:scope:設計"',
+                                           'condition_rule: "contains:scope:設計"\n    priority: 1\n'
+                                           '  - from: review\n    to: scope\n    condition: ""\n    priority: 2'))
+        job_id, _ = self.hand("loop")
+        self.report(self.answer(job_id, "OK 初回"))
+        again = self.report(self.answer(job_id, "足りない"))
+        self.assertIn("範囲を決める", again)
+        self.assertNotIn("結果: <番号>", again)
+        self.assertIn("範囲[OK 設計]", self.report(self.answer(job_id, "OK 設計")))
+
+    def test_named_output_of_a_judge_only_state_is_kept(self):
+        text = JUDGED.replace("    # required", "    output_key: kind").replace("last_output:", "kind:")
+        self.machine("triage", text.replace("action: 直す", 'action: "{{kind}} を直す"'))
+        answer = json.dumps({"answers": {"answer": {"choice": "BUG", "confidence": 0.99}}})
+        with patch.object(machine_steps, "judge_available", lambda: True), \
+                patch.object(machine_steps, "run_judge", lambda questions, text: answer):
+            job_id, _ = self.hand("triage")
+            self.assertIn("BUG を直す", self.current(job_id))
+
+    def submit_inputs(self, values, *extra: str, machine: str = "typed", to: "str | None" = "app"):
+        path = self.hub / "inputs.json"
+        path.write_text(values if isinstance(values, str) else json.dumps(values, ensure_ascii=False), encoding="utf-8")
+        return call("run", "--dir", str(self.hub), *(["--to", to] if to else []), "--machine", machine, "--no-wait",
+                    "--prompt", "レビュー", "--inputs-file", str(path), *extra)
+
+    def test_inputs_file_skips_the_copying_step(self):
+        self.machine("typed", TYPED)
+        sha = "0123456789abcdef" * 2 + "01234567"
+        code, out, err = self.submit_inputs({"head": sha, "note": "1 行目\n--> 2 行目"})
+        self.assertEqual(code, 0, err)
+        job_id = out.strip()
+        handed = call("next", "--dir", str(self.hub))[1]
+        self.assertIn(sha, handed)   # 1 通で渡る形に変わっても値が残るよう、本文にも載せる
+        self.assertEqual(call("dispatched", "--dir", str(self.hub), "--id", job_id)[0], 0)
+        text = self.current(job_id)
+        self.assertNotIn("[入力]", text)
+        self.assertIn(f"{sha}|none|1 行目\n--> 2 行目|", text)
+
+    def test_inputs_file_is_checked_when_submitted(self):
+        self.machine("typed", TYPED)
+        for values, message in (({"note": "x"}, "コミット"), ({"head": " "}, "コミット"),
+                                ({"head": "a", "haed": "b"}, "haed"), ({"head": ["a"]}, "head"),
+                                ({"head": "a", "mode": "post"}, "mode"), (["head"], "オブジェクト"), ("{", "読めません")):
+            code, _, err = self.submit_inputs(values)
+            self.assertEqual(code, job.EXIT_USAGE, values)
+            self.assertIn(message, err)
+        self.assertEqual(self.submit_inputs({"head": "a"}, machine="absent")[0], job.EXIT_USAGE)
+        self.assertEqual(self.submit_inputs({"head": "a"}, to=None)[0], job.EXIT_USAGE)
+        self.assertEqual(list((self.box / "pending").glob("*.md")), [])
+
+    def test_inputs_are_checked_again_against_the_pinned_definition(self):
+        path = self.machine("typed", TYPED)
+        job_id = self.submit_inputs({"head": "a"})[1].strip()
+        path.write_text(TYPED.replace("  head: {label: コミット}", "  commit: {label: コミット}"), encoding="utf-8")
+        call("next", "--dir", str(self.hub))
+        call("dispatched", "--dir", str(self.hub), "--id", job_id)
+        self.assertIn("人の確認が必要", self.current(job_id))
 
     def test_definition_changed_before_the_step_is_shown_is_not_handed(self):
         path = self.machine("linear", LINEAR)

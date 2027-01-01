@@ -1,0 +1,57 @@
+# MR を手元の git だけでレビューする。分岐はどれも出力の 1 行目の語で決まるので、判定 AI が無くても動く。
+# 観点の中身は agent-reviewer スキルの references/ にある。ここが決めるのは順番と、指摘の確かめ方と、結果の形。
+name: "MR レビュー"
+initial_state: scope
+
+inputs:
+  project: {label: プロジェクト}
+  iid: {label: MR の番号}
+  url: {label: MR の URL}
+  git: {label: リポジトリを指定した git コマンド}
+  base: {label: 分岐元のコミット}
+  head: {label: 対象のコミット}
+  previous: {label: 前回レビューしたコミット, required: false}
+  run_dir: {label: 結果を書くフォルダ}
+  comments: {label: MR にいまあるコメントの JSON（投稿するときだけ）, required: false}
+
+config:
+  max_steps: 8
+
+states:
+  scope:
+    description: 変更を見て観点を選ぶ
+    action_file: actions/scope.md
+    output_validator: "startswith:OK,SKIP,FAILED"
+    output_key: scope
+  review:
+    description: 観点ごとに並行でレビューする
+    action_file: actions/review.md
+    output_validator: "startswith:OK,FAILED"
+    output_key: review
+  verify:
+    description: 指摘をコードで確かめ直して 1 つにまとめる
+    action_file: actions/verify.md
+    output_validator: "startswith:OK,NONE,FAILED"
+  report:
+    description: 人が読む要約を書く
+    action_file: actions/report.md
+    terminal: true
+  skipped:
+    description: レビューするものが無かったことを書く
+    action_file: actions/skipped.md
+    terminal: true
+  failed:
+    description: レビューできなかった理由を書く
+    action_file: actions/failed.md
+    output_validator: "startswith:FAILED"
+    terminal: true
+
+transitions:
+  - {from: scope, to: review, condition_rule: "startswith:last_output:OK", priority: 1}
+  - {from: scope, to: skipped, condition_rule: "startswith:last_output:SKIP", priority: 2}
+  - {from: scope, to: failed, condition_rule: "startswith:last_output:FAILED", priority: 3}
+  - {from: review, to: verify, condition_rule: "startswith:last_output:OK", priority: 1}
+  - {from: review, to: failed, condition_rule: "startswith:last_output:FAILED", priority: 2}
+  - {from: verify, to: report, condition_rule: "startswith:last_output:OK", priority: 1}
+  - {from: verify, to: report, condition_rule: "startswith:last_output:NONE", priority: 2}
+  - {from: verify, to: failed, condition_rule: "startswith:last_output:FAILED", priority: 3}

@@ -1,0 +1,23 @@
+# goalie-mr-review-agent の change-watch の設定（~/.config/change-watch/goalie-mr-review-agent/change-watch.yaml）。
+# GitLab への問い合わせは、この一覧だけ。どのリポジトリをレビューするかは repos.json に書く。
+version: 1
+state_dir: ~/.local/state/change-watch/goalie-mr-review-agent   # エージェントごとに分ける
+
+sources:
+  visible-mrs:
+    connection: gitlab
+    request:
+      url: "{{ conn.url }}/api/v4/merge_requests"
+      headers:
+        PRIVATE-TOKEN: "{{ conn.token }}"
+      # 新しい順に取る。ページをめくる間に更新があっても、取りこぼさず重なるだけになる
+      query: { state: opened, scope: all, order_by: updated_at, sort: desc }
+    key: id                    # 番号（iid）はプロジェクトごとなので、全体で一意の id を使う
+    pagination: { type: page, size_param: per_page, size: 100 }
+    # 前回より後に更新された MR だけを取る。initial は最初の 1 回の起点。導入する日に直す（省くと、見える MR を全部取る）
+    incremental: { type: max_value, field: updated_at, param: updated_after, initial: "2027-01-01T00:00:00Z" }
+    min_interval_sec: 600      # 手で続けて動かしても、10 分以内は問い合わせない
+    jitter_sec: 60
+    busy_wait_sec: 600
+    failure_backoff_sec: 900
+    rate_limit: { min_interval_sec: 1, group: gitlab }

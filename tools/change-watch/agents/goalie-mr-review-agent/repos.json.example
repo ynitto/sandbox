@@ -1,0 +1,10 @@
+{
+  "hub": "/home/you/work/hub",
+  "goalie": "/home/you/work/sandbox/tools/goalie/goalie.py",
+  "machine": "mr-review",
+  "default_dir": "/home/you/work/mr-review",
+  "repos": {
+    "group/app": {"dir": "/home/you/work/mr-review-app"},
+    "group/docs": {}
+  }
+}

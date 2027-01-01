@@ -1,0 +1,24 @@
+# goalie-mr-review-agent の Dagu のワークフロー（install.py install --agent goalie-mr-review-agent が
+# ~/.config/dagu/dags/ に、この PC のパスにして置く）。
+# 15 分ごとに、見える MR の変化をまとめて受け取り、repos.json に書いたリポジトリのものだけを goalie に渡す。
+# 渡せなかったものは記録せず、次の起動でやり直す。やり直しで GitLab を叩き続けないよう、retry_policy は付けない。
+description: "GitLab の MR の変化を受け取り、設定したリポジトリのものだけを goalie に渡す"
+schedule: "*/15 * * * *"
+type: graph
+hist_retention_days: 14
+steps:
+  - name: review
+    action: exec
+    with:
+      command: "/home/you/.local/bin/change-watch"
+      args:
+        - "--config"
+        - "/home/you/.config/change-watch/goalie-mr-review-agent/change-watch.yaml"
+        - "--connections"
+        - "/home/you/.github/connections.yaml"
+        - "--plugin"
+        - "goalie_mr"
+        - "goalie-mr"
+        - "--repos"
+        - "/home/you/.config/change-watch/goalie-mr-review-agent/repos.json"
+    timeout_sec: 3600

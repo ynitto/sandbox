@@ -208,11 +208,12 @@ def submit(box: Path, prompt: str, label: str = "", to: str = "", choices: "dict
            scoped: bool = False, stale_sec: float = JOB_STALE, *, stage: str | None = None,
            machine_only: bool = False,
            stage_approved: bool = False, target_name: str | None = None, machine: str | None = None,
-           job_id=None, directives=None, intake_guard=None, source_ids=None) -> str:
+           job_id=None, directives=None, intake_guard=None, source_ids=None, inputs: "dict | None" = None) -> str:
     """依頼を置く。書きかけを拾われないよう、別の場所に書いてから移す。to があれば、そのフォルダのセッションに振る。
 
     to が auto なら choices（{"default": 名前, "choices": {名前: {dir, description, append}}}）を一緒に置く。
     machine は依頼が指名するステートマシン（作法フックが、回し切ったかを確かめる）。
+    inputs はそのマシンの入力の値（呼び出し側が宣言と照らしてから渡す）。
     """
     ensure_box(box)
     job_id = job_id or new_job_id(label)
@@ -266,6 +267,10 @@ def submit(box: Path, prompt: str, label: str = "", to: str = "", choices: "dict
         meta["machine_only"] = True
     if directives:
         prompt = attach_directives(meta, directives, prompt)
+    if inputs is not None:
+        meta["inputs"] = inputs
+        # 受け取る前に 1 通で渡す設定へ変わっても値が失われないよう、本文にも載せる
+        prompt = f"{prompt.rstrip()}\n\n入力:\n\n```json\n{json.dumps(inputs, ensure_ascii=False, indent=2)}\n```"
     if scoped:
         expiry = datetime.now(timezone.utc) + timedelta(seconds=stale_sec)
         set_scope(box, job_id, meta, "route" if meta.get("to") == AUTO else "finish", expiry)
@@ -1992,6 +1997,10 @@ def choose_text(job_id: str, base: str, body: str, meta: dict, until: float, chu
     return "\n".join(lines) + "\n"
 
 
+# 検査とつなげたコマンドは、フックが書き込みと見分けられずに止めることがある。
+REPORT_ALONE = "報告のコマンドは、検査などほかのコマンドとつなげず、単独で実行します。"
+
+
 def report_command(base: str, ticket: str, until: float | None = None, chunk: float | None = None,
                    python: str = "python", stale_sec: float | None = None, token_arg: str = "") -> str:
     """モデルに渡す report のコマンド（目印・待ち時間・トークンは埋めた形）。"""
@@ -2141,7 +2150,7 @@ def dispatch_text(box: Path, job_id: str, base: str, body: str, to: str, until: 
             f"書いたら、結果を {report_file} に書きます。\n"
             "  1 行目: OK か FAILED\n"
             "  2 行目から: 書いた提案の要点。書けなかったときは理由\n"
-            "[2/2 報告] 書いたら次を実行します。出力が「このセッションはここで終わります」なら終わりです。\n"
+            f"[2/2 報告] 書いたら次を実行します。{REPORT_ALONE}出力が「このセッションはここで終わります」なら終わりです。\n"
             f"  {finish_cmd}\n"
         )
     else:
@@ -2161,7 +2170,7 @@ def dispatch_text(box: Path, job_id: str, base: str, body: str, to: str, until: 
             + f"{toolkit_guidance(box)}"
             f"{statemachine_guidance(box)}"
             f"{report_instruction}"
-            f"書いたら次を実行します。\n"
+            f"書いたら次を実行します。{REPORT_ALONE}\n"
             f"  {finish_cmd}\n"
         )
     if hub_worker and not steps:
@@ -2840,16 +2849,16 @@ def _step_text_v2(box: Path, data: dict, base: str, token_arg: str, note: str, p
         wait = (f"検査で最大 {data['config']['check_timeout_min']:g} 分何も出力しないことがあります。"
                 "実行中と表示されたら、終了するまで出力を読み直します。") if check else ""
         tail = "完了の記録まで goalie が続けて行います。" if hub else ""
-        lines += [f"書いたら次を実行します。{tail}{wait}", f"  {command}"]
+        lines += [f"書いたら次を実行します。{REPORT_ALONE}{tail}{wait}", f"  {command}"]
     elif at == 3:
         lines += [f"{head}今回の作業で、次に役立つ学びを残すか決めます。",
                   f"{answer} に書きます。",
                   "  1 行目: なし / 手順（手順・判断・エラーの原因と対処）/ 利用者（利用者本人の好みや得意分野）",
                   "  なし以外は 2 行目に題、3 行目に要約、4 行目から本文",
                   "秘密情報、個人情報の細部、作業の経過そのものは書きません。",
-                  "書いたら次を実行します。完了の記録まで goalie が続けて行います。", f"  {command}"]
+                  f"書いたら次を実行します。{REPORT_ALONE}完了の記録まで goalie が続けて行います。", f"  {command}"]
     else:
-        lines += [f"{head}完了の記録をやり直します。{answer} はそのままにして、次を実行します。", f"  {command}"]
+        lines += [f"{head}完了の記録をやり直します。{answer} はそのままにして、次を実行します。{REPORT_ALONE}", f"  {command}"]
     return "\n".join(lines) + "\n"
 
 
@@ -3793,6 +3802,21 @@ def cmd_run(args: argparse.Namespace) -> int:
     if args.machine and not NAME.match(args.machine):
         print(f"マシン名が不正です: {args.machine}", file=sys.stderr)
         return EXIT_USAGE
+    inputs = None
+    if args.inputs_file:
+        if not args.machine or not to or to == AUTO or steps_config(box, to) is None:
+            print("--inputs-file は --machine と、1 手ずつ渡す登録済みの振り先（--to）と一緒に使います", file=sys.stderr)
+            return EXIT_USAGE
+        import machine_steps
+        try:
+            inputs = read_export_json(Path(args.inputs_file))
+            machine_steps.check_inputs(box, to, args.machine, inputs)
+        except (OSError, ValueError) as error:
+            print(f"入力の JSON を読めません: {error}", file=sys.stderr)
+            return EXIT_USAGE
+        except machine_steps.MachineError as error:
+            print(f"入力を受け付けられません: {error}", file=sys.stderr)
+            return EXIT_USAGE
     directives = []
     # 固定のマシンに渡す外部入力は、ツール選択や学習の指示として解釈しない。
     if not args.machine_only and args.to != AUTO and (args.to or (args.name and args.name.startswith("teams-"))):
@@ -3813,7 +3837,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         job_id = submit(box, prompt, args.name, to, choices, scoped=args.scoped, stale_sec=args.stale,
                         machine_only=args.machine_only,
                         stage=args.stage, stage_approved=args.stage_approved, target_name=target_name,
-                        machine=args.machine, directives=directives)
+                        machine=args.machine, directives=directives, inputs=inputs)
     except (OSError, ValueError, OverflowError) as error:
         if not (args.scoped or args.machine_only):
             raise
@@ -5337,6 +5361,7 @@ def build_parser(prog: "str | None" = None) -> argparse.ArgumentParser:
     run.add_argument("--machine-only", action="store_true",
                      help="登録先の指定マシンだけを Copilot で実行する。本文からツールを選ばず終端の出力を報告する")
     run.add_argument("--machine", help="依頼が指名するステートマシンの名前（作法フックが回し切ったかを確かめる）")
+    run.add_argument("--inputs-file", help="--machine の入力の値を書いた JSON（{\"キー\": \"値\"}）。宣言に合わなければ受け付けない")
     run.set_defaults(func=cmd_run)
 
     def waiting(p: argparse.ArgumentParser) -> None:

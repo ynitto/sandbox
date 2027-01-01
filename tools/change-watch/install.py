@@ -49,6 +49,8 @@ HERE = Path(__file__).resolve().parent
 NAME = "change-watch"
 AGENTS = HERE / "agents"
 PLACEHOLDER = "/home/you"
+# ほかのエージェントと共有するプログラム。--plugin の名前とぶつからないよう、lib/ に置く
+SHARED = {"goalie-mr-review-agent": ["gitlab-mr-review-agent/gitlab_mr.py"]}
 IS_WINDOWS = os.name == "nt"
 
 MAIN = '''"""change-watch（zipapp の入口）。"""
@@ -224,6 +226,11 @@ def install_agent(agent: str, *, windows: bool, home: Path, bin_dir: Path, pytho
     for f in programs:
         shutil.copy2(f, prog_dir / f.name)
         print(f"置きました: {prog_dir / f.name}")
+    for name in SHARED.get(agent, []):
+        (prog_dir / "lib").mkdir(exist_ok=True)
+        out = prog_dir / "lib" / Path(name).name
+        shutil.copy2(AGENTS / name, out)
+        print(f"置きました: {out}")
     machine = AGENTS / agent / "machine"
     if (machine / "workflow.yaml").is_file():
         # 定義と action_file の相対位置を保ち、プログラムの隣に置く。

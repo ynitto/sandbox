@@ -250,6 +250,35 @@ def run_judge(questions: dict, text: str) -> "str | None":
     return out if done.returncode in (0, 1) and out else None
 
 
+# ---------------------------------------------------------------- 渡された入力
+def input_problem(declared: list, given: dict) -> str:
+    """依頼と一緒に渡された入力が宣言に合わない理由。合えば空。"""
+    decl = {i["key"]: i for i in declared if i.get("key")}
+    unknown = sorted(set(given) - set(decl))
+    if unknown:
+        return f"マシンの宣言に無い入力があります: {'・'.join(unknown)}"
+    for key, value in given.items():
+        if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+            return f"入力 {key} は文字列か数値で書きます"
+        options = decl[key].get("options")
+        if options and str(value).strip() and str(value).strip() not in options:
+            return f"入力 {key} は {' か '.join(options)} のどれかにします"
+    missing = [str(i.get("label") or key) for key, i in decl.items()
+               if i.get("required", True) is not False and i.get("default") in (None, "")
+               and not str(given.get(key, "")).strip()]
+    return f"必須の入力（{'・'.join(missing)}）がありません" if missing else ""
+
+
+def check_inputs(box: Path, to: str, name: str, given: dict) -> None:
+    """提出時に、渡された入力をいまの定義の宣言と照らす。合わなければ MachineError。"""
+    workflow = find_workflow(box, to, name)
+    if workflow is None:
+        raise MachineError(f"ステートマシン {name} の定義が見つかりません")
+    problem = input_problem(call_json(box, workflow, "--states").get("inputs") or [], given)
+    if problem:
+        raise MachineError(problem)
+
+
 # ---------------------------------------------------------------- 始める
 def start(box: Path, job_id: str, to: str, meta: dict) -> "dict | None":
     """1 ステートずつの記録を作る。None なら従来の 1 通で渡す（検査のあるマシン）。
@@ -317,7 +346,16 @@ def start(box: Path, job_id: str, to: str, meta: dict) -> "dict | None":
     inputs = shape.get("inputs") or []
     machine["input_decl"] = [{"key": i.get("key"), "label": i.get("label") or i.get("key"),
                               "required": i.get("required", True) is not False} for i in inputs if i.get("key")]
-    if machine["input_decl"]:
+    given = meta.get("inputs")
+    if given is not None:   # 提出後に定義が変わることがあるので、固定した版の宣言ともう一度照らす
+        problem = input_problem(inputs, given) if isinstance(given, dict) else "渡された入力を読めません"
+        if problem:
+            return _stopped(box, data, "machine-inputs", problem)
+        try:
+            machine["inputs"] = call_json(box, copied, "--inputs", context=given).get("values") or {}
+        except MachineError as error:
+            return _stopped(box, data, "machine-inputs", str(error))
+    if machine["input_decl"] and given is None:
         machine["phase"] = "inputs"
     else:
         machine["entering"] = True
@@ -459,7 +497,16 @@ def _context(box: Path, data: dict) -> dict:
     body = runner._job_body(box, data["job_id"]) or ""
     check = machine.get("check_ctx") if (machine.get("check_ctx") or {}).get("state") == machine.get("state") else None
     extra = {k: v for k, v in (check or {}).items() if k != "state"}
-    return {**machine.get("inputs", {}), "input": body, "last_output": machine.get("last_output", ""), **extra}
+    # ponytail: 値は next_state.py の引数で渡す。Windows は 1 回 32,767 字までで、超えると人の確認で止まる。
+    # 長い結果はファイルで受け渡す。足りなくなったら next_state.py に標準入力の口を足す。
+    return {**machine.get("inputs", {}), "input": body, "last_output": machine.get("last_output", ""),
+            **machine.get("outputs", {}), **extra}
+
+
+def _keep_output(machine: dict, output: str) -> None:
+    """ステートの output_key の名前で出力を残す（以後のアクション・遷移・判定で使う）。"""
+    if machine.get("output_key"):
+        machine.setdefault("outputs", {})[machine["output_key"]] = output
 
 
 def _workflow(data: dict) -> Path:
@@ -470,6 +517,8 @@ def _choices(box: Path, data: dict) -> list:
     """いまのステートから出る遷移のうち、機械で決まらないかもしれないもの（Luna に番号で答えさせる）。"""
     machine = data["machine"]
     ctx = {**_context(box, data), "last_output": ""}
+    if machine.get("output_key"):
+        ctx[machine["output_key"]] = ""   # これから書く出力。前に通ったときの値で決まる・決まらないを見ない
     # 検査のあるステートは、検査の結果（check_ok・check_status・check_output）で決まる分岐を Luna に聞かない。
     # 検査が通った・落ちたのどちらでも機械で決まらない分岐だけを選択肢にする。
     contexts = ([{**ctx, "check_ok": ok, "check_status": status, "check_output": ""}
@@ -507,7 +556,7 @@ def step_text(box: Path, data: dict, base: str, token_arg: str, note: str = "", 
         if record and record.get("pending"):
             command = runner.report_command(base, data["ticket"], token_arg=token_arg)
             return ("前の報告の処理が途中で止まりました（次のステートへの入場の前）。"
-                    "答えのファイルを変えずに、次を実行します。\n" f"  {command}\n")
+                    f"答えのファイルを変えずに、次を実行します。{runner.REPORT_ALONE}\n" f"  {command}\n")
         _enter_safely(box, data)   # 始めるときの入場が途中で止まっていた
         data = runner.load_steps(box, job_id) or data
         if data["machine"].get("entering"):
@@ -563,7 +612,7 @@ def step_text(box: Path, data: dict, base: str, token_arg: str, note: str = "", 
         if choices and machine["phase"] in ("state", "evidence"):
             lines += ["  最後の行: 結果: <番号> 根拠: <1 文>（番号は次のどれか。決められなければ 0）",
                       *[f"    {i + 1}. {c['text']}" for i, c in enumerate(choices)]]
-    lines += ["書いたら次を実行します。", f"  {command}"]
+    lines += [f"書いたら次を実行します。{runner.REPORT_ALONE}", f"  {command}"]
     return "\n".join(lines) + "\n"
 
 
@@ -866,6 +915,7 @@ def _advance(box: Path, data: dict, ticket: str, parsed: dict, found, token: str
         outcome = _run_check(box, data, ticket, parsed, found, token)
         if outcome is not None:
             return outcome
+    _keep_output(machine, parsed["output"])
     next_state, reason = _transition(box, data, parsed)
     if next_state == "":
         machine["phase"], machine["evidence"] = "evidence", True
@@ -897,6 +947,7 @@ def _enter(box: Path, data: dict, ticket: str = "", found=None, token: str = "")
         state = machine["state"]
         _verify(data)   # 提示・判定の前に、固定した版のままか確かめる
         action = call_json(box, _workflow(data), "--state", state, "--state-action", context=_context(box, data))
+        machine["output_key"] = action.get("output_key") or ""
         if action.get("terminal") and not action.get("action"):
             machine["history"].append({"state": state})
             machine.pop("entering", None)
@@ -916,6 +967,7 @@ def _enter(box: Path, data: dict, ticket: str = "", found=None, token: str = "")
             judged = _judge_state(spec, _context(box, data))
             if judged is None:
                 return _stop(box, data, ticket, "machine-undecided", f"判定 AI がステート {state} を決めませんでした")
+            _keep_output(machine, judged)
             nxt, reason = _transition(box, data, {"output": judged, "choice": None})
             if not nxt:
                 return _stop(box, data, ticket, "machine-undecided", reason or f"ステート {state} から進めません")
