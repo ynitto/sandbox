@@ -2669,6 +2669,10 @@ python -m unittest discover -s tools/goalie/test
 
 ## Teams の結果を outbox に書き出す
 
+[Teams の固定マシン方式](../../docs/guides/teams-machine-reply.md) では `job run --to <登録フォルダ> --machine <名前> --machine-only`
+を使います。Copilot が 1 ステートずつ実行し、投稿本文をツール選択に使いません。ハブ自身、ステップ実行が無効な宛先、工程指定との併用は拒否します。
+この経路の提出台帳には `teams`（team_id、channel_id、message_id）があり、結果 JSON にも引き継ぎます。成功時は終端の回答だけを、失敗時は定型文を出力します。
+
 ```powershell
 python goalie.py system jobs export --dir C:/work/hub --ledger C:/TeamsBridge/state/submitted.json --artifact-root C:/work/artifacts --outbox "C:/Users/you/Example Org/Muse/outbox"
 ```

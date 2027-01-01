@@ -1,0 +1,22 @@
+# 単独で動かす場合のみ。goalie run で同じ台帳を出力している場合は不要。
+description: "Teams の完了した依頼を SharePoint 同期先へ書き出す"
+schedule: "* * * * *"
+type: graph
+hist_retention_days: 14
+steps:
+  - name: export
+    action: exec
+    with:
+      command: "C:/sandbox/.venv/Scripts/python.exe"
+      args:
+        - "C:/sandbox/tools/goalie/goalie.py"
+        - "system"
+        - "jobs"
+        - "export"
+        - "--dir"
+        - "C:/work/hub"
+        - "--ledger"
+        - "C:/work/hub/.copilot-jobs/submitted.json"
+        - "--outbox"
+        - "C:/TeamsBridge/outbox"
+    timeout_sec: 45

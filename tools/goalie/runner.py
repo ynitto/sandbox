@@ -206,6 +206,7 @@ def meta_line(meta: dict) -> str:
 
 def submit(box: Path, prompt: str, label: str = "", to: str = "", choices: "dict | None" = None,
            scoped: bool = False, stale_sec: float = JOB_STALE, *, stage: str | None = None,
+           machine_only: bool = False,
            stage_approved: bool = False, target_name: str | None = None, machine: str | None = None,
            job_id=None, directives=None, intake_guard=None, source_ids=None) -> str:
     """依頼を置く。書きかけを拾われないよう、別の場所に書いてから移す。to があれば、そのフォルダのセッションに振る。
@@ -258,6 +259,11 @@ def submit(box: Path, prompt: str, label: str = "", to: str = "", choices: "dict
         if not NAME.match(machine):
             raise ValueError("マシン名が不正です")
         meta["machine"] = machine
+    if machine_only:
+        if (not machine or not NAME.fullmatch(machine) or machine in (".", "..") or directives or stage
+                or not to or to == AUTO or norm(to) == norm(box.parent) or steps_config(box, to) is None):
+            raise ValueError("--machine-only には --machine と 1 手ずつ実行できるハブ以外の登録先が必要です")
+        meta["machine_only"] = True
     if directives:
         prompt = attach_directives(meta, directives, prompt)
     if scoped:
@@ -390,6 +396,12 @@ def export_jobs(submitted: dict, hub: Path, skipped: list[str]) -> dict[str, str
             continue
         if "job" not in entry:
             raise ValueError(f"job がありません: {request_id!r}")
+        if "teams" in entry:
+            thread = entry["teams"]
+            if (not isinstance(thread, dict) or set(thread) != {"team_id", "channel_id", "message_id"}
+                    or not all(isinstance(v, str) and v.strip() for v in thread.values())
+                    or thread["message_id"] != entry.get("message_id")):
+                raise ValueError(f"返信先が不正です: {request_id!r}")
         jobs[request_id] = entry["job"]
     return jobs
 
@@ -686,7 +698,7 @@ def copy_artifact(source: Path, validated: os.stat_result, directory: Path, rela
 
 def export_job_result(box: Path, outbox: Path, request_id: str, job_id: str,
                       ledger: dict, summary: dict[str, list[str]], artifact_root: Path | None,
-                      artifact_outbox: Path) -> None:
+                      artifact_outbox: Path, *, teams: dict | None = None) -> None:
     try:
         result = parse_result((box / "results" / f"{job_id}.md").read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
@@ -704,7 +716,11 @@ def export_job_result(box: Path, outbox: Path, request_id: str, job_id: str,
     status, report = result
     path = outbox / f"{request_id}.result.json"
     payload = {"request_id": request_id, "job_id": job_id, "status": status, "report": report}
-    if layout.place(box.parent, "obsidian.json").is_file():
+    if teams is not None:
+        payload["teams"] = teams
+        if status == "failed":
+            payload["report"] = "処理に失敗しました。運用担当者にお問い合わせください。"
+    elif layout.place(box.parent, "obsidian.json").is_file():
         import obsidian_frontend
         note = obsidian_frontend.feed_link(box.parent, request_id, "結果", report,
                                            str(box / "results" / f"{job_id}.md"))
@@ -806,7 +822,8 @@ def cmd_export_results(args: argparse.Namespace) -> int:
                 export_path = ledger_path.resolve()
                 if export_path == Path(args.ledger).resolve():
                     raise ValueError("提出台帳と出力台帳は別のファイルにしてください")
-                jobs = export_jobs(read_export_json(Path(args.ledger)), hub, summary["skipped"])
+                submitted = read_export_json(Path(args.ledger))
+                jobs = export_jobs(submitted, hub, summary["skipped"])
                 if any(export_path == (outbox / f"{request_id}.result.json").resolve()
                        for request_id in jobs):
                     raise ValueError("結果 JSON と出力台帳は別のファイルにしてください")
@@ -824,7 +841,8 @@ def cmd_export_results(args: argparse.Namespace) -> int:
             else:
                 updated = ledger.copy()
                 for request_id, job_id in jobs.items():
-                    export_job_result(box, outbox, request_id, job_id, updated, summary, artifact_root, artifact_outbox)
+                    export_job_result(box, outbox, request_id, job_id, updated, summary, artifact_root, artifact_outbox,
+                                      teams=submitted[request_id].get("teams"))
                 if updated != ledger:
                     write_export_json(ledger_path, updated)
                 if summary["conflicts"]:
@@ -1625,6 +1643,8 @@ def finish(box: Path, job_id: str, status: str, report: str, state: str = "runni
         return False
     if "scope" in meta:
         report = redact_scope_secrets(report, token, meta["scope"]["token_sha256"])
+    if status == "ok" and not from_steps and meta.get("machine_only"):
+        raise ValueError("指定されたマシンの終端でのみ完了できます")
     steps = load_steps(box, job_id, strict=True) if status == "ok" and not from_steps else None
     if steps:
         raise ValueError(f"{job_id} は 1 手ずつ渡す依頼です。いまは {steps['at']}/{len(STEP_NAMES)} 手目です。"
@@ -2418,7 +2438,7 @@ def start_steps(box: Path, job_id: str, to: str, *, default_ok: bool = True, rep
     meta = job_meta(box, "running", job_id) or job_meta(box, "dispatched", job_id)
     if (meta.get("machine") and not hub and not reply and not meta.get("tool_directives")
             and meta.get("capability") != "propose" and not ("scope" in meta and not isinstance(meta["scope"], dict))):
-        if steps_config(box, to) is None:
+        if not meta.get("machine_only") and steps_config(box, to) is None:
             return None   # "steps": false・登録の無い宛先は、マシンの依頼も従来の 1 通で渡す
         import machine_steps   # マシンを正本にして 1 ステートずつ渡す。渡せない形なら従来の 1 通
 
@@ -3101,7 +3121,11 @@ def _complete_steps(box: Path, job_id: str, data: dict, meta: dict, state: str, 
         raise ValueError("ハブの作業セッションの開始が確認されていません")
     if ticket:
         _stamp(box, state, job_id, "record", ticket)
-    completed = finish(box, job_id, data["outcome"] or "failed", _step_report(data), state=state,
+    report = _step_report(data)
+    if meta.get("machine_only") and data["outcome"] == "ok":
+        # 内部の検査・作業記録は steps に残し、返信には終端の出力だけを使う。
+        report = data["machine"].get("last_full") or "（最後のステートの出力なし）"
+    completed = finish(box, job_id, data["outcome"] or "failed", report, state=state,
                        token=token, artifacts=data["artifacts"], from_steps=True)
     if not completed:
         raise ValueError(f"{job_id} の完了を記録できませんでした")
@@ -3520,6 +3544,8 @@ def normalized_payload(payload) -> str:
 
 
 def selected_engine(box: Path, meta: dict, job_id: str) -> tuple[str, str, str, dict]:
+    if meta.get("machine_only"):
+        return "routine_execution", "copilot", "", {}
     if is_today_job(job_id):
         return meta.get("stage", "routine_execution"), "copilot", "today_copilot_only", {}
     return engine_choice(box, meta)
@@ -3751,7 +3777,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"マシン名が不正です: {args.machine}", file=sys.stderr)
         return EXIT_USAGE
     directives = []
-    if args.to != AUTO and (args.to or (args.name and args.name.startswith("teams-"))):
+    # 固定のマシンに渡す外部入力は、ツール選択や学習の指示として解釈しない。
+    if not args.machine_only and args.to != AUTO and (args.to or (args.name and args.name.startswith("teams-"))):
         import tool_directives
         registered = targets(box)
         target_name = args.to
@@ -3767,10 +3794,11 @@ def cmd_run(args: argparse.Namespace) -> int:
             return EXIT_USAGE
     try:
         job_id = submit(box, prompt, args.name, to, choices, scoped=args.scoped, stale_sec=args.stale,
+                        machine_only=args.machine_only,
                         stage=args.stage, stage_approved=args.stage_approved, target_name=target_name,
                         machine=args.machine, directives=directives)
     except (OSError, ValueError, OverflowError) as error:
-        if not args.scoped:
+        if not (args.scoped or args.machine_only):
             raise
         print(f"依頼を提出できません: {error}", file=sys.stderr)
         return EXIT_USAGE
@@ -5289,6 +5317,8 @@ def build_parser(prog: "str | None" = None) -> argparse.ArgumentParser:
     run.add_argument("--stale", type=float, default=JOB_STALE, help="トークンが提出から有効な秒数（既定 7200）")
     run.add_argument("--stage", choices=STAGES, help="依頼の工程 ID")
     run.add_argument("--stage-approved", action="store_true", help="提出者が判断工程の Kiro への入力を承認済み")
+    run.add_argument("--machine-only", action="store_true",
+                     help="登録先の指定マシンだけを Copilot で実行する。本文からツールを選ばず終端の出力を報告する")
     run.add_argument("--machine", help="依頼が指名するステートマシンの名前（作法フックが回し切ったかを確かめる）")
     run.set_defaults(func=cmd_run)
 

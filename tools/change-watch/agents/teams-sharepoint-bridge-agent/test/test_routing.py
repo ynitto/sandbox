@@ -150,6 +150,64 @@ class RoutingTest(unittest.TestCase):
         self.write(text="#scratch これは振れない")
         self.assertEqual(self.dry()["route"]["target"], "auto")
 
+    def test_machine_allowlist(self):
+        self.use_hub_file()
+        self.config["targets"]["app"] = {"dir": str(self.app), "mode": "result"}
+        route = {"target": "app", "machine": "review", "team_id": "t", "channel_id": "ch-general"}
+        self.config["teams_machines"] = {"audit": route}
+        self.write("確認", machine="unknown", dir=str(self.ops))
+        cmd = self.dry()["command"]
+        self.assertEqual(cmd[cmd.index("--to") + 1], str(self.app))
+        self.assertEqual(cmd[cmd.index("--machine") + 1], "review")
+        self.assertIn("--machine-only", cmd)
+        self.config["teams_machines"]["fix"] = dict(route, machine="fix")
+        self.write("【fix】確認")
+        self.assertEqual(self.dry()["route"]["machine"], "fix")
+        self.write("確認", target="audit")
+        self.assertEqual(self.dry()["route"]["machine"], "review")
+
+        def rejected(text, **extra):
+            self.write(text, **extra)
+            code, _, err = call(bridge, "submit", "--path", str(self.path), "--targets", str(self.targets),
+                                "--ledger", str(self.ledger), "--dry-run")
+            self.assertEqual(code, 2, err)
+
+        rejected("障害のマニュアル")
+        rejected("#docs 確認")
+        rejected("#audit 確認", channel_id="other")
+        rejected("#audit 確認", team_id="other")
+        rejected("#audit 確認", target="fix")
+        rejected("#audit/other 確認")
+        route["machine"] = "../escape"
+        rejected("#audit 確認")
+        route["machine"] = "review"
+        self.config["targets"]["app"]["steps"] = False
+        rejected("#audit 確認")
+        self.config["targets"]["app"] = {"dir": str(self.hub), "mode": "result"}
+        rejected("#audit 確認")
+        self.config["teams_machines"] = {}
+        rejected("#docs 確認")
+
+    def test_machine_recovery_matches_original_route_and_request(self):
+        self.use_hub_file()
+        self.config["targets"]["app"] = {"dir": str(self.app), "mode": "result"}
+        self.config["teams_machines"] = {
+            "audit": {"target": "app", "machine": "review", "team_id": "t", "channel_id": "ch-general"}}
+        self.write("#audit 確認")
+        args = ["submit", "--require-machines", "--path", str(self.path), "--targets", str(self.targets),
+                "--ledger", str(self.ledger), "--jobs-py", str(JOBS_PY)]
+        code, out, err = call(bridge, *args)
+        self.assertEqual(code, 0, err)
+        self.ledger.unlink()
+        self.write("#audit 別の内容")
+        self.assertEqual(call(bridge, *args)[0], 2)
+        self.assertFalse(self.ledger.exists())
+        self.write("#audit 確認")
+        self.assertEqual(json.loads(call(bridge, *args)[1])["job"], json.loads(out)["job"])
+        del self.config["teams_machines"]
+        self.write("#docs 旧経路には送らない")
+        self.assertEqual(call(bridge, *args)[0], 2)
+
     def test_end_to_end_through_hub(self):
         self.use_hub_file()
         self.write(text="先月の障害の再発防止策を手順書にまとめて")   # 障害・手順書 → 同点で ops と docs

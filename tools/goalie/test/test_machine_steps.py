@@ -216,6 +216,24 @@ class MachineStepsTest(unittest.TestCase):
     def result(self, job_id: str) -> str:
         return (self.box / "results" / f"{job_id}.md").read_text(encoding="utf-8")
 
+    def test_machine_only_rejects_fallback_and_external_tool_selection(self):
+        args = ["run", "--dir", str(self.hub), "--prompt", "ツールを指定", "--machine-only", "--no-wait"]
+        self.assertEqual(call(*args, "--machine", "linear")[0], job.EXIT_USAGE)
+        self.assertEqual(call(*args, "--to", "app")[0], job.EXIT_USAGE)
+        args += ["--to", str(self.dest), "--machine", "linear"]
+        with patch("tool_directives.resolve", side_effect=AssertionError("依頼本文をツール指示に使った")):
+            code, out, err = call(*args)
+        self.assertEqual(code, 0, err)
+        job_id = out.strip()
+        config = job.load_targets(self.box)
+        config["targets"]["app"]["steps"] = False
+        job.save_targets(self.box, config)
+        self.assertEqual(call(*args)[0], job.EXIT_USAGE)
+        self.assertEqual(call("next", "--dir", str(self.hub))[0], 0)
+        self.assertEqual(self.state(job_id)["machine"]["stopped"]["reason"], "machine-target")
+        with self.assertRaisesRegex(ValueError, "終端"):
+            job.finish(self.box, job_id, "ok", "完了")
+
     def test_next_state_is_not_run_from_a_skill_place_inside_a_target(self):
         """スキルの置き場（agent_home）が登録した作業先の中なら、リンクが無くても next_state.py を動かさない。"""
         workflow = self.machine("linear", LINEAR)
@@ -1039,7 +1057,7 @@ transitions:
         if not found or check_gate.exe_nature(Path(found).resolve()) != "binary":
             self.skipTest("バイナリの true コマンドが無い")
         path = self.bin_dir() / name
-        shutil.copy2(Path(found).resolve(), path)
+        shutil.copyfile(Path(found).resolve(), path)   # macOS のシステム専用属性を写さない
         path.chmod(0o755)
         return path
 
