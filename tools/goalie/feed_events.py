@@ -1111,9 +1111,10 @@ def current(event: dict, verdicts: dict, event_id: str, pinned: str) -> dict | N
 
 def go(hub: Path, g, roots: list[Path], event_id: str, event: dict, members: list[dict], scanned: dict,
        card: dict, now: dt.datetime) -> str:
-    """「おすすめで進める」。表示した文だけで提案を作り、その場で承認まで済ませる（同じことを 2 回聞かない）。
+    """「おすすめで進める」。表示した文だけで提案を作る。
 
-    外部への送信は、仕事の中でこれまでどおり別に承認を求める。"""
+    共有の出来事で返信下書きが無いときだけ、その場で承認まで済ませる。非共有または下書きがあるときは
+    提案を pending のまま残し、既存の提案判定に委ねる。外部への送信は、仕事の中でこれまでどおり別に承認を求める。"""
     reason = policy_ready(hub, g, roots)
     if reason:
         event["propose"] = {"status": FAILED, "reason": reason}
@@ -1125,17 +1126,18 @@ def go(hub: Path, g, roots: list[Path], event_id: str, event: dict, members: lis
     if event.get("direction") == DIRECTIONS["reply"]:
         event["propose"]["reply_key"] = post_store.reply_key({m["identity"]: m["content_hash"] for m in members})
     queue = g.discovery.index_dir(hub) / "proposals"
+    approve = event.get("visibility") == "public" and not card.get("draft")
     try:
         pid = enqueue_proposal(hub, g, roots, event_id, event, members, feed_cards.proposal_of(card), now)
         row, digest = g.read_sync_proposal(queue / f"{pid}.json")
-        answer = type("Answer", (), {"fields": {"decision": "承認", "decision_reason": "「今日」でおすすめを選んだ"}})()
-        if row["status"] == "pending":
+        if approve and row["status"] == "pending":
+            answer = type("Answer", (), {"fields": {"decision": "承認", "decision_reason": "「今日」でおすすめを選んだ"}})()
             ob.decide(hub, g, queue, row, digest, answer)
     except (OSError, ValueError) as exc:
         event["propose"] = {"status": FAILED, "reason": str(exc)}
         return f"おすすめを仕事にできません（{exc}）"
     event["propose"]["proposal_id"] = pid
-    return f"おすすめで進める（{pid}）"
+    return f"おすすめで進める（{pid}）" if approve else f"提案を作った（{pid}）。承認は別に確認する"
 
 
 def take_choices(hub: Path, g, roots: list[Path], events: dict, members, scanned: dict, verdicts: dict,
@@ -1150,7 +1152,8 @@ def take_choices(hub: Path, g, roots: list[Path], events: dict, members, scanned
             continue
         pinned = pin(event, scanned)
         card = (current(event, verdicts, event_id, pinned) or {}).get("card")
-        if row.get("version") != feed_cards.version(event_id, pinned, card) or event.get("card_done") == row["version"]:
+        visibility = event.get("visibility") or "private"
+        if row.get("version") != feed_cards.version(event_id, pinned, card, visibility) or event.get("card_done") == row["version"]:
             continue
         if choice == "go":
             if not card or any(ident not in scanned for ident in event["identities"]):
@@ -1182,22 +1185,30 @@ def write_cards(hub: Path, base: Path, events: dict, members, scanned: dict, ver
         pinned = pin(event, scanned)
         verdict = current(event, verdicts, event_id, pinned)
         card = verdict.get("card") if verdict else None
-        shown = feed_cards.version(event_id, pinned, card)
+        visibility = event.get("visibility") or "private"
+        shown = feed_cards.version(event_id, pinned, card, visibility)
         if event.get("card_done") == shown:
             continue
         created = parse_time(event.get("created", "")) or now
         due = min((item["due_at"][:10] for item in rows if is_open(item) and due_soon(item, today)), default="")
         strong = event.get("triage_rule", {}).get("rule_id") == "strong"
         late = (now - created).total_seconds() >= feed_cards.WAIT_HOURS * 3600
-        if card or (strong and due and (verdict or late or not post_store.allowed(hub, event, *rows))):
+        ready = bool(verdict or late or not post_store.allowed(hub, event, *rows))
+        floor = (not card) and bool(verdict) and (strong or bool(due) or bool(verdict.get("next")))
+        held = (not card) and (not verdict) and (strong or bool(due)) and ready   # 整理できなかった強い信号・近い期限
+        if card or floor or held:
             event.setdefault("card_shown_at", stamp(now))
             shown_card = {key: value for key, value in card.items() if key != "sources"} if card else {}
             if event["propose"].get("status") == FAILED:
                 shown_card["problem"] = ob.safe(event["propose"].get("reason", ""))
-            cards.append({**shown_card, "event": event_id, "version": shown, "title": title_of(rows), "due": due,
-                          "created": event.get("created", ""), "identities": list(event["identities"]),
-                          "sources": feed_cards.links(base, card, scanned) if card else [source_link(base, rows[0])],
-                          "note": event["note"].removesuffix(".md") if event["note"] else ""})
+            row = {**shown_card, "event": event_id, "version": shown, "title": title_of(rows), "due": due,
+                   "created": event.get("created", ""), "identities": list(event["identities"]),
+                   "sources": feed_cards.links(base, card, scanned) if card else [source_link(base, rows[0])],
+                   "note": event["note"].removesuffix(".md") if event["note"] else "",
+                   "visibility": visibility}
+            if floor:
+                row["floor"] = True
+            cards.append(row)
         elif event["note"]:
             continue   # ノートのあるものは「全件」で見られる
         elif (now - created).days <= feed_cards.LIST_DAYS:

@@ -159,9 +159,9 @@ def valid(card) -> bool:
 
 # ---------------------------------------------------------------- 「今日」に出す控え
 
-def version(event_id: str, pinned: str, card: dict | None) -> str:
+def version(event_id: str, pinned: str, card: dict | None, visibility: str) -> str:
     import feed_events as fe
-    return fe.sha(json.dumps([event_id, pinned, card], ensure_ascii=False, sort_keys=True))
+    return fe.sha(json.dumps([event_id, pinned, card, visibility], ensure_ascii=False, sort_keys=True))
 
 
 def links(base: Path, card: dict, scanned: dict) -> list[str]:
