@@ -297,6 +297,7 @@ Wiki（wiki-use の `atom/`・`topic/`）の整理と、長期記憶（ltm-use �
 | `ui_approve` | `true` | ノートのボタンで確認・OK する |
 | `copilot_dispatch` | `false` | OK した依頼を Copilot へ送る。**送るには `true` にする** |
 | `max_unacted_offers` | `5` | 未対応の候補がこの数に達したら新しい候補を作らない（`0` で上限なし） |
+| `show_limit` | `5` | 「決めること」などで一度に出す件数（1〜20） |
 | `max_batches_per_day` | `8`（ウィザードは書かない） | 1 日に依頼する候補作りの回数（1〜48） |
 | `schedule.today_pilot` | 15 分ごと（ウィザードは書かない） | 新しい候補作りをモデルに依頼する間隔 |
 

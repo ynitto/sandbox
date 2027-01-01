@@ -11,8 +11,8 @@
 - 正本は台帳（行ごとに出典の投稿と版を持つ）。ノートは台帳から描く。AI が返すのは「どの行を足す・直すか」だけで、
   出典の無い行、知らないページへの更新、古い投稿による上書きは機械が受け取らない。
 - 共有と非共有は、束・ページ・依頼のどれも分ける。
-- 読んだ投稿は版ごとに残す。失敗した束は後ろへ回し、MAX_ATTEMPTS 回で止めて件数を「今日」に出す。
-- 最初の TRIAL_DAYS 日は 1 日 TRIAL_BUNDLES 束だけ。そのあと過去分を読むのは、本人が始めてから（--start）。
+- 読んだ投稿は版ごとに残す。失敗した束は後ろへ回し、max_attempts 回で止めて件数を「今日」に出す。
+- 最初の trial_days 日は 1 日 trial_bundles 束だけ。そのあと過去分を読むのは、本人が始めてから（--start）。
 """
 from __future__ import annotations
 
@@ -53,14 +53,17 @@ MAX_PAGES = 5                # 1 束に添える既存ページ
 MAX_PAGE_TEXT = 3000
 MAX_LINE, MAX_TITLE, MAX_QUESTION = 200, 40, 80
 MAX_LINES = 12               # 1 操作で返せる行
-QUIET_HOURS = 24             # 会話がこの時間止まってから読む
-BACKLOG_PER_DAY = 6          # 過去分の 1 日の依頼数（goalie.json の knowledge_pages.backlog_per_day）
-NEW_PER_DAY = 24             # 新着の 1 日の依頼数の上限（暴走止め）
-TRIAL_DAYS, TRIAL_BUNDLES = 3, 10
-MAX_ATTEMPTS = 3
+LIMITS = {                   # goalie.json の knowledge_pages で変えられる値（既定, 最小, 最大）
+    "backlog_per_day": (6, 0, 48),      # 過去分の 1 日の依頼数
+    "new_per_day": (24, 0, 96),         # 新着の 1 日の依頼数の上限
+    "quiet_hours": (24, 0, 720),        # 会話がこの時間止まってから読む
+    "trial_days": (3, 0, 30), "trial_bundles": (10, 1, 50),   # お試しの日数と、1 日の束
+    "max_attempts": (3, 1, 10),         # 同じ束の回答が不正だったときに諦める回数
+    "review_days": (7, 0, 365),         # 分け方を見直す間隔。0 で見直さない
+    "keep_days": (30, 1, 365),          # 変更の記録と、戻すための元の版を残す日数
+}
 PENDING_STALE = 24 * 3600
-KEEP_DAYS = 30               # 変更の記録と、戻すための元の版を残す日数
-REVIEW_DAYS, REVIEW_PAGES, LARGE_PAGE = 7, 5, 15
+REVIEW_PAGES, LARGE_PAGE = 5, 15
 COMMON_IDENTIFIER = 8        # これより多くの会話に出る URL・名前は、束ねる手がかりにしない
 ROUTINE = 5                  # 数字だけ違う文を定型の通知とみなす件数。人が書いた「単価は 500 円に変更」を落とさない
 SAME_LINE = 0.6              # 取り消した行と、言い回しだけ違う行とみなす近さ
@@ -79,9 +82,10 @@ IDENTIFIER = re.compile(r"https?://[^\s<>\"'）)」]+|(?<![A-Za-z0-9])[A-Z][A-Z0
 def settings(hub: Path) -> dict:
     data = feed_switch.read_config(hub)
     raw = data.get("knowledge_pages")
-    value = raw.get("backlog_per_day") if isinstance(raw, dict) else None
-    return {"enabled": feed_switch.pages(hub, data),
-            "backlog_per_day": value if type(value) is int and 0 <= value <= 48 else BACKLOG_PER_DAY}
+    raw = raw if isinstance(raw, dict) else {}
+    return {"enabled": feed_switch.pages(hub, data), **{
+        key: raw[key] if type(raw.get(key)) is int and low <= raw[key] <= high else default
+        for key, (default, low, high) in LIMITS.items()}}
 
 
 def _sha(value) -> str:
@@ -230,7 +234,7 @@ def bundles(items: dict[str, dict], unread: set[str]) -> list[list[str]]:
     return [sorted(keys, key=lambda key: (_posted(items[key]), key)) for _, keys in sorted(out.items())]
 
 
-def work_list(hub: Path, ledger: dict, items: dict[str, dict], now: dt.datetime) -> dict:
+def work_list(hub: Path, ledger: dict, items: dict[str, dict], conf: dict, now: dt.datetime) -> dict:
     """読む束（先に読む順）と件数。相づちなどは読まずに済みにする。"""
     private = post_store.allow_private(post_store.read_config(hub))
     live = {key: item for key, item in items.items()
@@ -245,7 +249,7 @@ def work_list(hub: Path, ledger: dict, items: dict[str, dict], now: dt.datetime)
     newest = collections.defaultdict(float)
     for key, item in live.items():
         newest[_unit(key, item)] = max(newest[_unit(key, item)], _posted(item))
-    quiet = now.timestamp() - QUIET_HOURS * 3600
+    quiet = now.timestamp() - conf["quiet_hours"] * 3600
     ready = {key for key in unread if newest[_unit(key, live[key])] <= quiet}
     hot = cited_posts(hub)
     rows, failed = [], 0
@@ -256,7 +260,7 @@ def work_list(hub: Path, ledger: dict, items: dict[str, dict], now: dt.datetime)
                 continue
             part = _fit(part, live)
             failure = ledger["failures"].get(_attempt_key(part, live), {})
-            if failure.get("n", 0) >= MAX_ATTEMPTS:
+            if failure.get("n", 0) >= conf["max_attempts"]:
                 failed += 1
                 continue
             rows.append({"keys": part, "past": part[0] in past, "order": (
@@ -958,12 +962,17 @@ def collect(hub: Path, ledger: dict, items: dict, humans: dict, held: list[str],
     return "invalid" if bad else "applied"
 
 
-def trial(ledger: dict, today: str) -> int:
-    """お試しの何日目か。終わっていれば 0。"""
+def trial(ledger: dict, today: str, conf: dict) -> int:
+    """お試しの何日目か。終わっていれば 0。本人が続きを始めたあとは、日数を増やしても戻らない。"""
     days = ledger["trial"]
-    if len(days) >= TRIAL_DAYS and today not in days:
+    if ledger["started"] or not conf["trial_days"] or len(days) >= conf["trial_days"] and today not in days:
         return 0
     return days.index(today) + 1 if today in days else len(days) + 1
+
+
+def started(ledger: dict, conf: dict) -> bool:
+    """過去分の続きを読んでよいか。お試しを 0 日にしたハブでは、始める操作を待たない。"""
+    return ledger["started"] or not conf["trial_days"]
 
 
 def submit(hub: Path, wiki: Path, ledger: dict, work: dict, humans: dict, conf: dict, now: dt.datetime) -> str:
@@ -973,16 +982,16 @@ def submit(hub: Path, wiki: Path, ledger: dict, work: dict, humans: dict, conf: 
     if ledger["rest"] == today:
         return "rest"
     daily = ledger["daily"].setdefault(today, {"new": 0, "past": 0, "bundles": 0})
-    trying, room = trial(ledger, today), MAX_BUNDLES
+    trying, room = trial(ledger, today, conf), MAX_BUNDLES
     if trying:
-        room = min(room, TRIAL_BUNDLES - daily["bundles"])
+        room = min(room, conf["trial_bundles"] - daily["bundles"])
         if room <= 0:
             return "capped"
-    elif review_due(ledger, now) and submit_review(hub, ledger, work["items"], now):
+    elif review_due(ledger, conf, now) and submit_review(hub, ledger, work["items"], now):
         return "submitted"
-    fresh = [row for row in work["rows"] if not row["past"]] if daily["new"] < NEW_PER_DAY else []
+    fresh = [row for row in work["rows"] if not row["past"]] if daily["new"] < conf["new_per_day"] else []
     past = [row for row in work["rows"] if row["past"]] if (
-        conf["backlog_per_day"] and (trying or ledger["started"] and daily["past"] < conf["backlog_per_day"])) else []
+        conf["backlog_per_day"] and (trying or started(ledger, conf) and daily["past"] < conf["backlog_per_day"])) else []
     rows = fresh or past
     if not rows:
         return "empty" if not work["rows"] else "capped"
@@ -1033,9 +1042,9 @@ def _send(hub: Path, ledger: dict, pending: dict, prompt: str, now: dt.datetime)
 
 # ---------------------------------------------------------------- 週に 1 回の見直し
 
-def review_due(ledger: dict, now: dt.datetime) -> bool:
+def review_due(ledger: dict, conf: dict, now: dt.datetime) -> bool:
     last = _time(ledger["reviewed_at"] or ledger["started_at"])
-    return last is not None and now - last >= dt.timedelta(days=REVIEW_DAYS)
+    return bool(conf["review_days"]) and last is not None and now - last >= dt.timedelta(days=conf["review_days"])
 
 
 def submit_review(hub: Path, ledger: dict, items: dict, now: dt.datetime) -> bool:
@@ -1177,8 +1186,8 @@ def rename_pages(wiki: Path, hub: Path, ledger: dict) -> None:
 
 # ---------------------------------------------------------------- 1 回の実行
 
-def _prune(ledger: dict, now: dt.datetime) -> None:
-    limit = _stamp(now - dt.timedelta(days=KEEP_DAYS))
+def _prune(ledger: dict, conf: dict, now: dt.datetime) -> None:
+    limit = _stamp(now - dt.timedelta(days=conf["keep_days"]))
     for key in ("log", "history"):
         ledger[key] = [row for row in ledger[key] if row["at"] >= limit]
     ledger["failures"] = {key: row for key, row in ledger["failures"].items() if row["at"] >= limit}
@@ -1238,8 +1247,8 @@ def run(hub: Path, now: dt.datetime | None = None) -> dict:
         removed = retract_posts(ledger, items, private_ids)
         humans = human_pages(hub, wiki)
         collected = collect(hub, ledger, items, humans, held, now)
-        _prune(ledger, now)
-        submitted = submit(hub, wiki, ledger, work_list(hub, ledger, items, now), humans, conf, now)
+        _prune(ledger, conf, now)
+        submitted = submit(hub, wiki, ledger, work_list(hub, ledger, items, conf, now), humans, conf, now)
         notes = _finish(hub, vault, wiki, ledger, items, held)
         return {"state": "done", "collected": collected, "submitted": submitted, "removed": removed,
                 "pages": len(ledger["pages"]), "held": len(held), "notes": notes}
@@ -1313,13 +1322,13 @@ def status(hub: Path, now: dt.datetime | None = None) -> tuple[str, str]:
         return "", ""
     today = now.astimezone().date().isoformat()
     daily = ledger["daily"].get(today, {"new": 0, "past": 0, "bundles": 0})
-    trying = trial(ledger, today)
+    trying = trial(ledger, today, conf)
     left = counts["past_total"] - counts["past_done"]
     if not left:
         detail = ""
     elif trying:
-        detail = f"（お試し {trying} 日目・きょう {daily['bundles']} / {TRIAL_BUNDLES} 束）"
-    elif not ledger["started"]:
+        detail = f"（お試し {trying} 日目・きょう {daily['bundles']} / {conf['trial_bundles']} 束）"
+    elif not started(ledger, conf):
         detail = "（お試しが終わりました。ページを確かめ、`goalie knowledge pages --start` で続きを始めてください）"
     elif not conf["backlog_per_day"]:
         detail = "（停止中）"
@@ -1331,7 +1340,7 @@ def status(hub: Path, now: dt.datetime | None = None) -> tuple[str, str]:
         f"新着は残り {counts['new_left']:,} 件" if counts["new_left"] else "新着は処理済み",
         f"過去分 {counts['past_done']:,} / {counts['past_total']:,} 件{detail}" if counts["past_total"] else "",
         f"最終 {when.strftime('%H:%M' if when.date() == now.date() else '%m/%d %H:%M')}")))
-    warnings = [f"{counts['failed']} 束は {MAX_ATTEMPTS} 回失敗したので止めています"] if counts["failed"] else []
+    warnings = [f"{counts['failed']} 束は {conf['max_attempts']} 回失敗したので止めています"] if counts["failed"] else []
     if now - last > dt.timedelta(hours=kd.STALE_HOURS):
         warnings.append(f"ページの再編が {kd.STALE_HOURS} 時間以上動いていません")
     if ledger["rest"] == today:
@@ -1425,7 +1434,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="goalie knowledge pages", description="集めた投稿を、あとで引けるページに再編する")
     parser.add_argument("--dir", required=True, help="ハブのフォルダ")
     parser.add_argument("--start", action="store_true", help="お試しのあと、過去分を読み始める")
-    parser.add_argument("--history", action="store_true", help=f"直近 {KEEP_DAYS} 日の変更と番号を表示する")
+    parser.add_argument("--history", action="store_true", help="残っている変更と番号を表示する")
     parser.add_argument("--undo", metavar="番号", help="1 回分の変更を元に戻す")
     parser.add_argument("--json", action="store_true", help="JSON で表示")
     args = parser.parse_args(argv)

@@ -74,7 +74,16 @@ def result_version(job):
     return hashlib.sha256((job.job_id + job.version + job.result).encode()).hexdigest()
 
 
+def show_limit(service):
+    """「今日」に一度に出す件数（today_pilot.show_limit）。"""
+    value = service.cfg.get("show_limit", OFFER_LIMIT)
+    if type(value) is not int or not 1 <= value <= 20:
+        raise ValueError("show_limit は 1〜20 で指定してください")
+    return value
+
+
 def render(service, requests=None, *, note=None):
+    shown = show_limit(service)
     cat = service._catalog()
     state = service.state()
     now, evidence = service._current(), service._read_evidence()
@@ -158,9 +167,9 @@ def render(service, requests=None, *, note=None):
     proposals = waiting_proposals(service) if note else []
     decisions = len(cards) + len(offers) + len(proposals)
     if note and decisions:
-        text += ["", f"**決めること {decisions}件**" + (f"（{OFFER_LIMIT}件ずつ表示）" if decisions > OFFER_LIMIT else "")]
-    elif not note and len(offers) > OFFER_LIMIT:
-        text += ["", f"ほか {len(offers)-OFFER_LIMIT} 件（CLIの一覧を参照）"]
+        text += ["", f"**決めること {decisions}件**" + (f"（{shown}件ずつ表示）" if decisions > shown else "")]
+    elif not note and len(offers) > shown:
+        text += ["", f"ほか {len(offers)-shown} 件（CLIの一覧を参照）"]
     limit = service._offer_limit()
     if limit and len(offers) >= limit:
         text += ["", "未対応が上限のため新規候補の生成は停止中"]
@@ -185,7 +194,7 @@ def render(service, requests=None, *, note=None):
     queue = [(card["due"] or "9999", 0, card) for card in cards] + [
         (offer_due(row) or "9999", 1, row) for row in offers] + [("9999", 2, row) for row in proposals]
     queue.sort(key=lambda entry: entry[:2])
-    for _, kind, row in queue[:OFFER_LIMIT]:
+    for _, kind, row in queue[:shown]:
         if kind == 0:
             text += card_lines(row, service.now, buttons=service.cfg.get("ui_approve") is True)
             continue
@@ -214,7 +223,7 @@ def render(service, requests=None, *, note=None):
         # A click buffered while Obsidian is offline cannot manufacture fresh
         # evidence: the button's rendering time is the oldest possible check.
         issued = int(service.now.timestamp()) // 60 * 60
-        for row in needs_check[:OFFER_LIMIT]:
+        for row in needs_check[:shown]:
             ref, version = row["candidate_id"], row["version"]
             text += ["", "### " + candidates._markdown(row["title"])]
             due = [now[key].get("due_at", "")[:10] for key in row["source_ids"]]
@@ -224,16 +233,16 @@ def render(service, requests=None, *, note=None):
             text += source_lines(row, now, allowed_hosts, "元の会話", identify_unlinked=True)
             for outcome, label in (("open", "未対応を確認"), ("replied", "返信済み"), ("done", "対応済み")):
                 text += metadata_button(label, f"today_check_{ref[6:]}", f"{version}:{issued}:{outcome}")
-        if len(needs_check) > OFFER_LIMIT:
-            text += ["", f"ほか {len(needs_check) - OFFER_LIMIT} 件（確認後に次の候補を表示します）"]
+        if len(needs_check) > shown:
+            text += ["", f"ほか {len(needs_check) - shown} 件（確認後に次の候補を表示します）"]
         if active:
             text += ["", "## 受付済みの依頼"]
-        for job in active[:OFFER_LIMIT]:
+        for job in active[:shown]:
             title = (visible_by_id.get(job.candidate_id) or {}).get("title", "元の会話の再確認が必要な依頼" if note else job.job_id)
             text += ["", "### " + candidates._markdown(title)]
             text += metadata_button("取り消す", f"today_cancel_{job.job_id}", job.job_id)
-        if len(active) > OFFER_LIMIT:
-            text += ["", f"ほか {len(active) - OFFER_LIMIT} 件（CLIの一覧を参照）"]
+        if len(active) > shown:
+            text += ["", f"ほか {len(active) - shown} 件（CLIの一覧を参照）"]
     if note and service.cfg.get("ui_approve") is True:
         busy = bool(active or failures or results or alert or line or len(offers) >= OFFER_LIMIT)
         text += review_section(service, note, busy or bool(needs_check or warnings), evidence)

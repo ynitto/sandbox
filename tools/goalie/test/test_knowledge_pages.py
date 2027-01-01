@@ -371,6 +371,35 @@ class PagesTests(unittest.TestCase):
         self.assertTrue(self.ledger()["pending"]["bundles"][0]["past"])
         self.assertIn("過去分 30 / 40 件（きょう 1 回・あと約 1 日）", kp.status(self.ws, now)[0])
 
+    def test_days_and_counts_follow_the_settings(self):
+        for n in range(1, 9):
+            self.post(f"x{n}", "話題" + chr(0x4E00 + n) * 30, day=n)
+        self.post("today", "きょう決めたことを書きます", day=20, hour=8)
+        skip = lambda b, m: [{"op": "skip", "reason": "x"}]  # noqa: E731
+        self.config(knowledge_pages={"trial_days": 1, "trial_bundles": 2, "quiet_hours": 1, "max_attempts": 1})
+        self.run_pages()
+        self.assertIn("きょう 2 / 2 束", kp.status(self.ws, NOW)[0])
+        titles = {item["identity"]: item["title"] for item in posts.scan(self.ws)}
+        read = [titles[key.split("|", 1)[1]] for b in self.ledger()["pending"]["bundles"] for key in b["keys"]]
+        self.assertIn("today", read)                          # 1 時間止まれば読む
+        self.reply(lambda b, m: [{"op": "x"}])
+        self.assertIn("2 束は 1 回失敗", kp.status(self.ws, NOW)[1])
+        later = NOW + dt.timedelta(days=1)
+        self.assertEqual(self.run_pages(later)["submitted"], "capped")   # お試しは 1 日で終わり
+        self.config(knowledge_pages={"trial_days": 0})        # お試しを省けば、始める操作を待たない
+        self.assertEqual(self.run_pages(later)["submitted"], "submitted")
+        self.reply(skip, later)
+        kp.start(self.ws)
+        self.config(knowledge_pages={"trial_days": 30})       # 始めたあとは、お試しに戻らない
+        self.assertNotIn("お試し", kp.status(self.ws, later)[0])
+
+    def test_wrong_settings_fall_back_to_the_defaults(self):
+        self.config(knowledge_pages={"trial_days": -1, "quiet_hours": "24", "max_attempts": True, "keep_days": 999, "review_days": 0})
+        conf = kp.settings(self.ws)
+        self.assertEqual([conf[k] for k in ("trial_days", "quiet_hours", "max_attempts", "keep_days", "review_days")], [3, 24, 3, 30, 0])
+        ledger = self.ledger() | {"started_at": "2026-01-01T00:00:00+09:00"}
+        self.assertFalse(kp.review_due(ledger, conf, NOW))
+
     def test_failed_request_rests_for_the_day_without_counting(self):
         self.post("a", "障害の原因はログの肥大化でした", day=1)
         self.run_pages()

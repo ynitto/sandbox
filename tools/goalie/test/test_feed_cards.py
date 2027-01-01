@@ -233,9 +233,9 @@ class CardTests(unittest.TestCase):
         self.sync(NOW + dt.timedelta(minutes=self.day(days)))
         return fc.load(self.ws)["cards"]
 
-    def handled(self, due):
+    def handled(self, due, **feed):
         """「自分でやる」と答えた、期限つきの 1 件。"""
-        self.prepare()
+        self.prepare(**feed)
         self.post("plan", "t", "山田さん、B 案で進めてよいですか", author="田中", posted=self.at(-30), due_at=due)
         self.sync()
         self.judge({"plan": (CARD | {"sources": ["s0"]}, 4)})
@@ -267,9 +267,9 @@ class CardTests(unittest.TestCase):
         self.post("mine", "t", "返信しました。B 案でお願いします", author="山田", posted=self.at(90))
         self.assertFalse([c for c in self.sync_day(3) if c.get("again")])
 
-    def promise(self, *later, author="佐藤", body="見積りは 22 日までに送ります", kind="owed", due="2026-12-22"):
+    def promise(self, *later, author="佐藤", body="見積りは 22 日までに送ります", kind="owed", due="2026-12-22", **feed):
         import posts_mark as pm
-        self.prepare()
+        self.prepare(**feed)
         self.post("quote", "q", body, author=author, posted=self.at(-30))
         for n, (who, text, minute) in enumerate(later):
             self.post(f"later{n}", "q", text, author=who, posted=self.at(minute))
@@ -315,6 +315,41 @@ class CardTests(unittest.TestCase):
         self.post("nudge", "q", "いかがですか", author="山田", posted=self.at(self.day(4) + 5))
         self.assertFalse([c for c in self.sync_day(5) if "返事を確認" in c.get("ask", "")])
 
+    def test_return_day_and_chase_days_follow_the_settings(self):
+        self.handled("2026-12-23", remind_days=2)
+        self.assertEqual(len(self.sync_day(2)), 1)
+
+    def test_return_can_be_stopped(self):
+        self.handled("2026-12-23", remind_days=0)
+        self.assertEqual([self.sync_day(n) for n in (3, 4)], [[], []])
+
+    def test_chase_days_follow_the_settings(self):
+        self.promise(chase_after_days=3, chase_within_days=5)
+        self.assertEqual([len(self.sync_day(n)) for n in (9, 5, 6)], [0, 0, 1])   # 期限は 3 日後
+
+    def test_chase_can_be_stopped(self):
+        self.promise(chase_within_days=0)
+        self.assertEqual(self.sync_day(4), [])
+
+    def test_wrong_day_settings_are_reported(self):
+        for feed in ({"due_days": -1}, {"remind_days": "1"}, {"remind_days": True}, {"chase_after_days": 0},
+                     {"chase_within_days": 366}, {"chase_after_days": 5, "chase_within_days": 4}):
+            with self.subTest(feed), self.assertRaises(ValueError):
+                fe.settings({"feed": {"events": True, **feed}})
+
+    def test_due_days_decides_what_is_near(self):
+        item = dict(status="open", needs_reply=False, due_at="2026-12-24")
+        event = {"recurrence": ""}
+        self.assertEqual([fe.direction(event, [item], NOW.date(), days) for days in (3, 5)], ["", fe.DIRECTIONS["due"]])
+
+    def test_number_of_cards_follows_the_setting(self):
+        import today_view
+        from types import SimpleNamespace as NS
+        self.assertEqual([today_view.show_limit(NS(cfg=cfg)) for cfg in ({}, {"show_limit": 8})], [5, 8])
+        for wrong in (0, 21, "5", True):
+            with self.assertRaises(ValueError):
+                today_view.show_limit(NS(cfg={"show_limit": wrong}))
+
     def test_follow_ups_share_the_five_card_limit(self):
         import today_view
         self.promise()
@@ -326,6 +361,13 @@ class CardTests(unittest.TestCase):
         page = self.today(self.day(4) + 1)
         self.assertIn("**決めること 7件**（5件ずつ表示）", page)
         self.assertEqual(page.count("**おすすめ**"), today_view.OFFER_LIMIT)
+        path = self.ws / fixtures.CONFIG
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["today_pilot"]["show_limit"] = 2
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        page = self.today(self.day(4) + 2)
+        self.assertIn("**決めること 7件**（2件ずつ表示）", page)
+        self.assertEqual(page.count("**おすすめ**"), 2)
 
     def shelf(self, visibility):
         row = dict(id="x", kind="", locations=[], at="2026-12-01T00:00:00+09:00", summary="移行を B 案で進めてよいか",
