@@ -1733,7 +1733,7 @@ def stuck_causes(box, hub, state, path, meta, busy):
     to = meta.get("to")
     if runner.valid_destination(to) and to != runner.AUTO:
         destination = runner.norm(to or hub)
-        if destination in busy:
+        if busy is None or destination in busy:
             causes.insert(0, "同じ振り先の先行依頼が実行中")
     if runner.engine_choice(box, meta)[2] in ("engine_config_invalid", "ambiguous_target_config"):
         causes.append("エンジンまたは振り先の設定不備")
