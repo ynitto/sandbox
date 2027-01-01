@@ -4,7 +4,7 @@
 
 | フロー | 動作 | ファイル |
 |---|---|---|
-| 往路 | 許可された Teams の新規投稿から SharePoint に依頼 JSON を作る | [組み方](request/flow.md)・[式](request/expressions.md) |
+| 往路 | 対象チャンネルで、既定では運用者本人の Teams 新規投稿から SharePoint に依頼 JSON を作る | [組み方](request/flow.md)・[式](request/expressions.md) |
 | 固定マシンの復路 | SharePoint の結果 JSON を照合し、元投稿へ返信する | [組み方と式](reply/result.md)・[スキーマ](reply/result.schema.json) |
 | GitLab の復路 | GitLab の通知メールから依頼を引き直し、Teams の元の投稿に返信する | [組み方](reply/flow.md)・[式](reply/expressions.md) |
 
