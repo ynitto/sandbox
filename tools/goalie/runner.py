@@ -207,11 +207,12 @@ def meta_line(meta: dict) -> str:
 def submit(box: Path, prompt: str, label: str = "", to: str = "", choices: "dict | None" = None,
            scoped: bool = False, stale_sec: float = JOB_STALE, *, stage: str | None = None,
            stage_approved: bool = False, target_name: str | None = None, machine: str | None = None,
-           job_id=None, directives=None, intake_guard=None, source_ids=None) -> str:
+           job_id=None, directives=None, intake_guard=None, source_ids=None, inputs: "dict | None" = None) -> str:
     """依頼を置く。書きかけを拾われないよう、別の場所に書いてから移す。to があれば、そのフォルダのセッションに振る。
 
     to が auto なら choices（{"default": 名前, "choices": {名前: {dir, description, append}}}）を一緒に置く。
     machine は依頼が指名するステートマシン（作法フックが、回し切ったかを確かめる）。
+    inputs はそのマシンの入力の値（呼び出し側が宣言と照らしてから渡す）。
     """
     ensure_box(box)
     job_id = job_id or new_job_id(label)
@@ -260,6 +261,10 @@ def submit(box: Path, prompt: str, label: str = "", to: str = "", choices: "dict
         meta["machine"] = machine
     if directives:
         prompt = attach_directives(meta, directives, prompt)
+    if inputs is not None:
+        meta["inputs"] = inputs
+        # 受け取る前に 1 通で渡す設定へ変わっても値が失われないよう、本文にも載せる
+        prompt = f"{prompt.rstrip()}\n\n入力:\n\n```json\n{json.dumps(inputs, ensure_ascii=False, indent=2)}\n```"
     if scoped:
         expiry = datetime.now(timezone.utc) + timedelta(seconds=stale_sec)
         set_scope(box, job_id, meta, "route" if meta.get("to") == AUTO else "finish", expiry)
@@ -3750,6 +3755,21 @@ def cmd_run(args: argparse.Namespace) -> int:
     if args.machine and not NAME.match(args.machine):
         print(f"マシン名が不正です: {args.machine}", file=sys.stderr)
         return EXIT_USAGE
+    inputs = None
+    if args.inputs_file:
+        if not args.machine or not to or to == AUTO or steps_config(box, to) is None:
+            print("--inputs-file は --machine と、1 手ずつ渡す登録済みの振り先（--to）と一緒に使います", file=sys.stderr)
+            return EXIT_USAGE
+        import machine_steps
+        try:
+            inputs = read_export_json(Path(args.inputs_file))
+            machine_steps.check_inputs(box, to, args.machine, inputs)
+        except (OSError, ValueError) as error:
+            print(f"入力の JSON を読めません: {error}", file=sys.stderr)
+            return EXIT_USAGE
+        except machine_steps.MachineError as error:
+            print(f"入力を受け付けられません: {error}", file=sys.stderr)
+            return EXIT_USAGE
     directives = []
     if args.to != AUTO and (args.to or (args.name and args.name.startswith("teams-"))):
         import tool_directives
@@ -3768,7 +3788,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     try:
         job_id = submit(box, prompt, args.name, to, choices, scoped=args.scoped, stale_sec=args.stale,
                         stage=args.stage, stage_approved=args.stage_approved, target_name=target_name,
-                        machine=args.machine, directives=directives)
+                        machine=args.machine, directives=directives, inputs=inputs)
     except (OSError, ValueError, OverflowError) as error:
         if not args.scoped:
             raise
@@ -5290,6 +5310,7 @@ def build_parser(prog: "str | None" = None) -> argparse.ArgumentParser:
     run.add_argument("--stage", choices=STAGES, help="依頼の工程 ID")
     run.add_argument("--stage-approved", action="store_true", help="提出者が判断工程の Kiro への入力を承認済み")
     run.add_argument("--machine", help="依頼が指名するステートマシンの名前（作法フックが回し切ったかを確かめる）")
+    run.add_argument("--inputs-file", help="--machine の入力の値を書いた JSON（{\"キー\": \"値\"}）。宣言に合わなければ受け付けない")
     run.set_defaults(func=cmd_run)
 
     def waiting(p: argparse.ArgumentParser) -> None:
