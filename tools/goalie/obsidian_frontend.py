@@ -453,7 +453,7 @@ def create(path, fields, body):
 
 
 def replace_section(body, heading, text):
-    """本文の「## 見出し」の節を text に差し替える。無ければ「## 経過」の前（無ければ末尾）に足す。"""
+    """本文の「## 見出し」の節を text に差し替える。無ければ「## 投稿」か「## 経過」の前（どちらも無ければ末尾）に足す。"""
     marker, block = f"## {heading}\n", f"## {heading}\n\n{text.strip()}\n\n"
     padded = "\n" + body
     start = padded.find("\n" + marker)
@@ -461,7 +461,8 @@ def replace_section(body, heading, text):
         end = padded.find("\n## ", start + 1 + len(marker))
         end = len(padded) if end < 0 else end + 1
         return (padded[:start + 1] + block + padded[end:])[1:]
-    at = padded.find("\n## 経過\n")
+    at = padded.find("\n## 投稿\n")
+    at = at if at >= 0 else padded.find("\n## 経過\n")
     if at >= 0:
         return (padded[:at + 1] + block + padded[at + 1:])[1:]
     return body.rstrip("\n") + "\n\n" + block

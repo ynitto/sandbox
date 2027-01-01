@@ -307,6 +307,16 @@ def used_pages(hub: Path) -> collections.Counter:
                                for ref in (row.get("card") or {}).get("sources", []) if ref.get("page"))
 
 
+def usage(hub: Path) -> dict:
+    """いまあるページの数と、そのうちカードの根拠になった数。"""
+    try:
+        names = {Path(page["file"]).name for page in load_ledger(hub)["pages"].values()} \
+            if layout.at(hub, LEDGER).is_file() else set()
+        return {"total": len(names), "used": len(names & used_pages(hub).keys())}
+    except (OSError, ValueError, KeyError, TypeError, layout.Migrating):
+        return {"total": 0, "used": 0}
+
+
 # ---------------------------------------------------------------- 添える既存ページ
 
 def human_pages(hub: Path, wiki: Path) -> dict[str, dict]:

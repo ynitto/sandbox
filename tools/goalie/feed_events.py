@@ -232,6 +232,7 @@ def theirs(item: dict) -> bool:
     return item.get("follow_up") in ("waiting", "owed") and item.get("assignee") != "self"
 
 
+WAITING = "相手の回答待ち"
 NOTICE_RULES = ("gitlab", "jira", "system")   # 同じ鍵で何度も来る通知（集約マークダウンの任意の属性 thread_rule）
 
 
@@ -251,7 +252,7 @@ def direction(event: dict, members: list[dict], today: dt.date, due_days: int = 
     if any(item.get("follow_up") == "promised" for item in live):
         return "約束を確認"
     if live and max(live, key=item_time).get("follow_up") in ("waiting", "owed"):
-        return "相手の回答待ち"
+        return WAITING
     if any(item["needs_reply"] for item in live):
         return DIRECTIONS["reply"]
     return ""
@@ -1220,6 +1221,24 @@ def go(hub: Path, g, roots: list[Path], event_id: str, event: dict, members: lis
     return f"おすすめで進める（{pid}）" if approve else f"提案を作った（{pid}）。承認は別に確認する"
 
 
+def settle_answers(hub: Path, g, events: dict) -> None:
+    """カードから作った提案の採否を、答えの記録に写す。提案の記録は保持日数で消えるため、決まった時点で残す。"""
+    queue = g.discovery.index_dir(hub) / "proposals"
+    for event in events.values():
+        for answer in event.get("answers") or []:
+            if not isinstance(answer, dict) or not answer.get("proposal") or answer.get("outcome"):
+                continue
+            try:
+                row, _ = g.read_sync_proposal(queue / f"{answer['proposal']}.json")
+            except (OSError, ValueError):
+                continue
+            if row["status"] != "pending":
+                answer["outcome"] = row["status"]
+            if row["status"] == "rejected":
+                reason = row["decision"].get("reason") if isinstance(row.get("decision"), dict) else ""
+                answer["note"] = ob.safe(str(reason or "")).replace("\n", " ").strip()[:MAX_NOTE]
+
+
 def take_choices(hub: Path, g, roots: list[Path], events: dict, members, scanned: dict, verdicts: dict,
                  logs: dict, now: dt.datetime, options: dict) -> tuple[list[Path], set[str]]:
     """「今日」で押された答えを取り込む。表示した版と今の版が違えば何もしない。戻り値は（処理したファイル, 見送る出来事）。"""
@@ -1257,7 +1276,8 @@ def take_choices(hub: Path, g, roots: list[Path], events: dict, members, scanned
             mark_follow(event, row["version"], choice)
             # カードの無い会話を、答えた直後に代替表示で戻さない。
             mark_follow(event, feed_cards.version(event_id, pinned, None, visibility), choice)
-        feed_cards.record(event, card, choice, stamp(now))
+        feed_cards.record(event, card, choice, stamp(now),
+                          proposal=event["propose"].get("proposal_id", "") if choice == "go" else "")
         if line:
             logs.setdefault(event_id, []).append(line)
     return used, skipped
@@ -1278,6 +1298,12 @@ def card_row(base: Path, event_id: str, event: dict, rows: list[dict], scanned: 
             "sources": feed_cards.links(base, card, scanned) if card else [source_link(base, rows[0])],
             "note": event["note"].removesuffix(".md") if event["note"] else "",
             "visibility": event.get("visibility") or "private"}
+
+
+def card_section(base: Path, event_id: str, event: dict, rows: list[dict], scanned: dict, card: dict, again: str) -> str:
+    """出来事ノートの「## 判断の材料」。非共有のカードは「今日」に中身を出さないので、ここで読めるようにする。"""
+    import today_view
+    return "\n".join(today_view.card_body(card_row(base, event_id, event, rows, scanned, card, "", "", again)))
 
 
 def write_cards(hub: Path, base: Path, events: dict, members, scanned: dict, verdicts: dict, now: dt.datetime,
@@ -1309,12 +1335,15 @@ def write_cards(hub: Path, base: Path, events: dict, members, scanned: dict, ver
         strong = event.get("triage_rule", {}).get("rule_id") == "strong"
         late = (now - created).total_seconds() >= feed_cards.WAIT_HOURS * 3600
         ready = bool(verdict or late or not post_store.allowed(hub, event, *rows))
-        floor = (not card) and bool(verdict) and (strong or bool(due) or bool(verdict.get("next")))
-        held = (not card) and (not verdict) and (strong or bool(due)) and ready   # 整理できなかった強い信号・近い期限
+        # 相手の返事や約束を待つだけの間は本人の番でない。「相手待ち」に並び、期限を過ぎたら follow が聞く。
+        mine = event["direction"] != WAITING and (strong or bool(due))
+        floor = (not card) and bool(verdict) and (mine or bool(verdict.get("next")))
+        held = (not card) and (not verdict) and mine and ready   # 整理できなかった強い信号・近い期限
         if card or floor or held:
-            event.setdefault("card_shown_at", stamp(now))
-            if card and feed_cards.uses_past(card):
-                event["card_used_past"] = True
+            if card:   # 計測は、問いのそろったカードだけを数える
+                event.setdefault("card_shown_at", stamp(now))
+                if feed_cards.uses_past(card):
+                    event["card_used_past"] = True
             row = card_row(base, event_id, event, rows, scanned, card, shown, due)
             if floor:
                 row["floor"] = True
@@ -1407,6 +1436,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
     import feed_triage
     verdicts = feed_triage.judged(hub)
     used, skipped = take_choices(hub, g, roots, events, members, scanned, verdicts, logs, now, options)
+    settle_answers(hub, g, events)
     list_path = base / feed_cards.LIST_NOTE
     picked = set()
     try:
@@ -1699,8 +1729,16 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         layer = state["strata"].get(fields["triage_audit_stratum"], {})
         fields.update(triage_audit=event_id in selected, triage_extracted=layer.get("extracted", 0),
                       triage_unreviewed=layer.get("unreviewed", 0), triage_severe=layer.get("severe", 0))
-        if note.update(fields, "。".join(logs.pop(event_id, [])),
-                       sections={"投稿": posts_section(base, posts)} if complete else None):
+        sections = {"投稿": posts_section(base, posts)} if complete else {}
+        readable = complete and isinstance(note, ob.Note)
+        again = following(event_id, events[event_id]) if readable else None
+        card = (again["card"] if again else ai_card(event_id, events[event_id])) if readable else None
+        if card:
+            sections = {feed_cards.SECTION: card_section(base, event_id, events[event_id], members(events[event_id]),
+                                                         scanned, card, (again or {}).get("again", "")), **sections}
+        elif readable and f"\n## {feed_cards.SECTION}\n" in note.body:
+            sections[feed_cards.SECTION] = "いま決めることはありません。"
+        if note.update(fields, "。".join(logs.pop(event_id, [])), sections=sections):
             events[event_id].pop("rule_requests", None)
     for event in events.values():
         event.pop("changed", None)
@@ -1798,8 +1836,11 @@ def stats(hub: Path, now: dt.datetime | None = None, days: int = STATS_DAYS) -> 
     - 選択率: 期間内に作った出来事のうち、提案を作る・見送る・放置の割合（方向性あり・なし別）
     - 重複: 同じ内容（本文のハッシュ）の項目が別々の出来事になった数
     - 承認率: 期間内にフィードから入った提案の承認・却下・判定待ち
+    - 判断カード: 問いのそろったカードだけ。「おすすめどおり」は最初の答えで数え、あとで却下した提案は含めない
+    - 再編したページ: いまあるページのうち、カードの根拠に使われた数（検索での利用は記録が無い）
     """
     import discovery
+    import knowledge_pages
     now = now or dt.datetime.now().astimezone()
     since = now - dt.timedelta(days=days)
     state = load(Path(hub))
@@ -1861,8 +1902,11 @@ def stats(hub: Path, now: dt.datetime | None = None, days: int = STATS_DAYS) -> 
     shown = [e for e in state["events"].values() if e.get("card_shown_at") and parse_time(e["card_shown_at"]) >= since]
     cards = {"shown": len(shown), "skipped": sum(e.get("card_choice") == "skip" for e in shown),
              "same_day": sum(str(e.get("card_at", ""))[:10] == e["card_shown_at"][:10] for e in shown)}
+    first = [e["answers"][0] for e in shown if e.get("answers")]
+    cards.update(used_past=sum(e.get("card_used_past") is True for e in shown), answered=len(first),
+                 followed=sum(a.get("choice") == "go" and a.get("outcome") != "rejected" for a in first))
     median = _median(latency)
-    return {"days": days, "since": stamp(since), "events": len(recent),
+    return {"pages": knowledge_pages.usage(Path(hub)), "days": days, "since": stamp(since), "events": len(recent),
             "latency_median_sec": median, "latency_max_sec": max(latency) if latency else None,
             "selection": groups, "duplicates": duplicates, "proposals": decisions, "volume": volume, "cards": cards}
 
@@ -1903,7 +1947,10 @@ def describe_stats(data: dict) -> str:
                f"（承認率 {_percent(p['approved'], p['approved'] + p['rejected'])}）")
     c = data.get("cards") or {"shown": 0, "same_day": 0, "skipped": 0}
     out.append(f"- 判断カード: {c['shown']} 件。出した日に答えた {_percent(c['same_day'], c['shown'])}・"
-               f"判断不要 {_percent(c['skipped'], c['shown'])}")
+               f"判断不要 {_percent(c['skipped'], c['shown'])}・おすすめどおり {_percent(c.get('followed', 0), c.get('answered', 0))}・"
+               f"過去の材料を使った {_percent(c.get('used_past', 0), c['shown'])}")
+    pages = data.get("pages") or {"total": 0, "used": 0}
+    out.append(f"- 再編したページ: {pages['total']} 枚。カードで使った {_percent(pages['used'], pages['total'])}")
     v = data.get("volume") or {}
     out.append(f"- 直近 14 日の未完了: {v.get('open_14d', 0)} 件（推定 L4 {v.get('l4', 0)}・L3 {v.get('l3', 0)}・"
                f"L2 {v.get('l2', 0)}・L1 以下 {v.get('low', 0)}）")

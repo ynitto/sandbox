@@ -143,7 +143,7 @@ class CardTests(unittest.TestCase):
         self.click("判断不要", 83)
         self.assertEqual(self.event("plan")["status"], fe.DISMISSED)
         self.assertEqual(fe.stats(self.ws, NOW + dt.timedelta(hours=2))["cards"],
-                         {"shown": 1, "same_day": 1, "skipped": 1})
+                         {"shown": 1, "same_day": 1, "skipped": 1, "used_past": 0, "answered": 1, "followed": 0})
 
     def test_answer_to_an_older_card_is_ignored(self):
         self.scene()
@@ -276,7 +276,7 @@ class CardTests(unittest.TestCase):
         self.today(self.day(6) + 1)
         self.click("自分でやる", self.day(6) + 2)
         self.assertEqual(self.sync_day(7), [])
-        self.assertEqual(fe.stats(self.ws, NOW + dt.timedelta(days=7))["cards"], {"shown": 1, "same_day": 1, "skipped": 0})
+        self.assertEqual(fe.stats(self.ws, NOW + dt.timedelta(days=7))["cards"], {"shown": 1, "same_day": 1, "skipped": 0, "used_past": 0, "answered": 1, "followed": 0})
 
     def test_self_answer_does_not_come_back_without_reason(self):
         self.handled("2026-12-20")                          # 前日に答えた
@@ -380,6 +380,57 @@ class CardTests(unittest.TestCase):
         for wrong in (0, 21, "5", True):
             with self.assertRaises(ValueError):
                 today_view.show_limit(NS(cfg={"show_limit": wrong}))
+
+    def test_waiting_for_others_is_not_a_decision_before_the_deadline(self):
+        self.promise()
+        self.judge({})                                      # AI はカード不要と答えた
+        self.assertEqual(self.sync_day(1), [])              # 相手の番。「相手待ち」に並ぶ
+        self.assertEqual(self.event("quote")["direction"], fe.WAITING)
+        self.assertEqual(len(self.asked(4)), 1)
+
+    def test_private_card_can_be_read_in_its_note(self):
+        self.prepare()
+        private = self.open_private()
+        fixtures.post_file(private, "plan.md", id="plan", body="山田さん、B 案で進めてよいですか",
+                           author="田中", posted_at=self.at(-30), thread_id="t", title="plan")
+        self.sync()
+        self.judge({"plan": ({**CARD, "draft": "## 経過\nB 案でお願いします", "sources": ["s0"]}, 4)})
+        body = ob.Note(self.events()[0]).body
+        section = body.split("\n## 判断の材料\n", 1)[1].split("\n## ", 1)[0]
+        for part in (CARD["ask"], CARD["background"], CARD["recommend"], CARD["why"], CARD["unknown"], "B 案でお願いします"):
+            self.assertIn(part, section)
+        self.assertLess(body.index("## 判断の材料"), body.index("## 投稿"))
+        self.assertNotIn(CARD["ask"], self.today())
+        self.sync(NOW + dt.timedelta(minutes=5))
+        self.assertEqual(ob.Note(self.events()[0]).body.count("## 判断の材料"), 1)
+        # 続報で問いが古くなれば、前の問いを残さない。
+        fixtures.post_file(private, "more.md", id="more", body="C 案も出ました", author="田中",
+                           posted_at=self.at(6), thread_id="t", title="more")
+        self.sync(NOW + dt.timedelta(minutes=7))
+        body = ob.Note(self.events()[0]).body
+        self.assertNotIn(CARD["ask"], body)
+        self.assertIn("いま決めることはありません。", body)
+
+    def test_answer_waits_for_the_proposal_and_keeps_its_rejection(self):
+        import goalie
+        self.scene()
+        self.judge({"plan": (CARD, 4)})
+        self.today()
+        self.click("提案を作る（承認は別に確認）")
+        scanned = {item["identity"]: item for item in posts.scan(self.ws)}
+        answers = lambda: fc.judgments(self.ws, fe.load(self.ws)["events"], scanned)["answers"]  # noqa: E731
+        self.assertEqual(answers(), [])                     # 提案を作っただけでは、答えが決まっていない
+        queue = self.ws / ".goalie/discovery/proposals"
+        [path] = queue.glob("pf*.json")
+        row, digest = goalie.read_sync_proposal(path)
+        note = type("Answer", (), {"fields": {"decision": "却下", "decision_reason": "費用の内訳が先"}})()
+        ob.decide(self.ws, goalie, queue, row, digest, note)
+        self.assertEqual(ob.read(path)["status"], "rejected")
+        self.sync(NOW + dt.timedelta(minutes=5))
+        [answer] = answers()
+        self.assertIn("「おすすめを却下: 費用の内訳が先」と答えました", answer["said"])
+        cards = fe.stats(self.ws, NOW + dt.timedelta(hours=1))["cards"]
+        self.assertEqual((cards["answered"], cards["followed"]), (1, 0))
 
     def test_follow_ups_share_the_five_card_limit(self):
         import today_view
@@ -560,7 +611,7 @@ class CardTests(unittest.TestCase):
         ob.save(path, data)
         page = self.today()
         self.assertIn("非共有の出来事を確認", page)
-        self.assertIn("非共有のため詳細は元の会話で確認", page)
+        self.assertIn("問いとおすすめは出来事のノートで確認", page)
         self.assertIn("出来事を開く", page)
         self.assertIn("提案を作る（承認は別に確認）", page)
         self.assertNotIn("PRIVATE-", page)
@@ -635,7 +686,7 @@ class CardTests(unittest.TestCase):
         data["cards"][0].pop("visibility", None)
         ob.save(path, data)
         page = self.today()
-        self.assertIn("非共有のため詳細は元の会話で確認", page)
+        self.assertIn("問いとおすすめは出来事のノートで確認", page)
         self.assertIn("提案を作る（承認は別に確認）", page)
         for hidden in (CARD["background"], CARD["recommend"], CARD["why"], CARD["unknown"], "**背景**"):
             self.assertNotIn(hidden, page)

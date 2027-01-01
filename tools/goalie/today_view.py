@@ -242,7 +242,7 @@ def render(service, requests=None, *, note=None):
         if len(active) > shown:
             text += ["", f"ほか {len(active) - shown} 件（CLIの一覧を参照）"]
     if note and service.cfg.get("ui_approve") is True:
-        busy = bool(active or failures or results or alert or line or len(offers) >= OFFER_LIMIT)
+        busy = bool(active or failures or results or alert or line or decisions >= shown)
         text += review_section(service, note, busy or bool(needs_check or warnings), evidence)
     return "\n".join(text).rstrip() + "\n"
 
@@ -334,11 +334,32 @@ def due_label(due, today):
                                        f"期限切れ（{due[5:].replace('-', '/')}）")
 
 
+def _plain(value):
+    return candidates._markdown(" ".join(value.split()))
+
+
+def card_details(card):
+    """背景・おすすめ・前回の判断・不明な点・出典・下書き。"""
+    lines = ["**背景**　" + _plain(card["background"]), "",
+             "**おすすめ**　" + _plain(card["recommend"]) + "（" + _plain(card["why"]) + "）"]
+    if card.get("precedent"):
+        lines += ["", "**前回の判断**　" + _plain(card["precedent"])]
+    if card["unknown"]:
+        lines += ["", "**不明な点**　" + _plain(card["unknown"])]
+    lines += ["", "出典 " + " ・ ".join(card["sources"][:5])]
+    if card["draft"]:
+        lines += ["", "> [!quote]- 返信の下書き", *("> " + line for line in fence(card["draft"]).split("\n"))]
+    return lines
+
+
+def card_body(card):
+    """出来事ノートに写すカードの中身（ボタンなし）。"""
+    return ["### " + _plain(card["ask"]), "", *([_plain(card["again"]), ""] if card.get("again") else []), *card_details(card)]
+
+
 def card_lines(card, now, *, buttons, folder="agent"):
     """判断カード 1 枚。文は投稿と AI の回答なので、書式とボタンとして解釈されない形にする。"""
-    def plain(value):
-        return candidates._markdown(" ".join(value.split()))
-
+    plain = _plain
     due = "　" + due_label(card["due"], now.astimezone().date()) if card["due"] else ""
     sources = " ・ ".join(card["sources"][:5])
     private = card.get("visibility") != "public"
@@ -346,7 +367,8 @@ def card_lines(card, now, *, buttons, folder="agent"):
     # 表示には定型文のみ。生成した出来事ノートへの不透明な参照は確認できる形だけ使う。
     if private:
         lines = ["", "### 非共有の出来事を確認", "",
-                 "非共有のため詳細は元の会話で確認してください。"]
+                 "非共有のため、問いとおすすめは出来事のノートで確認してください。" if card.get("ask")
+                 else "非共有のため詳細は元の会話で確認してください。"]
         event = card.get("event", "")
         path = card.get("note", "")
         if (re.fullmatch(r"fe-[0-9a-f]{24}", event)
@@ -365,15 +387,7 @@ def card_lines(card, now, *, buttons, folder="agent"):
     elif card.get("floor"):
         lines += ["判断カードはありませんが、残す条件に当たるため表示しています。", "", "出典 " + sources]
     elif card.get("ask"):
-        lines += ["**背景**　" + plain(card["background"]), "",
-                  "**おすすめ**　" + plain(card["recommend"]) + "（" + plain(card["why"]) + "）"]
-        if card.get("precedent"):
-            lines += ["", "**前回の判断**　" + plain(card["precedent"])]
-        if card["unknown"]:
-            lines += ["", "**不明な点**　" + plain(card["unknown"])]
-        lines += ["", "出典 " + sources]
-        if card["draft"]:
-            lines += ["", "> [!quote]- 返信の下書き", *("> " + line for line in fence(card["draft"]).split("\n"))]
+        lines += card_details(card)
     else:
         lines += ["判断カードはありません。元の会話を見てください。", "", "出典 " + sources]
     if card.get("problem"):
