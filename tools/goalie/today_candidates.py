@@ -216,7 +216,7 @@ def validate_proposals(raw: str, snapshot: list[dict], *, work_id: str, structur
             raise ValueError("存在しないか重複した資料が指定されています")
         if structured:
             sources = [source for source in snapshot if source["source_id"] in ids]
-            if kind == "reply" and all(source.get("follow_up") == "waiting" for source in sources):
+            if kind == "reply" and all(source.get("follow_up") in ("waiting", "owed") for source in sources):
                 raise ValueError("相手待ちの投稿だけでは返信を提案できません")
             row = compose(kind, sources, row["summary"])
         title, summary, prompt = row["title"], row["summary"], row["prompt"]

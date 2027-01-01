@@ -295,6 +295,8 @@ def card_lines(card, now, *, buttons):
     due = "　" + due_label(card["due"], now.astimezone().date()) if card["due"] else ""
     sources = " ・ ".join(card["sources"][:5])
     lines = ["", "### " + plain(card.get("ask") or card["title"]) + due, ""]
+    if card.get("again"):
+        lines += [plain(card["again"]), ""]
     if card.get("ask"):
         lines += ["**背景**　" + plain(card["background"]), "",
                   "**おすすめ**　" + plain(card["recommend"]) + "（" + plain(card["why"]) + "）"]

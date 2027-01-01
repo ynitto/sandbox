@@ -201,8 +201,9 @@ def build_prompt(batch_id: str, items: list[dict], me: list[str], today: dt.date
         f"- 本人の呼び名: {who}",
         f"- 今日の日付: {today.isoformat()}",
         "- assignee: 本人が対応・作業を求められている、または本人の担当と明記されていれば \"self\"、それ以外は \"\"",
-        "- due_at: 明示の期限は YYYY-MM-DD。今日・明日・明後日・来週金曜などは原文通り返す。曖昧な期限、営業日、期限なしは空文字",
-        "- follow_up: 発言者が本人で、自分で引き受けた約束は promised、他の人へ依頼し返事待ちなら waiting、それ以外は空文字。引用は除く",
+        "- due_at: 明示の期限は YYYY-MM-DD。今日・明日・明後日・金曜・今週金曜・来週金曜などは原文通り返す。曖昧な期限、営業日、期限なしは空文字",
+        "- follow_up: 発言者が本人で、自分で引き受けた約束は promised、他の人へ依頼し返事待ちなら waiting。"
+        "発言者が本人以外で、本人に対して何かをすると自分で約束していれば owed（例: 金曜までに送ります）。それ以外は空文字。引用は除く",
         "- needs_reply: 本人への質問・確認・依頼で返信を待っていれば true、それ以外は false",
         "- why: 判定の根拠を 60 字以内の日本語で。本文の文をそのまま写さない",
         "",
@@ -231,7 +232,7 @@ def build_prompt(batch_id: str, items: list[dict], me: list[str], today: dt.date
 
 # ---------------------------------------------------------------- 結果の検証
 
-RELATIVE = re.compile(r"今日|明日|明後日|来週[月火水木金土日]曜(?:日)?")
+RELATIVE = re.compile(r"今日|明日|明後日|(?:今週|来週)?[月火水木金土日]曜(?:日)?")
 
 
 def resolve_deadline(value, item):
@@ -243,6 +244,12 @@ def resolve_deadline(value, item):
         day = dt.datetime.fromisoformat(item["posted_at"].replace("Z", "+00:00")).date()
         if value.startswith("来週"):
             offset = 7 - day.weekday() + "月火水木金土日".index(value[2])
+        elif value.startswith("今週"):
+            offset = "月火水木金土日".index(value[2]) - day.weekday()
+        elif value[1] == "曜":   # 曜日だけなら次に来るその曜日。同じ曜日の投稿と、別の週の話がある本文は決められない
+            offset = ("月火水木金土日".index(value[0]) - day.weekday()) % 7
+            if not offset or re.search(r"[来先毎]週", item["body"]):
+                return ""
         else:
             offset = ("今日", "明日", "明後日").index(value)
         return (day + dt.timedelta(days=offset)).isoformat()
@@ -275,7 +282,7 @@ def parse_answer(report: str, batch_id: str, ids: set[str]) -> dict[str, dict]:
         if assignee not in ("self", "") or not isinstance(reply, bool) or not isinstance(due, str):
             raise ValueError(f"{row['id']} の値が不正です")
         follow_up = row.get("follow_up", "")
-        if follow_up not in ("", "promised", "waiting"):
+        if follow_up not in ("", "promised", "waiting", "owed"):
             raise ValueError("約束の種類が不正です")
         if due and not RELATIVE.fullmatch(due):
             if not DATE.match(due):
@@ -306,7 +313,8 @@ def apply_marks(ledger: dict, current: dict, pending_item: dict, mark: dict, sta
     if item["body_hash"] != pending_item["body_hash"]:
         return "changed"
     wanted = {}
-    if pending_item.get("mine") and mark.get("follow_up"):
+    # 本人の発言には本人の約束・返事待ちだけ、ほかの人の発言には相手の約束だけを付ける（mine が None なら本人が分からない）。
+    if mark.get("follow_up") and pending_item.get("mine") is (mark["follow_up"] != "owed"):
         wanted["follow_up"] = mark["follow_up"]
         if mark["follow_up"] == "promised" and not item["assignee"]:
             wanted["assignee"] = "self"
@@ -460,7 +468,7 @@ def submit(hub: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int)
         return {"state": "busy"}
     names = {name.strip().casefold() for name in me if name.strip()}
     for item in items:
-        item["mine"] = item["author"].strip().casefold() in names
+        item["mine"] = item["author"].strip().casefold() in names if names and item["author"].strip() else None
     if not items:
         return {"state": "empty"}
     keys = [key_of(item["identity"], item["body_hash"]) for item in items]

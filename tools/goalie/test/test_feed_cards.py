@@ -223,6 +223,110 @@ class CardTests(unittest.TestCase):
         job_id = ft.load_ledger(self.ws)["pending"]["job_id"]
         self.assertTrue(job_sweep.withdraw_unsent(self.ws, self.box, job_id, ft.LABEL))
 
+    # ------------------------------------------------------------ 答えたあとを追う
+
+    def day(self, days, hour=0):
+        """NOW から days 日後の分。NOW は 12/19 の昼。"""
+        return 60 * 24 * days + 60 * hour
+
+    def sync_day(self, days):
+        self.sync(NOW + dt.timedelta(minutes=self.day(days)))
+        return fc.load(self.ws)["cards"]
+
+    def handled(self, due):
+        """「自分でやる」と答えた、期限つきの 1 件。"""
+        self.prepare()
+        self.post("plan", "t", "山田さん、B 案で進めてよいですか", author="田中", posted=self.at(-30), due_at=due)
+        self.sync()
+        self.judge({"plan": (CARD | {"sources": ["s0"]}, 4)})
+        self.today()
+        self.click("自分でやる")
+        self.assertEqual(fc.load(self.ws)["cards"], [])
+
+    def test_self_answer_comes_back_once_on_the_eve(self):
+        self.handled("2026-12-23")
+        self.assertEqual(self.sync_day(2), [])
+        [card] = self.sync_day(3)
+        page = self.today(self.day(3) + 1)
+        self.assertIn("### 田中さんに、移行を B 案で進めてよいと返しますか？　明日まで", page)
+        self.assertIn("12/19 に「自分でやる」と答えました。この会話に返信も完了も見当たりません。", page)
+        self.assertEqual(len(self.sync_day(6)), 1)          # 答えるまでは残す
+        self.today(self.day(6) + 1)
+        self.click("自分でやる", self.day(6) + 2)
+        self.assertEqual(self.sync_day(7), [])
+        self.assertEqual(fe.stats(self.ws, NOW + dt.timedelta(days=7))["cards"], {"shown": 1, "same_day": 1, "skipped": 0})
+
+    def test_self_answer_does_not_come_back_without_reason(self):
+        self.handled("2026-12-20")                          # 前日に答えた
+        self.assertEqual([self.sync_day(n) for n in (0, 1, 2)], [[], [], []])
+
+    def test_self_answer_does_not_come_back_after_a_reply_or_without_deadline(self):
+        self.handled("")
+        self.assertEqual(self.sync_day(3), [])
+        self.post("plan", "t", "山田さん、B 案で進めてよいですか", author="田中", posted=self.at(-30), due_at="2026-12-23")
+        self.post("mine", "t", "返信しました。B 案でお願いします", author="山田", posted=self.at(90))
+        self.assertFalse([c for c in self.sync_day(3) if c.get("again")])
+
+    def promise(self, *later, author="佐藤", body="見積りは 22 日までに送ります", kind="owed", due="2026-12-22"):
+        import posts_mark as pm
+        self.prepare()
+        self.post("quote", "q", body, author=author, posted=self.at(-30))
+        for n, (who, text, minute) in enumerate(later):
+            self.post(f"later{n}", "q", text, author=who, posted=self.at(minute))
+        item = next(i for i in posts.scan(self.ws) if i["title"] == "quote")
+        path = self.ws / pm.LEDGER
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"version": pm.VERSION, "processed": {}, "attempts": {}, "daily": {}, "pending": None, "marks": {
+            item["identity"]: {"body_hash": item["body_hash"], "follow_up": kind, "due_at": due, "visibility": "public"}}}), encoding="utf-8")
+        self.sync()
+        self.assertEqual(self.event("quote")["direction"], "相手の回答待ち" if not later else self.event("quote")["direction"])
+
+    def test_overdue_promise_becomes_a_card_and_the_reminder_waits_for_approval(self):
+        self.promise(("山田", "ありがとうございます", -20))
+        self.assertEqual(self.sync_day(3), [])              # 期限の当日までは出さない
+        [card] = self.sync_day(4)
+        page = self.today(self.day(4) + 1)
+        for part in ("### 佐藤さんに、「quote」の状況を確認しますか？　期限切れ（12/22）", "期限の 12/22 を過ぎました",
+                     "**不明な点**　別の場所で連絡が済んでいないか", "状況はいかがでしょうか", "|別の答えにする]]"):
+            self.assertIn(part, page)
+        self.click("おすすめで進める", self.day(4) + 2)
+        [path] = (self.ws / ".goalie/discovery/proposals").glob("pf*.json")
+        row = ob.read(path)
+        self.assertEqual((row["status"], row["risk"]), ("approved", "external"))   # 送信は仕事の中で別に承認する
+        self.assertEqual(self.sync_day(5), [])
+
+    def test_promise_is_asked_once(self):
+        self.promise()
+        self.sync_day(4)
+        self.today(self.day(4) + 1)
+        self.click("自分でやる", self.day(4) + 2)
+        self.assertEqual([self.sync_day(n) for n in (5, 10)], [[], []])
+
+    def test_promise_with_news_is_not_chased(self):
+        self.promise(("佐藤", "送りました", 60))
+        self.assertFalse([c for c in self.sync_day(4) if "状況を確認" in c.get("ask", "")])
+
+    def test_own_request_without_reply_is_chased_but_not_when_too_old(self):
+        self.promise(author="山田", body="佐藤さん、22 日までに見積りをください", kind="waiting")
+        self.assertEqual(self.sync_day(30), [])
+        [card] = self.sync_day(4)
+        self.assertEqual(card["ask"], "「quote」の返事を確認しますか？")
+        # 期限のあとに自分で確認したら下げる
+        self.post("nudge", "q", "いかがですか", author="山田", posted=self.at(self.day(4) + 5))
+        self.assertFalse([c for c in self.sync_day(5) if "返事を確認" in c.get("ask", "")])
+
+    def test_follow_ups_share_the_five_card_limit(self):
+        import today_view
+        self.promise()
+        for n in range(6):
+            self.post(f"p{n}", f"x{n}", f"山田さん、件{n} を見てください", author="田中", posted=self.at(-30 - n), due_at="2026-12-24")
+        self.sync()
+        self.judge({f"p{n}": (CARD | {"sources": ["s0"]}, 4) for n in range(6)})
+        self.sync_day(4)
+        page = self.today(self.day(4) + 1)
+        self.assertIn("**決めること 7件**（5件ずつ表示）", page)
+        self.assertEqual(page.count("**おすすめ**"), today_view.OFFER_LIMIT)
+
     def shelf(self, visibility):
         row = dict(id="x", kind="", locations=[], at="2026-12-01T00:00:00+09:00", summary="移行を B 案で進めてよいか",
                    visibility=visibility, hashes={"teams:g:old": "h"}, recommend="進める", said="答えの記録")

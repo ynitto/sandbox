@@ -219,6 +219,11 @@ def due_soon(item: dict, today: dt.date) -> bool:
     return (due - today).days <= DUE_DAYS
 
 
+def theirs(item: dict) -> bool:
+    """期限が本人のものでなく、相手の返事か約束を待つ投稿か。"""
+    return item.get("follow_up") in ("waiting", "owed") and item.get("assignee") != "self"
+
+
 NOTICE_RULES = ("gitlab", "jira", "system")   # 同じ鍵で何度も来る通知（集約マークダウンの任意の属性 thread_rule）
 
 
@@ -233,11 +238,11 @@ def direction(event: dict, members: list[dict], today: dt.date) -> str:
     if event.get("recurrence"):
         return DIRECTIONS["recurrence"]
     live = [item for item in members if is_open(item)]
-    if any(due_soon(item, today) for item in live):
+    if any(due_soon(item, today) and not theirs(item) for item in live):
         return DIRECTIONS["due"]
     if any(item.get("follow_up") == "promised" for item in live):
         return "約束を確認"
-    if live and max(live, key=item_time).get("follow_up") == "waiting":
+    if live and max(live, key=item_time).get("follow_up") in ("waiting", "owed"):
         return "相手の回答待ち"
     if any(item["needs_reply"] for item in live):
         return DIRECTIONS["reply"]
@@ -1109,6 +1114,68 @@ def current(event: dict, verdicts: dict, event_id: str, pinned: str) -> dict | N
     return verdict if verdict and verdict.get("pin") == pinned else None
 
 
+def follow(hub: Path, event_id: str, event: dict, rows: list[dict], scanned: dict, card: dict | None,
+           me: list[str], now: dt.datetime) -> dict | None:
+    """答えたあとに「今日」へ出すもの（モデルなし）。期限前に戻す「自分でやる」か、期限を過ぎた相手の約束。
+
+    どちらも 1 回だけ。答えた印は event["follow"] に版ごとに残す。card は AI が作ったカード。"""
+    if event["status"] != OPEN or event.get("backfilled") or any(ident not in scanned for ident in event["identities"]):
+        return None
+    pinned, today, done = pin(event, scanned), now.astimezone().date(), event.get("follow", {})
+    base = feed_cards.version(event_id, pinned, card)
+    if card and event.get("card_done") != base:
+        return None   # まだ答えていないカードが先
+    status = event["propose"].get("status")
+    moved = status == READY and event["propose"].get("pinned") != pinned   # 進めたあとに会話が動いた
+    if status in (WORKING, READY, CAPPED) and not moved:
+        return None
+
+    def date(value):
+        try:
+            return dt.date.fromisoformat(value[:10])
+        except ValueError:
+            return None
+
+    opened = [(item, due) for item in rows if is_open(item) and (due := date(item.get("due_at", "")))]
+    answered = parse_time(event.get("card_at", ""))
+    if event.get("card_done") == base and event.get("card_choice") == "self" and answered and not moved:
+        for due in sorted({due for item, due in opened if not theirs(item)}):
+            eve, shown = due - dt.timedelta(days=1), sha(json.dumps([base, "again", due.isoformat()]))
+            # 前日より後に答えた分は戻さない。答えた直後にまた聞くことになる。
+            if done.get(shown) == "shown" or (shown not in done and eve <= today <= due and answered.astimezone().date() < eve):
+                return {"version": shown, "card": card, "due": due.isoformat(),
+                        "again": f"{feed_cards.day(event['card_at'])} に「自分でやる」と答えました。この会話に返信も完了も見当たりません。"}
+    names = {name.strip().casefold() for name in me}
+    if not names or not post_store.allowed(hub, event, *rows):
+        return None
+    for item, due in sorted(opened, key=lambda pair: pair[1]):
+        if not theirs(item) or due >= today:
+            continue
+        at = post_of(item)["at"]
+
+        def settles(other):
+            post = post_of(other)
+            if other is item or other.get("deleted") or post["removed"] or post["at"] <= at:
+                return False
+            # 相手側の続きがあれば続報とみなす。本人の投稿は、期限のあとに自分で確認したときだけ。
+            return (other.get("author", "").strip().casefold() not in names
+                    or dt.datetime.fromtimestamp(post["at"], now.tzinfo).date() > due)
+
+        shown = sha(json.dumps([event_id, item["identity"], item["content_hash"], due.isoformat()]))
+        if (any(settles(other) for other in rows) or done.get(shown, "shown") != "shown"
+                or shown not in done and (today - due).days > feed_cards.CHASE_DAYS):
+            continue
+        return {"version": shown, "card": feed_cards.chase(item, due), "due": due.isoformat()}
+    return None
+
+
+def mark_follow(event: dict, version: str, value: str) -> None:
+    rows = event.setdefault("follow", {})
+    rows[version] = value
+    for old in list(rows)[:-feed_cards.MAX_FOLLOWS]:
+        del rows[old]
+
+
 def go(hub: Path, g, roots: list[Path], event_id: str, event: dict, members: list[dict], scanned: dict,
        card: dict, now: dt.datetime) -> str:
     """「おすすめで進める」。表示した文だけで提案を作り、その場で承認まで済ませる（同じことを 2 回聞かない）。
@@ -1141,7 +1208,7 @@ def go(hub: Path, g, roots: list[Path], event_id: str, event: dict, members: lis
 def take_choices(hub: Path, g, roots: list[Path], events: dict, members, scanned: dict, verdicts: dict,
                  logs: dict, now: dt.datetime) -> tuple[list[Path], set[str]]:
     """「今日」で押された答えを取り込む。表示した版と今の版が違えば何もしない。戻り値は（処理したファイル, 見送る出来事）。"""
-    used, skipped = [], set()
+    used, skipped, me = [], set(), config_me(hub)
     for path, row in feed_cards.choices(hub):
         event_id, choice = row.get("event"), row.get("choice")
         event = events.get(event_id)
@@ -1150,8 +1217,12 @@ def take_choices(hub: Path, g, roots: list[Path], events: dict, members, scanned
             continue
         pinned = pin(event, scanned)
         card = (current(event, verdicts, event_id, pinned) or {}).get("card")
-        if row.get("version") != feed_cards.version(event_id, pinned, card) or event.get("card_done") == row["version"]:
-            continue
+        first = row.get("version") == feed_cards.version(event_id, pinned, card) and event.get("card_done") != row["version"]
+        if not first:
+            again = follow(hub, event_id, event, members(event), scanned, card, me, now)
+            if not again or again["version"] != row.get("version"):
+                continue
+            card = again["card"]
         if choice == "go":
             if not card or any(ident not in scanned for ident in event["identities"]):
                 continue
@@ -1164,25 +1235,51 @@ def take_choices(hub: Path, g, roots: list[Path], events: dict, members, scanned
             line = ""
         else:
             line = "自分でやる"
-        event["card_done"], event["card_choice"], event["card_at"] = row["version"], choice, stamp(now)
+        if first:
+            event["card_done"], event["card_choice"], event["card_at"] = row["version"], choice, stamp(now)
+        else:   # 計測は最初に答えたカードだけを数える
+            mark_follow(event, row["version"], choice)
         feed_cards.record(event, card, choice, stamp(now))
         if line:
             logs.setdefault(event_id, []).append(line)
     return used, skipped
 
 
+def card_row(base: Path, event_id: str, event: dict, rows: list[dict], scanned: dict, card: dict | None,
+             version: str, due: str, again: str = "") -> dict:
+    """「今日」に出す 1 枚の控え。"""
+    shown = {key: value for key, value in card.items() if key != "sources"} if card else {}
+    if card:
+        shown["precedent"] = ob.safe(feed_cards.precedent(card))
+    if again:
+        shown["again"] = again
+    if event["propose"].get("status") == FAILED:
+        shown["problem"] = ob.safe(event["propose"].get("reason", ""))
+    return {**shown, "event": event_id, "version": version, "title": title_of(rows), "due": due,
+            "created": event.get("created", ""), "identities": list(event["identities"]),
+            "sources": feed_cards.links(base, card, scanned) if card else [source_link(base, rows[0])],
+            "note": event["note"].removesuffix(".md") if event["note"] else ""}
+
+
 def write_cards(hub: Path, base: Path, events: dict, members, scanned: dict, verdicts: dict, now: dt.datetime) -> None:
     """「今日」に出すカードの控えと、判断不要とみたものの一覧を書く。"""
     cards, rest, waiting = [], [], 0
-    today = now.date()
+    today, me = now.date(), config_me(hub)
     for event_id, event in events.items():
         rows = members(event)
-        if (event["status"] != OPEN or event.get("backfilled") or event["propose"].get("status") in (WORKING, READY, CAPPED)
-                or any(ident not in scanned for ident in event["identities"])):
+        if event["status"] != OPEN or event.get("backfilled") or any(ident not in scanned for ident in event["identities"]):
             continue
         pinned = pin(event, scanned)
         verdict = current(event, verdicts, event_id, pinned)
         card = verdict.get("card") if verdict else None
+        again = follow(hub, event_id, event, rows, scanned, card, me, now)
+        if again:
+            mark_follow(event, again["version"], "shown")
+            cards.append(card_row(base, event_id, event, rows, scanned, again["card"], again["version"], again["due"],
+                                  again.get("again", "")))
+            continue
+        if event["propose"].get("status") in (WORKING, READY, CAPPED):
+            continue
         shown = feed_cards.version(event_id, pinned, card)
         if event.get("card_done") == shown:
             continue
@@ -1190,19 +1287,12 @@ def write_cards(hub: Path, base: Path, events: dict, members, scanned: dict, ver
         due = min((item["due_at"][:10] for item in rows if is_open(item) and due_soon(item, today)), default="")
         strong = event.get("triage_rule", {}).get("rule_id") == "strong"
         late = (now - created).total_seconds() >= feed_cards.WAIT_HOURS * 3600
-        if card or (strong and due and (verdict or late or not post_store.allowed(hub, event, *rows))):
+        mine = any(is_open(item) and due_soon(item, today) and not theirs(item) for item in rows)
+        if card or (strong and mine and (verdict or late or not post_store.allowed(hub, event, *rows))):
             event.setdefault("card_shown_at", stamp(now))
             if card and feed_cards.uses_past(card):
                 event["card_used_past"] = True
-            shown_card = {key: value for key, value in card.items() if key != "sources"} if card else {}
-            if card:
-                shown_card["precedent"] = ob.safe(feed_cards.precedent(card))
-            if event["propose"].get("status") == FAILED:
-                shown_card["problem"] = ob.safe(event["propose"].get("reason", ""))
-            cards.append({**shown_card, "event": event_id, "version": shown, "title": title_of(rows), "due": due,
-                          "created": event.get("created", ""), "identities": list(event["identities"]),
-                          "sources": feed_cards.links(base, card, scanned) if card else [source_link(base, rows[0])],
-                          "note": event["note"].removesuffix(".md") if event["note"] else ""})
+            cards.append(card_row(base, event_id, event, rows, scanned, card, shown, due))
         elif event["note"]:
             continue   # ノートのあるものは「全件」で見られる
         elif (now - created).days <= feed_cards.LIST_DAYS:
@@ -1302,11 +1392,20 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         events[event_id]["rescued"] = True
     # 振り分けが動いている間は、決めることと本人宛てだけをノートにする。止めていれば全部をノートにする。
     sparse = options["notes"] == "needed" and feed_switch.effective(hub)["triage"]
+    me = config_me(hub)
+
+    def ai_card(event_id, event):
+        return (current(event, verdicts, event_id, pin(event, scanned)) or {}).get("card")
+
+    def following(event_id, event):
+        return follow(hub, event_id, event, members(event), scanned, ai_card(event_id, event), me, now)
+
     for event_id, event in events.items():
         if event["note"] and not missing(base, event, now):
             continue
         if sparse and not event["note"] and not wants_note(
-                hub, event, members(event), current(event, verdicts, event_id, pin(event, scanned)), now.date()):
+                hub, event, members(event), current(event, verdicts, event_id, pin(event, scanned)), now.date()) \
+                and not following(event_id, event):
             continue
         recreated = bool(event["note"])
         try:
@@ -1346,7 +1445,8 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         if note is None:
             continue
         event, f = events[event_id], note.fields
-        card = (current(event, verdicts, event_id, pin(event, scanned)) or {}).get("card")
+        again = following(event_id, event) if "true" in (f.get("dismiss"), f.get("propose")) else None
+        card = again["card"] if again else ai_card(event_id, event)
         if f.get("dismiss") == "true":
             if event["status"] == OPEN and event["propose"].get("status") not in (WORKING, READY):
                 feed_cards.record(event, card, "skip", stamp(now))
@@ -1382,7 +1482,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
             if line:
                 logs.setdefault(event_id, []).append(line)
 
-    me, today = config_me(hub), now.date()
+    today = now.date()
     conf = fl.load_settings(hub)
     digest = fl.rule_digest(conf)
     history = learning.load(hub, now) if conf["learning"] else []

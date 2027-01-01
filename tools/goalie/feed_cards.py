@@ -34,6 +34,8 @@ USED_DAYS = 14          # 「過去の材料を使ったカード」を数える
 MAX_ANSWERS = 500       # 似た答えを探す範囲（新しい順）。ponytail: 毎回全件と比べる。遅くなったら索引を作る
 MAX_EVENT_ANSWERS = 5   # 1 出来事に残す答え
 MAX_PAGES, MAX_PAGE = 3, 600   # 添える再編済みのページの枚数と、1 枚の字数
+CHASE_DAYS = 14         # 期限を過ぎてこの日数を超えた相手の約束は、新しくは出さない
+MAX_FOLLOWS = 10        # 1 出来事に残す、出し直したカードの記録
 MAX_CRITERION = 800     # 判断基準は途中で切ると例外が落ちるので、これより長いものは渡さない
 
 
@@ -341,6 +343,24 @@ def valid(card) -> bool:
 def version(event_id: str, pinned: str, card: dict | None) -> str:
     import feed_events as fe
     return fe.sha(json.dumps([event_id, pinned, card], ensure_ascii=False, sort_keys=True))
+
+
+def chase(item: dict, due: dt.date) -> dict:
+    """期限を過ぎた相手の約束・返事待ちのカード。文は投稿の事実から決まった形で作る（モデルなし）。"""
+    import feed_events as fe
+    post, said_on, limit = fe.post_of(item), day(item.get("posted_at", "")), f"{due.month}/{due.day}"
+    title, text = fe.excerpt(item.get("title", ""), 40) or "この件", fe.excerpt(item.get("body", ""), 100)
+    if item["follow_up"] == "owed":
+        who = f"{post['author']}さん" if post["author"] else "相手"
+        ask = f"{who}に、「{title}」の状況を確認しますか？"
+        background = f"{said_on} に{who}が「{text}」と書いています。期限の {limit} を過ぎましたが、この会話に続報がありません。"
+        draft = f"{said_on} にご連絡いただいた件、{limit} までと伺っていました。状況はいかがでしょうか。"
+    else:
+        ask = f"「{title}」の返事を確認しますか？"
+        background = f"{said_on} に「{text}」と依頼しています。期限の {limit} を過ぎましたが、この会話に返事がありません。"
+        draft = f"{said_on} にお願いした件、期限の {limit} を過ぎましたが、状況はいかがでしょうか。"
+    return {"ask": ask, "background": background, "recommend": "状況を確認する返信を送る", "why": "期限を過ぎても続報が無い",
+            "unknown": "別の場所で連絡が済んでいないか", "draft": draft, "sources": [{"identity": item["identity"]}]}
 
 
 def links(base: Path, card: dict, scanned: dict) -> list[str]:
