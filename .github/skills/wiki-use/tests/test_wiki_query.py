@@ -75,6 +75,9 @@ class PageReadingTests(unittest.TestCase):
             ("summary: >-\n  要約の文\n  続き\n", "summary", "要約の文 続き"),
             ("tags: [2026, 設計]\n", "tags", ["2026", "設計"]),
             ("tags: [3.10, 007]\n", "tags", ["3.10", "007"]),
+            ('aliases: [007, "A, B", C]\n', "aliases", ["007", "A, B", "C"]),
+            ('tags: [007, "A, B"] # comment\n', "tags", ["007", "A, B"]),
+            ("tags:\n- 007\n# separator\n\n- 3.10\n", "tags", ["007", "3.10"]),
             ("tags:\n-\n", "tags", []),
             ("読めない行\naliases:\n- 別名\n", "aliases", ["別名"]),   # 読めない行があっても、ほかの欄は使う
         )
@@ -85,6 +88,10 @@ class PageReadingTests(unittest.TestCase):
                     page.write_text(f"---\ntitle: 題\n{fields}---\n本文\n", encoding="utf-8")
                     found = wq.get_page_fields(page)
                     self.assertEqual((found["title"], found[key]), ("題", expected))
+
+    def test_numeric_title_keeps_spelling_without_comment(self):
+        meta, _ = wq.parse_frontmatter("---\ntitle: 007 # comment\n---\nbody\n")
+        self.assertEqual(meta["title"], "007")
 
     def test_obsidian_search_accepts_numeric_title_and_tags(self):
         with tempfile.TemporaryDirectory() as d:
