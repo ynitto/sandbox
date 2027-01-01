@@ -12,7 +12,7 @@
   - decision   予測（候補・スコア・根拠・判定者・時刻）。呼び出し側がノートや表示に使う。台帳には書かない
   - feedback   結果（採用・却下・修正・成功・失敗・証拠なし・不明・試運転）。台帳に 1 行ずつ追記する
   - key        冪等性の鍵（同じ同期・同じ job の試行・同じ操作を二重に数えない）
-  - aggregate  domain × scope × candidate × feature の正負・件数（減衰つき）。台帳から毎回作り直す
+  - aggregate  domain × scope × candidate × feature の正負・件数・環境側の失敗件数（減衰つき）。台帳から毎回作り直す
 
 学習は権限を広げない。候補の絞り込み（目録・permission・規則・強い信号）は呼び出し側が先に行い、
 Phase 1 では表示や順位に学習を適用しない。調整量には上限がある（cap）。
@@ -34,7 +34,8 @@ APPLY_AUTOMATION = False
 LEDGER = Path(".goalie/learning.jsonl")
 CONFIG = Path(".goalie/config/goalie.json")
 DOMAINS = ("triage", "tool_selection", "routing")
-# 結果 → 候補への符号。corrected は元の候補に負、修正先（corrected_to）に正。unknown と trial は数えない。
+# 結果 → 候補への符号。corrected は元の候補に負、修正先（corrected_to）に正。
+# unknown と trial は正負に数えない。起動失敗（op=dispatch_failure）だけ env 件数として残す。
 OUTCOMES = {"adopted": 1, "success": 1, "rejected": -1, "failure": -1, "no_evidence": -1, "corrected": -1,
             "unknown": 0, "trial": 0}
 MAX_FEATURES = 24
@@ -262,16 +263,24 @@ def enabled(hub: Path, domain: str) -> bool:
 
 def aggregate(rows: list[dict], domain: str, now: dt.datetime, half_life: float = HALF_LIFE_DAYS, *,
               scope: str = "") -> dict:
-    """candidate → feature → {pos, neg, n, ops}。pos・neg は重みと減衰を掛けた量、n は件数、ops は操作ごとの件数。"""
+    """candidate → feature → {pos, neg, n, ops, env}。pos・neg は重みと減衰を掛けた量、n は件数、ops は操作ごとの件数、env は起動失敗の件数。"""
     out: dict = {}
     latest = {}
+    env_rows = []
+    env_keys = set()
     for row in rows:
         if row["domain"] != domain or row.get("scope", "") != scope:
             continue
         sign = OUTCOMES[row["outcome"]]
-        if sign == 0:
-            continue
         ref = row["subject"]
+        if sign == 0:
+            if row.get("outcome") == "unknown" and row.get("op") == "dispatch_failure" and ref.get("id"):
+                key = row.get("key")
+                if not key or key not in env_keys:
+                    if key:
+                        env_keys.add(key)
+                    env_rows.append(row)
+            continue
         if not ref.get("id"):
             continue
         # 追記順で最新の一票。出来事は明示固定を優先し、job は別のツールの結果も残す。
@@ -293,11 +302,16 @@ def aggregate(rows: list[dict], domain: str, now: dt.datetime, half_life: float 
         for candidate, side in targets:
             table = out.setdefault(candidate, {})
             for name in row["features"]:
-                stats = table.setdefault(name, {"pos": 0.0, "neg": 0.0, "n": 0, "ops": {}})
+                stats = table.setdefault(name, {"pos": 0.0, "neg": 0.0, "n": 0, "ops": {}, "env": 0})
                 stats[side] += weight
                 stats["n"] += 1
                 op = row.get("op") or row["outcome"]
                 stats["ops"][op] = stats["ops"].get(op, 0) + 1
+    for row in env_rows:
+        table = out.setdefault(row["candidate"], {})
+        for name in row["features"]:
+            stats = table.setdefault(name, {"pos": 0.0, "neg": 0.0, "n": 0, "ops": {}, "env": 0})
+            stats["env"] += 1
     return out
 
 
@@ -319,7 +333,7 @@ def score(agg: dict, candidate: str | None, feature_list: list[str], *, min_samp
             continue
         total += part
         basis.append({"feature": name, "candidate": candidate, "value": round(part, 3), "n": stats["n"],
-                      "ops": dict(stats["ops"])})
+                      "ops": dict(stats["ops"]), "env": stats.get("env", 0)})
     basis.sort(key=lambda row: -abs(row["value"]))
     return max(-cap, min(cap, total)), basis[:3]
 
