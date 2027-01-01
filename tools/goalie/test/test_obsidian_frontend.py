@@ -108,19 +108,19 @@ class VaultTests(unittest.TestCase):
     def test_home_turn_views(self):
         self.install()
         home = (self.base / "today.md").read_text(encoding="utf-8")
-        self.assertIn("![[agent/feed.base#あなたの番]]", home)
+        self.assertIn("![[agent/feed.base#確認待ち]]", home)
         self.assertIn("![[agent/feed.base#エージェントの番]]", home)
         self.assertNotIn("![[agent/ideas.base#判定待ち]]", home)
         self.assertNotIn("![[agent/threads.base#未読]]", home)
         self.assertNotIn("![[agent/threads.base#動いているもの]]", home)
-        self.assertIn("![[agent/feed.base#方向性あり]]", home)
+        self.assertNotIn("![[agent/feed.base#方向性あり]]", home)
         self.assertIn("![[agent/feed.base#相手待ち]]", home)
         self.assertIn("> [!example]- 進行中", home)
         for view in ("新着", "計測", "番ボード"):
             self.assertNotIn(f"![[agent/feed.base#{view}]]", home)
             self.assertIn(f"[[agent/feed.base#{view}|{view}]]", home)
         self.assertIn("```tasks", home)
-        self.assertLess(home.index("![[agent/feed.base#あなたの番]]"), home.index("進行中と相手待ち"))
+        self.assertLess(home.index("![[agent/feed.base#確認待ち]]"), home.index("進行中と相手待ち"))
 
     def test_pinned_templates(self):
         self.install()

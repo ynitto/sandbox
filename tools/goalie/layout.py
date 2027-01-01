@@ -37,6 +37,7 @@ PLACES = {
     "feed-events.json": "ledger",
     "feed-recurrence.json": "ledger",
     "feed-triage.json": "ledger",
+    "feed-cards.json": "ledger",       # 「今日」に出す判断カードの控え（feed_cards.py）
     "knowledge-digest.json": "ledger",   # ナレッジのまとめの処理済み（knowledge_digest.py）
     "knowledge-curate.json": "ledger",   # ナレッジの整理の処理済み・提案・警告（knowledge_curate.py）
     "derivative-inventory.json": "ledger",  # 派生物の出典ID棚卸しの状態（derivatives.py）
@@ -48,6 +49,7 @@ PLACES = {
     # 受け口（外から入り、処理したら消す）
     "vault-decisions": "queue",
     "feed-inbox": "queue",
+    "card-choices": "queue",             # 「今日」で押した判断カードの答え（1 回答 1 ファイル）
     "tool-directives.jsonl": "ledger",   # ツール指示の実績の正本（診断ログではない）
     "learning.jsonl": "ledger",          # トリアージの学習台帳（learning.py）
     # 診断用の記録（消えても動きは変わらない）

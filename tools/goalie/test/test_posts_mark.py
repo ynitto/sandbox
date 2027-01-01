@@ -245,18 +245,19 @@ class PostsMarkTests(unittest.TestCase):
     def test_promise_deadline_uses_local_post_date_and_rechecks_author(self):
         body = "明日までに見積りを回答します"
         self.post(body=body, author="山田", posted_at="2026-11-01T23:58:00-08:00")
-        self.run_batch()
+        then = dt.datetime.fromisoformat("2026-11-03T09:00:00+09:00")
+        self.run_batch(now=then)
         self.answer(self.pending(), [dict(id="i1", due_at="明日", follow_up="promised")])
-        self.run_batch()
+        self.run_batch(now=then)
         item = self.item()
         self.assertEqual((item["follow_up"], item["assignee"], item["due_at"]),
                          ("promised", "self", "2026-11-02"))
         self.post(body=body, author="別の人", posted_at="2026-11-03T09:00:00+09:00")
         self.assertNotIn("follow_up", self.item())
         self.assertEqual(self.item()["due_at"], "")
-        self.run_batch()
+        self.run_batch(now=then)
         self.answer(self.pending(), [dict(id="i1", due_at="来週金曜", follow_up="promised")])
-        self.run_batch()
+        self.run_batch(now=then)
         self.assertNotIn("follow_up", self.item())
         self.assertEqual(self.item()["due_at"], "")
 
@@ -497,8 +498,17 @@ class PostsMarkTests(unittest.TestCase):
         self.assertEqual(self.run_batch()["collected"]["marked"], 1)
         self.assertTrue(self.item()["needs_reply"])
 
+    def test_history_is_never_judged_and_new_posts_come_first(self):
+        self.post("a-old", posted_at="2026-10-01T09:00:00+09:00")
+        self.post("m", posted_at="2026-12-18T09:00:00+09:00")
+        self.post("z", posted_at="2026-12-19T08:00:00+09:00")
+        rows = posts_mark.candidates(posts.scan(self.hub), posts_mark.load_ledger(self.hub),
+                                     horizon=(NOW - dt.timedelta(days=7)).timestamp())
+        self.assertEqual([row["identity"] for row in rows], ["teams:general:z", "teams:general:m"])
+
     def test_lock_and_cli(self):
-        self.post(body="本文")
+        recent = (dt.datetime.now().astimezone() - dt.timedelta(hours=1)).isoformat(timespec="seconds")
+        self.post(body="本文", posted_at=recent)   # CLI は実際の時計で過去分を外す
         out = io.StringIO()
         with redirect_stdout(out):
             self.assertEqual(posts_mark.main(["preview", "--dir", str(self.hub)]), 0)

@@ -30,7 +30,7 @@ class Base(unittest.TestCase):
     save_policy = base.FeedTests.save_policy
 
     def prepare(self, **options):
-        base.FeedTests.prepare(self, **options)
+        base.FeedTests.prepare(self, **{"notes": "all", **options})
         enable_triage(self.ws)
 
     post = base.FeedTests.post
@@ -266,15 +266,15 @@ class TriageTests(Base):
     def by_title(self):
         return {ob.Note(p).fields["title"]: p for p in self.events()}
 
-    def test_clear_events_skip_the_model_and_fixed_level_wins(self):
-        # 事前フィルターで明らかに高い（自分宛て）・低い（bot の成功・定例の通知）ものは LLM に出さない
+    def test_low_events_skip_the_model_and_fixed_level_wins(self):
+        # 事前フィルターで明らかに低い（bot の成功・定例の通知）ものは LLM に出さない。自分宛ては整理のために出す
         self.prepare()
         self.me()
         self.post("p", "t1", "山田さん、見積りの確認をお願いします", author="田中", posted=self.at(-30))
         self.post("q", "t2", "ビルドに成功しました", author="ボット", posted=self.at(-20))
         self.post("w", "t3", "週次の集計を置きました", author="ボット", posted=self.at(-10))
         self.sync()
-        self.assertEqual(self.triage(NOW + dt.timedelta(minutes=1))["submitted"]["state"], "empty")
+        self.assertEqual(self.triage(NOW + dt.timedelta(minutes=1))["submitted"]["events"], 1)
         notes = self.by_title()
         quote, build, weekly = (self.summary(notes[name]) for name in ("p", "q", "w"))
         self.assertEqual((quote["triage"], quote["triage_by"]), ("L4 要判断", "規則"))   # 本人へのメンションは強い信号

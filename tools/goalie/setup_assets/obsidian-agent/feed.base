@@ -107,6 +107,22 @@ views:
       - summary
       - formula.when
   - type: table
+    name: "確認待ち"
+    filters:
+      and:
+        - 'formula.turn == "あなたの番" && !(note_type == "goalie-proposal" && status == "判定待ち")'
+    sort:
+      - property: formula.pinned_rank
+        direction: ASC
+      - property: formula.when
+        direction: ASC
+    order:
+      - file.name
+      - formula.kind_label
+      - formula.shown_status
+      - summary
+      - formula.when
+  - type: table
     name: "エージェントの番"
     filters:
       and:
@@ -185,6 +201,8 @@ views:
         direction: DESC
     order:
       - file.name
+      - title
+      - next_action
       - direction
       - recurrence
       - summary

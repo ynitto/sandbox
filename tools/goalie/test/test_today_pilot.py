@@ -53,11 +53,7 @@ class TodayPilot(unittest.TestCase):
         old = add("old")
         self.assertEqual(self.p.prepare()["state"], "no_new_items")
         self.p = tp.Pilot(self.hub, NOW + timedelta(days=21))
-        add("late")
-        batch = self.p.prepare()["batch_id"]
-        [entry] = tp.read_json(self.p.pending)["snapshot"]
-        self.assertEqual(entry["title"], "late")
-        self.p.collect(json.dumps({"work_id": batch, "proposals": []}))
+        add("late")   # 後から足された過去分は、点検済みの範囲でも候補にしない
         self.assertEqual(self.p.prepare()["state"], "no_new_items")
         fixtures.revise(old, old.read_text(encoding="utf-8").replace("本文です", "追記しました"))
         self.p.prepare()
@@ -221,7 +217,13 @@ class TodayPilot(unittest.TestCase):
         self.check_recheck_after_sync("seen.md")
 
     def test_recheck_after_late_returns(self):
-        self.check_recheck_after_sync("late.md")
+        # 更新後に初めて届いた古い投稿は過去分として扱い、再点検の対象にしない。
+        self.install_1474_history()
+        path = self.inbox / "late.md"
+        path.rename(self.root / "late.md")
+        self.assertEqual(self.p.prepare()["state"], "no_new_items")
+        (self.root / "late.md").rename(path)
+        self.assertEqual(tp.Pilot(self.hub, NOW).prepare()["state"], "no_new_items")
 
     def test_1474_recheck_waits_for_enabled_source_after_sqlite_migration(self):
         late = self.install_1474_history()
@@ -439,7 +441,7 @@ class TodayPilot(unittest.TestCase):
         self.assertEqual([s["title"] for s in tp.read_json(upgraded.pending)["snapshot"]], ["late"])
 
     def test_first_scan_keeps_old_commitments_and_prioritises_due(self):
-        for ref, fields in [("ordinary", {}), ("mine", {"assignee": "self"}), ("due", {"due_at": "2026-11-01"})]:
+        for ref, fields in [("ordinary", {}), ("mine", {"assignee": "self"}), ("due", {"due_at": "2026-12-20"}), ("expired", {"due_at": "2026-11-01"})]:
             fixtures.post_file(self.inbox, f"{ref}.md", id=ref, title=ref,
                                posted_at="2026-10-01T09:00:00+09:00", **fields)
         self.p.prepare()

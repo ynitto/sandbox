@@ -904,7 +904,7 @@ def feed_e2e(root, cli, run, stage):
     windows_text(hub / "policy.json")
     path = layout.at(hub, ob.CONFIG)
     config = ob.read(path)
-    config["feed"] = {"events": True}
+    config["feed"] = {"events": True, "notes": "all"}   # 全部の出来事のノートで振り分けと学習を確かめる
     ob.save(path, config)
     runner.write_export_json(hub / stages.CONFIG, {
         # 共有として扱うのは共有の上限を public で登録したソースだけ（Teams のチャット・会議は常に非共有）。

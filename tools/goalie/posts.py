@@ -839,20 +839,25 @@ VERSIONED = ("source", "scope", "external_id", "title", "status", "assignee", "d
 HASH_VERSION = 2
 
 
-def has_commitment(item: dict) -> bool:
-    return bool(item.get("assignee") == "self" or item.get("due_at") or item.get("follow_up"))
-
-
 def scope_key(identity: str) -> str:
     """初回の範囲を取得元とスコープで識別。各要素内のコロンは scoped_key でエスケープ済み。"""
     return _hash(identity[:identity.rindex(":") + 1])
 
 
 def initial_backlog(item: dict, horizon: float) -> bool:
-    """初回の既存分だけを抑える。担当・明示期限は日付を問わず点検する。"""
+    """過去分か。取り込みの範囲（horizon）より前の投稿は、いつ・どの範囲に足されても新着として扱わない。
+
+    例外は、いまも生きている期限と、期限の無い本人担当（集約マークダウンに明記されたものだけ。印付けの推測は含めない）。
+    過ぎた期限や昔の約束まで出すと、過去の集約を足したときに一覧と AI の枠が埋まる。
+    版の日時（observed_at）は見ない。書かれていないとファイルの更新日時になり、集約の書き直しで新着に化ける。"""
     posted = _moment(item.get("posted_at") or item.get("updated_at", ""))
-    return bool(posted and posted.timestamp() < horizon
-                and not has_commitment(item))
+    if not posted or posted.timestamp() >= horizon:
+        return False
+    try:
+        due = dt.date.fromisoformat((item.get("due_at") or "")[:10])
+    except ValueError:
+        return item.get("assignee") != "self" or "assignee" in item.get("marked_keys", ())
+    return due < dt.datetime.fromtimestamp(horizon).date()
 
 
 def version_hash(post: dict, body: str) -> str:

@@ -1824,10 +1824,12 @@ class SetupWizardTests(unittest.TestCase):
         # 共有の上限は本人が明示して登録する（ウィザードは自動で足さない）。
         self.register_sources()
         # 生成した agent-batch の goalie batch で、集約マークダウンを読む印付けがそのまま動く。
+        recent = dt.datetime.now(dt.timezone.utc).isoformat()   # 1 週間より前の投稿は過去分として判定しない
         thread = fixtures.thread_file(public, "teams/開発/general.md", [
-            dict(id="x1", posted_at="2026-12-01T09:00:00Z", author="田中", body="山田さん、確認をお願いします"),
-            dict(id="x2", posted_at="2026-12-01T09:05:00Z", author="佐藤", body="補足です")], scope="開発")
-        dm = fixtures.post_file(private, "teams/dm.md", id="d1", visibility="private", body="山田さん、今日話せますか")
+            dict(id="x1", posted_at=recent, author="田中", body="山田さん、確認をお願いします"),
+            dict(id="x2", posted_at=recent, author="佐藤", body="補足です")], scope="開発")
+        dm = fixtures.post_file(private, "teams/dm.md", id="d1", visibility="private", body="山田さん、今日話せますか",
+                                posted_at=recent)
         originals = {path: path.read_bytes() for path in (thread, dm)}
         env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
         batch = yaml.safe_load(self.dag.with_name("agent-batch.yaml").read_text(encoding="utf-8"))
@@ -2060,15 +2062,16 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(collector, {"enabled": True, "harvest": False})
         self.assertEqual(json.loads(self.state.read_text(encoding="utf-8"))["settings"]["feed"], "on")
 
-        # ウィザードの設定のまま、新しい投稿が出来事ノートになる。
+        # ウィザードの設定のまま、期限の近い投稿は AI の整理を待たずに出来事ノートになる。
         goalie = WIZARD.with_name("goalie.py")
-        fixtures.post_file(aggregated, "teams/general/m1.md", id="m1", title="見積りの件", needs_reply=True,
+        fixtures.post_file(aggregated, "teams/general/m1.md", id="m1", title="見積りの件", due_at=dt.date.today().isoformat(),
                            posted_at=dt.datetime.now(dt.timezone.utc).isoformat(), body="返事をください")
-        subprocess.run([sys.executable, "-B", str(goalie), "vault", "sync", "--dir", str(self.hub), "--settle-sec", "0"],
-                       check=True, capture_output=True, encoding="utf-8")
+        for _ in range(2):
+            subprocess.run([sys.executable, "-B", str(goalie), "vault", "sync", "--dir", str(self.hub), "--settle-sec", "0"],
+                           check=True, capture_output=True, encoding="utf-8")
         notes = list((vault / "agent/feed").rglob("*出来事*.md"))
         self.assertEqual(len(notes), 1)
-        self.assertIn("direction: 返信案", notes[0].read_text(encoding="utf-8"))
+        self.assertIn("direction: 予定に入れる", notes[0].read_text(encoding="utf-8"))
 
         # 再実行は前回の選択を使い、何も変えない。手で足した feed の項目は残す。
         obsidian = self.hub / ".goalie/obsidian.json"

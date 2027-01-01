@@ -158,10 +158,18 @@ def _marked(item: dict) -> bool:
     return bool(item["assignee"]) and bool(item["due_at"]) and (item["needs_reply"] or item.get("reply_declared"))
 
 
-def candidates(items: list[dict], ledger: dict, limit: int = MAX_ITEMS, *, me=()) -> list[dict]:
-    """まだ判定していない未完了の投稿。集約マークダウンで 3 つの印が全部そろった投稿は飛ばす。"""
+def candidates(items: list[dict], ledger: dict, limit: int = MAX_ITEMS, *, me=(), horizon: float = 0.0) -> list[dict]:
+    """まだ判定していない未完了の投稿を新しい順に。集約マークダウンで 3 つの印が全部そろった投稿は飛ばす。
+
+    horizon より前の投稿（過去分）は出さない。後から大量に足されても、新着の判定を待たせず AI の費用もかけない。"""
+    def posted(item):
+        moment = posts._moment(item.get("posted_at", ""))
+        return moment.timestamp() if moment else float("inf")
+
     out = []
-    for item in items:
+    for item in sorted(items, key=lambda item: (-posted(item), item["identity"])):
+        if posted(item) < horizon:
+            break
         if item.get("deleted") or not item["body"].strip():
             continue
         if item["status"].strip().lower() in ("done", "closed", "removed"):
@@ -446,7 +454,8 @@ def submit(hub: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int)
             return {"state": "busy"}
     else:
         rows = posts.model_items(hub)
-    items = candidates(rows, ledger, limit, me=me)
+    import feed_events
+    items = candidates(rows, ledger, limit, me=me, horizon=feed_events.backfill_horizon(hub, now))
     if pending and (not items or not job_sweep.withdraw_unsent(hub, runner.box_of(hub), pending["job_id"], LABEL)):
         return {"state": "busy"}
     names = {name.strip().casefold() for name in me if name.strip()}
@@ -529,7 +538,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "preview":
             ledger = load_ledger(hub)
-            items = candidates(posts.model_items(hub), ledger, args.max_items, me=posts.read_config(hub).get("me") or [])
+            import feed_events
+            items = candidates(posts.model_items(hub), ledger, args.max_items, me=posts.read_config(hub).get("me") or [],
+                               horizon=feed_events.backfill_horizon(hub, _now()))
             for item in items:
                 print(f"{item['identity']}\t{item['title']}")
             if not items:

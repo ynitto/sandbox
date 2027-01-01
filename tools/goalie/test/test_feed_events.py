@@ -582,17 +582,38 @@ class FeedTests(unittest.TestCase):
         self.sync()
         self.assertFalse(self.events())
         [item] = posts.scan(self.ws)
-        marks = {item["identity"]: dict(body_hash=item["body_hash"], follow_up="promised", assignee="self")}
-        ob.save(self.ws / posts.MARKS_LEDGER, dict(version=posts.MARKS_VERSION, marks=marks))
-        self.sync(NOW + dt.timedelta(minutes=1))
-        self.sync(NOW + dt.timedelta(minutes=2))
-        [note] = self.events()
-        self.assertEqual(ob.Note(note).fields["direction"], "約束を確認")
+        # 期限の無い昔の約束は過去分のまま。いまも生きている期限が付いたときだけ一度拾う。
+        for minute, due, count in ((1, "", 0), (2, "2026-12-21", 1), (3, "2026-12-21", 1)):
+            mark = dict(body_hash=item["body_hash"], follow_up="promised", assignee="self", due_at=due)
+            ob.save(self.ws / posts.MARKS_LEDGER, dict(version=posts.MARKS_VERSION, marks={item["identity"]: mark}))
+            self.sync(NOW + dt.timedelta(minutes=minute))
+            self.assertEqual(len(self.events()), count)
+
+    def test_history_added_later_never_floods_even_after_files_are_rewritten(self):
+        self.prepare(backfill_hours=7 * 24)
+        self.post("new", "t", "新着", posted=self.at(-1))
+        self.sync()
+        for n in range(40):
+            self.post(f"old{n}", f"o{n}", f"過去 {n}", posted=(NOW - dt.timedelta(days=60 + n)).isoformat(),
+                      assignee="self", due_at=(NOW - dt.timedelta(days=50 + n)).date().isoformat())
+        for minute in (1, 2):
+            self.sync(NOW + dt.timedelta(minutes=minute))
+            for path in self.inbox.rglob("*.md"):
+                path.touch()
+        self.assertEqual([ob.Note(p).fields["title"] for p in self.events()], ["new"])
+
+    def test_posts_that_arrived_while_the_machine_was_off_are_new(self):
+        self.prepare(backfill_hours=24)
+        self.post("before", "b", "休みの前の投稿", posted=self.at(-1))
+        self.sync()
+        self.post("away", "t", "休みの間の投稿", posted=(NOW + dt.timedelta(days=1)).isoformat())
+        self.sync(NOW + dt.timedelta(days=10))
+        self.assertEqual([ob.Note(p).fields["title"] for p in self.events()], ["before", "away"])
 
     def test_commitments_survive_three_weeks_without_user_activity(self):
         self.prepare(backfill_hours=7 * 24)
-        self.post("old", "thread", "来週返します", posted="2026-10-01T10:00:00+09:00",
-                  assignee="self", due_at="2026-10-08")
+        self.post("old", "thread", "来週返します", posted="2026-12-01T10:00:00+09:00",
+                  assignee="self", due_at="2026-12-20")
         self.sync()
         [note] = self.events()
         self.sync(NOW + dt.timedelta(days=21))
@@ -781,7 +802,7 @@ class FeedTests(unittest.TestCase):
         self.sync()
         self.assertEqual(self.note().fields["status"], fe.DONE)
 
-    def test_new_scope_uses_same_first_scan_window_as_today_then_accepts_late_posts(self):
+    def test_history_is_ignored_in_known_and_new_scopes_alike(self):
         pilot, _ = self.prepare_today_reply()
         state = fe.load(self.ws)
         state.pop("initial_scopes")  # 更新前の既存のフィード
@@ -796,15 +817,14 @@ class FeedTests(unittest.TestCase):
         add("mine", "new:scope", assignee="self")
         self.sync()
         self.assertEqual({ob.Note(path).fields["title"] for path in self.events()},
-                         {"件名 question", "mine", "late"})
+                         {"件名 question", "mine"})
         batch = pilot.prepare()["batch_id"]
-        self.assertEqual({r["title"] for r in ob.read(pilot.pending)["snapshot"]}, {"mine", "late"})
+        self.assertEqual({r["title"] for r in ob.read(pilot.pending)["snapshot"]}, {"mine"})
         pilot.collect(json.dumps({"work_id": batch, "proposals": []}))
         add("later", "new:scope")
         self.sync()
-        self.assertEqual(len(self.events()), 4)
-        pilot.prepare()
-        self.assertEqual([r["title"] for r in ob.read(pilot.pending)["snapshot"]], ["later"])
+        self.assertEqual(len(self.events()), 2)
+        self.assertEqual(pilot.prepare()["state"], "no_new_items")
 
     def test_first_run_does_not_flood_old_items(self):
         self.prepare(backfill_hours=24)

@@ -370,7 +370,9 @@ class FeedLearningTests(unittest.TestCase):
     """出来事の同期を通した学習・監査・定型（test_feed_events の部品を使う）。"""
     setUp = base.FeedTests.setUp
     save_policy = base.FeedTests.save_policy
-    prepare = base.FeedTests.prepare
+    def prepare(self, **options):
+        base.FeedTests.prepare(self, **{"notes": "all", **options})
+
     post = base.FeedTests.post
     sync = base.FeedTests.sync
     events = base.FeedTests.events

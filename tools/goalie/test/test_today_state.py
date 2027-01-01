@@ -26,7 +26,12 @@ class TodayStateTests(unittest.TestCase):
             db.executemany("INSERT INTO initial_items VALUES (?, 'v')", [("x",), ("y",), ("z",)])
         seen = [("a", "seen-a", "v", False), ("b", "seen-b", "v", False)]
         self.state.initial_items(seen, {"seen-a": "v", "seen-b": "v"})
-        items = [("a", "x", "v", True), ("a", "y", "v", True), ("b", "z", "v", True)]
+        history = [("a", "x", "v", True), ("a", "y", "v", True), ("b", "z", "v", True)]
+        for _ in range(2):   # 過去分は何度同期しても候補に戻さない
+            with patch("sys.stderr") as stderr:
+                self.assertEqual(TodayState(self.path).initial_items(history, {}), {"x", "y", "z"})
+            self.assertNotIn("初回履歴", str(stderr.write.call_args_list))
+        items = [(scope, ref, rev, False) for scope, ref, rev, _ in history]
         with patch("sys.stderr") as stderr:
             self.assertEqual(TodayState(self.path).initial_items(items, {}), set())
         self.assertIn("2 範囲の未確認の初回履歴 3 件", str(stderr.write.call_args_list))

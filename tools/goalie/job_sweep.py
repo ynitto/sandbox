@@ -77,7 +77,8 @@ def replacement_inputs(hub: Path, pending: dict, kind: str):
             or derivatives.inbox_broken(hub)):
         return None
     keys = ({item["identity"] for item in pending["items"]} if kind == "posts-mark" else
-            {key for event in pending["events"] for key in event["identities"]})
+            {key for event in pending["events"] for key in (
+                *event["identities"], *(ref["identity"] for ref in event.get("refs", {}).values() if "identity" in ref))})
     items = posts.model_items(hub)
     if keys.issubset({item["identity"] for item in items}):
         return None  # 出典が復帰した。既存の依頼を取得するときに版・区分を照合する。

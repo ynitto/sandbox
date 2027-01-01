@@ -15,6 +15,7 @@ import re
 import sys
 from urllib.parse import urlsplit
 
+import feed_cards
 import posts
 import today_candidates as candidates
 from today_common import MAX_BYTES, bounded_text, fresh_timestamp, reject_link
@@ -24,6 +25,9 @@ OFFER_LIMIT = 5
 RESULT_LIMIT = 3
 TERMINAL = {"done", "cancelled"}
 NOTE = "today.md"
+# 前の版の雛形のまま（手を入れていない）なら新しい雛形に差し替える。
+STOCK_TAILS = {"2781994d1f444cd2648b599cb267ad0ad979be1c499f8973776681142d8e0863",
+               "d15a6fccdce63ebaa96380a7ffb7a0217c1fd5d78bf9281aef740741a0a9aff3"}
 SECTION = "<!-- goalie-today: begin -->"
 END_SECTION = "<!-- goalie-today: end -->"
 MARKER = "<!-- goalie-today-pilot: managed-v1 -->"
@@ -33,7 +37,7 @@ CHECK_CONTROL = re.compile(
 CANCEL_CONTROL = re.compile(
     r"""today_cancel_([0-9a-f]{32}):[ \t]*["']?([0-9a-f]{32})["']?[ \t]*\Z""")
 DONE_CONTROL = re.compile(r"""today_done_([0-9a-f]{32}):[ \t]*["']?([0-9a-f]{64})["']?[ \t]*\Z""")
-UI_PROPERTY = re.compile(r"^(?:today_(?:ok|check|cancel|done)_[0-9a-f]{32}|today_judgment|goalie_today_pilot)[ \t]*:")
+UI_PROPERTY = re.compile(r"^(?:today_(?:ok|check|cancel|done)_[0-9a-f]{32}|today_card_[0-9a-f]{24}|today_judgment|goalie_today_pilot)[ \t]*:")
 
 def source_url(value, allowed):
     if (not isinstance(value, str) or len(value) > 1500
@@ -131,7 +135,17 @@ def render(service, requests=None, *, note=None):
         for ref, version in sorted((requests or {}).items()):
             head.append(f'today_ok_{ref[6:]}: "{version}"')
         text = head + ["---"] + text
-    if len(offers) > OFFER_LIMIT:
+    cards, feed = decision_cards(service, active + results) if note else ([], {})
+    if cards:
+        # 同じ投稿の案は、背景まで書いたカードの方だけを出す。
+        covered = {candidates.source_key(now[ref]) for ref in now if now[ref]["identity"]
+                   in {ident for card in cards for ident in card["identities"]}}
+        offers = [row for row in offers if not covered.intersection(row["source_ids"])]
+    proposals = waiting_proposals(service) if note else []
+    decisions = len(cards) + len(offers) + len(proposals)
+    if note and decisions:
+        text += ["", f"**決めること {decisions}件**" + (f"（{OFFER_LIMIT}件ずつ表示）" if decisions > OFFER_LIMIT else "")]
+    elif not note and len(offers) > OFFER_LIMIT:
         text += ["", f"ほか {len(offers)-OFFER_LIMIT} 件（CLIの一覧を参照）"]
     limit = service._offer_limit()
     if limit and len(offers) >= limit:
@@ -151,7 +165,19 @@ def render(service, requests=None, *, note=None):
             text += metadata_button("結果を確認済みにする", f"today_done_{job.job_id}", result_version(job))
     if len(results) > RESULT_LIMIT:
         text += ["", f"ほか {len(results)-RESULT_LIMIT} 件（確認後に次の結果を表示します）"]
-    for row in offers[:OFFER_LIMIT]:
+    def offer_due(row):
+        return min((now[ref]["due_at"][:10] for ref in row["source_ids"] if now[ref].get("due_at")), default="")
+
+    queue = [(card["due"] or "9999", 0, card) for card in cards] + [
+        (offer_due(row) or "9999", 1, row) for row in offers] + [("9999", 2, row) for row in proposals]
+    queue.sort(key=lambda entry: entry[:2])
+    for _, kind, row in queue[:OFFER_LIMIT]:
+        if kind == 0:
+            text += card_lines(row, service.now, buttons=service.cfg.get("ui_approve") is True)
+            continue
+        if kind == 2:
+            text += proposal_lines(row)
+            continue
         text += ["", candidates.render_preview([row])]
         text += source_lines(row, now, allowed_hosts, "根拠")
         ref, version = row["candidate_id"], row["version"]
@@ -159,6 +185,8 @@ def render(service, requests=None, *, note=None):
             text += ["", f"受付用ID: `{ref}` ／ 表示版: `{version}`"]
         if service.cfg.get("ui_approve") is True:
             text += metadata_button("OK（表示した案を依頼）", f"today_ok_{ref[6:]}", version, style="primary")
+    if feed and (feed["waiting"] or feed["rest"]):
+        text += ["", f"確認中 {feed['waiting']}件 ・ 判断不要とみたもの {feed['rest']}件（[[{feed['list']}|一覧]]）"]
     if service.cfg.get("ui_approve") is True:
         needs_check = [r for r in rows if r not in verified
                        and jobs.get((r["candidate_id"], r["version"])) not in TERMINAL
@@ -194,6 +222,118 @@ def render(service, requests=None, *, note=None):
         text += review_section(service, note, busy or bool(needs_check or warnings), evidence)
     return "\n".join(text).rstrip() + "\n"
 
+def decision_cards(service, active):
+    """フィードの判断カード（答え済みと、同じ投稿の依頼が進んでいるものを除く）と件数。"""
+    data = feed_cards.load(service.hub)
+    if not data:
+        return [], {}
+    answered = feed_cards.pending(service.hub)
+    # 同じ投稿から作った依頼が動いているか、結果の確認を待っている間は、そちらだけを見せる。
+    moving = {(job.candidate_id, job.version) for job in active}
+    busy = {ref for row in service._catalog()["rows"].values()
+            if (row["candidate_id"], row["version"]) in moving for ref in row["source_ids"]}
+    held = {item["identity"] for ref, item in service._current().items() if ref in busy and item}
+    return [card for card in data["cards"] if (card["event"], card["version"]) not in answered
+            and not held.intersection(card["identities"])], data
+
+
+def waiting_proposals(service):
+    """判定待ちの提案。ノートがあり、根拠を確かめられるものだけ。"""
+    import discovery
+    import goalie
+    import obsidian_frontend as ob
+    folder = discovery.index_dir(service.hub)
+    notes = ob.read(folder / "vault-export.json")
+    rows, cache = [], {}
+    for path in sorted((folder / "proposals").glob("*.json")) if (folder / "proposals").is_dir() else []:
+        try:
+            row, digest = goalie.read_sync_proposal(path)
+        except ValueError:
+            continue
+        entry = notes.get(row["id"], {})
+        if (row["status"] == "pending" and entry.get("hash") == digest and isinstance(entry.get("note"), dict)
+                and goalie.proposal_sources(service.hub, row, cache)[1] == "ok"):
+            rows.append({"title": ob.safe(row["title"]), "why": ob.safe(row["why"]),
+                         "note": entry["note"]["path"].removesuffix(".md"), "received": row["received_at"]})
+    return sorted(rows, key=lambda row: row["received"])
+
+
+def proposal_lines(row):
+    import feed_events
+    return ["", "### 提案「" + candidates._markdown(row["title"].replace("\n", " ")) + "」を進めますか？", "",
+            candidates._markdown(feed_events.excerpt(row["why"], 240)), "", f"[[{row['note']}|提案を開いて判定する]]"]
+
+
+def due_label(due, today):
+    days = (datetime.fromisoformat(due).date() - today).days
+    return {0: "今日中", 1: "明日まで"}.get(days, f"{due[5:].replace('-', '/')} まで" if days > 0 else
+                                       f"期限切れ（{due[5:].replace('-', '/')}）")
+
+
+def card_lines(card, now, *, buttons):
+    """判断カード 1 枚。文は投稿と AI の回答なので、書式とボタンとして解釈されない形にする。"""
+    def plain(value):
+        return candidates._markdown(" ".join(value.split()))
+
+    due = "　" + due_label(card["due"], now.astimezone().date()) if card["due"] else ""
+    sources = " ・ ".join(card["sources"][:5])
+    lines = ["", "### " + plain(card.get("ask") or card["title"]) + due, ""]
+    if card.get("ask"):
+        lines += ["**背景**　" + plain(card["background"]), "",
+                  "**おすすめ**　" + plain(card["recommend"]) + "（" + plain(card["why"]) + "）"]
+        if card["unknown"]:
+            lines += ["", "**不明な点**　" + plain(card["unknown"])]
+        lines += ["", "出典 " + sources]
+        if card["draft"]:
+            lines += ["", "> [!quote]- 返信の下書き", *("> " + line for line in fence(card["draft"]).split("\n"))]
+    else:
+        lines += ["期限が近いのに、何を決めればよいか整理できませんでした。元の会話を見てください。", "", "出典 " + sources]
+    if card.get("problem"):
+        lines += ["", "進められませんでした: " + plain(card["problem"])]
+    if not buttons:
+        return lines
+    key = f"today_card_{card['event'][3:]}"
+    for choice, label in feed_cards.ACTIONS.items():
+        if choice == "go" and not card.get("ask"):
+            continue
+        lines += metadata_button(label, key, f"{card['version']}:{choice}",
+                                 style="primary" if choice == "go" else "default")
+        if choice == "go" and card["note"]:
+            lines += [f"[[{card['note']}|別の答えにする]]"]
+    return lines
+
+
+def take_card_choices(service, snapshot):
+    """押された答えを置く。表示中のカードと版が同じものだけ。次のフィードの同期が取り込む。"""
+    shown = {card["event"]: card for card in feed_cards.load(service.hub).get("cards", [])}
+    seen = set()
+    for line in snapshot.header.splitlines():
+        match = feed_cards.CONTROL.fullmatch(line)
+        if not match:
+            continue
+        event, version, choice = "fe-" + match[1], match[2], match[3]
+        if event in seen:
+            raise ValueError("判断カードの操作欄が重複しています")
+        seen.add(event)
+        card = shown.get(event)
+        if not card or card["version"] != version or (choice == "go" and not card.get("ask")):
+            continue
+        release_offers(service, card)
+        feed_cards.choose(service.hub, event, version, choice)
+
+
+def release_offers(service, card):
+    """同じ投稿から作った案を下げ、返信を二重に作らない。既に依頼した案は下げられないので、そのまま残す。"""
+    state, current = service.state(), service._current()
+    refs = {ref for ref, item in current.items() if item["identity"] in card["identities"]}
+    for row in service._catalog()["rows"].values():
+        if refs.intersection(row["source_ids"]):
+            try:
+                state.dismiss(row["candidate_id"], row["version"])
+            except ValueError:
+                continue
+
+
 def open_note(service):
     import obsidian_frontend as ob
     base = ob.root(ob.read(layout.at(service.hub, ob.CONFIG)))
@@ -208,6 +348,7 @@ def open_note(service):
 def apply_note_actions(service, snapshot):
     requests = {}
     if snapshot.before is not None and snapshot.region is not None and service.cfg.get("ui_approve") is True:
+        take_card_choices(service, snapshot)
         controls = parse_controls(snapshot.header)
         checks, cancels = parse_request_controls(snapshot.header)
         # Validate and apply independent actions under the same lock used by
@@ -268,7 +409,7 @@ def render_note(service, snapshot, requests):
     start = snapshot.region[1] if snapshot.region else len("# 今日")
     tail = body[start:].lstrip("\r\n").replace("\r\n", "\n")
     old = tail.replace(snapshot.base.name + "/", "agent/")
-    if hashlib.sha256(old.encode()).hexdigest() == "2781994d1f444cd2648b599cb267ad0ad979be1c499f8973776681142d8e0863":
+    if hashlib.sha256(old.encode()).hexdigest() in STOCK_TAILS:
         body = body[:start] + snapshot.linebreak * 2 + ob.home_template(snapshot.base).replace("\n", snapshot.linebreak)
     text = merge_home(snapshot.bom, snapshot.header, body, snapshot.linebreak,
                       snapshot.region, render(service, requests, note=snapshot))
@@ -345,7 +486,7 @@ def merge_home(bom, header, body, newline, region, rendered):
     # result become delimiters for the next write.
     content = "\n".join((" " + line if line in (SECTION, END_SECTION) else line)
                         for line in content.strip("\n").split("\n"))
-    section = (SECTION + "\n## 調査・返信案\n\n" + content + "\n" + END_SECTION).replace("\n", newline)
+    section = (SECTION + "\n## 決めること\n\n" + content + "\n" + END_SECTION).replace("\n", newline)
     if region:
         left, right = region
         body = body[:left] + section + body[right:]

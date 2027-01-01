@@ -14,11 +14,9 @@ actions:
     command: quickadd:choice:goalie-thread
 ```
 
-## あなたの番
+## 確認待ち
 
-![[agent/feed.base#あなたの番]]
-
-![[agent/feed.base#方向性あり]]
+![[agent/feed.base#確認待ち]]
 
 > [!example]- 進行中と相手待ち
 > ![[agent/feed.base#エージェントの番]]
@@ -33,4 +31,4 @@ actions:
 > sort by due
 > ```
 
-[[agent/feed.base#新着|新着]] ・ [[agent/feed.base|全件]] ・ [[agent/ideas.base|提案]] ・ [[agent/feed.base#計測|計測]]
+[[agent/feed/判断不要|判断不要の一覧]] ・ [[agent/feed.base#新着|新着]] ・ [[agent/feed.base|全件]] ・ [[agent/ideas.base|提案]] ・ [[agent/feed.base#計測|計測]]

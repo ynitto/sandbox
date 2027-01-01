@@ -117,7 +117,9 @@ class TodayState:
         db.executemany("UPDATE history_recheck_scopes SET matched=1 WHERE scope=?", [(s,) for s in found])
         matched.update(found)
         # 通常の抽出対象に入った未確認の行だけを一度解除する。
-        eligible = {ref: scope for scope, ref, *_ in items if scope in matched and ref not in reviewed}
+        # 過去分は旧台帳から復元した回だけ拾い直す。毎回外すと、後から足した過去の集約が候補に流れる。
+        eligible = {ref: scope for scope, ref, _, old in items
+                    if scope in matched and ref not in reviewed and (not old or scope in legacy_scopes)}
         if eligible:
             retry = {ref: eligible[ref] for ref, in db.execute("SELECT source_id FROM initial_items")
                      if ref in eligible}
@@ -147,7 +149,7 @@ class TodayState:
         return {locations[ref] for ref in matched}, len(missing - matched), seeded
 
     def initial_items(self, items, committed, *, legacy_refs=None, legacy_catalog=False):
-        """初回に見た古い版だけを除く。全件を小さな候補 JSON に書かない。"""
+        """初めて見た時点で古かった版だけを除く（初回の範囲でも、後から足された過去分でも同じ）。全件を小さな候補 JSON に書かない。"""
         with self._transaction() as db:
             # 最後の候補確定と一緒に保存された版だけを取り込む。途中終了しても同じ値を再適用できる。
             db.executemany("""INSERT INTO reviewed_items VALUES (?, ?)
@@ -175,6 +177,10 @@ class TodayState:
                       file=sys.stderr)
             db.executemany("INSERT INTO initial_items VALUES (?, ?)",
                            [(ref, rev) for scope, ref, rev, old in items if scope in scopes and old])
+            # 点検を始めた範囲に後から足された過去分。旧台帳から復元した範囲は、この回だけ取りこぼしを拾い直す。
+            db.executemany("INSERT OR IGNORE INTO initial_items VALUES (?, ?)",
+                           [(ref, rev) for scope, ref, rev, old in items
+                            if old and scope in known - restored and ref not in reviewed])
             ignored = dict(db.execute("SELECT source_id,revision FROM initial_items"))
             # 一度変更されたら、最初の内容に戻っても新しい版として扱う。
             changed = [ref for _, ref, rev, old in items
