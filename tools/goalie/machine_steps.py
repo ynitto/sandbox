@@ -295,6 +295,8 @@ def start(box: Path, job_id: str, to: str, meta: dict) -> "dict | None":
             "times": {"2": runner._now_iso()}, "ticket": None, "accepted": [], "reply": False,
             "machine": {"name": name, "phase": "state", "state": None, "n": 0, "inputs": {}, "history": [],
                         "last_output": "", "choices": [], "luna": None, "judge": None, "evidence": False}}
+    if meta.get("machine_only") and runner.steps_config(box, to) is None:
+        return _stopped(box, data, "machine-target", "登録先が変更されたため、1 ステートずつ実行できません")
     old = f"statemachine-use が入っていないか古いため、指名されたステートマシン {name} を 1 ステートずつ回せません"
     if _script(box) is None:
         return _stopped(box, data, "machine-skill", old)

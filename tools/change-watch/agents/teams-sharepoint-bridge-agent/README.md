@@ -1,5 +1,11 @@
 # teams-sharepoint-bridge-agent
 
+**Teams → 指定フォルダのステートマシン → Teams** は [導入手順](../../../../docs/guides/teams-machine-reply.md) を参照してください。
+[宛先表](examples/targets.json) の `teams_machines` でチーム・チャンネル・タグごとに振り先とマシンを固定し、
+[設定生成](examples/configure.py) で受付と結果出力の DAG を用意します。[復路フロー](power-automate/reply/result.md) は SharePoint の結果を元の投稿に返します。
+
+## GitLab の通知メールを使う方式
+
 Teams の投稿から Power Automate が SharePoint に作った依頼 JSON を、同期先のフォルダから受け取る。
 このエージェントは依頼を検証して宛先を決め、Copilot アプリのハブの受け箱へ相関マーカー付きの依頼文を提出する。
 ハブの自動実行は宛先のフォルダでセッションを起こして依頼を渡し、そのセッションが GitLab に結果を上げる。
@@ -166,7 +172,7 @@ schtasks /Create /TN "teams-bridge-fetcher" /TR "\"C:\Python\python.exe\" \"C:\s
 
 ## セキュリティと検証状況
 
-投稿本文はそのまま Copilot へのプロンプトに入る。Power Automate の往路フローで、対象チャンネルと投稿者を許可リストに絞る。
+投稿本文はそのまま Copilot へのプロンプトに入る。Power Automate の往路フローで、対象チャンネルを絞り、投稿者は既定で運用者本人のユーザー ID と照合する。投稿者 ID が無い投稿は通さない。依頼 JSON の `author` は表示用であり、本人確認には使わない。
 実 SharePoint・Teams・Power Automate・GitLab を使った一連の動作は未検証。
 フェッチャはトークンを持たず、同期済みの依頼ファイルをローカル受信フォルダへ運ぶだけ。
 フェッチャ方式は実 SharePoint・SSO・タスクスケジューラ・Windows サービスでは未検証。

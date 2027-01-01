@@ -1,0 +1,9 @@
+{
+  "request_id": "tm-dev-123456",
+  "team_id": "TEAM_ID",
+  "channel_id": "CHANNEL_ID",
+  "message_id": "123456",
+  "author": "テスト投稿者",
+  "posted_at": "2026-12-31T09:30:00+09:00",
+  "text": "#app\nREADME では動作確認にどのコマンドを使いますか？"
+}

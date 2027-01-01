@@ -6,12 +6,26 @@
 
 ## トリガー条件
 
-`TEAM_ID`、`CHANNEL_ID`、`USER_ID_1`、`USER_ID_2` は実際の ID に差し替える。別のトリガーを使う場合は親投稿であることも確認し、返信が届くトリガーなら条件に親投稿の判定を加える。
+`TEAM_ID`、`CHANNEL_ID`、`OPERATOR_USER_ID` は実際の ID に差し替える。`OPERATOR_USER_ID` は運用者本人の Teams ユーザー ID。別のトリガーを使う場合は親投稿であることも確認し、返信が届くトリガーなら条件に親投稿の判定を加える。
+
+投稿者は表示名ではなく `from.user.id` で照合する。依頼 JSON の `author` は表示用であり、この条件には使わない。投稿者 ID が取れない、または空のときは `not(empty(...))` が偽になり、条件を満たさない。このときフローは起動せず、依頼 JSON は作られない。`OPERATOR_USER_ID` を空のままにしても、実在する ID とは一致しない。
 
 ~~~text
 @and(
   equals(triggerBody()?['channelIdentity']?['teamId'], 'TEAM_ID'),
   equals(triggerBody()?['channelIdentity']?['channelId'], 'CHANNEL_ID'),
+  not(empty(coalesce(triggerBody()?['from']?['user']?['id'], ''))),
+  equals(coalesce(triggerBody()?['from']?['user']?['id'], ''), 'OPERATOR_USER_ID')
+)
+~~~
+
+許可する投稿者を運用者本人以外にも広げるのは、運用者が明示的に判断したときだけとする。既定の式は上の本人 1 人の照合のまま使い、広げる場合に限り次のように差し替える。配列に空文字を入れない。投稿者 ID が取れない、または空のときは、この式でも条件を満たさない。
+
+~~~text
+@and(
+  equals(triggerBody()?['channelIdentity']?['teamId'], 'TEAM_ID'),
+  equals(triggerBody()?['channelIdentity']?['channelId'], 'CHANNEL_ID'),
+  not(empty(coalesce(triggerBody()?['from']?['user']?['id'], ''))),
   contains(
     createArray('USER_ID_1', 'USER_ID_2'),
     coalesce(triggerBody()?['from']?['user']?['id'], '')
@@ -95,7 +109,7 @@ empty(body('FindRequest')?['value'])
 
 ## 依頼 JSON
 
-「作成」`RequestJson`。項目の値をオブジェクトに入れてから文字列化すると、本文の改行や引用符が JSON としてエスケープされる。
+「作成」`RequestJson`。項目の値をオブジェクトに入れてから文字列化すると、本文の改行や引用符が JSON としてエスケープされる。`author` には表示名を入れる。表示用であり、本人確認には使わない。
 
 ~~~text
 setProperty(

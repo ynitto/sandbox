@@ -40,6 +40,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import wiki_utils
 from knowledge_store import parse_note, render_note
+try:
+    from knowledge_store import tokens, without_comment
+except ImportError:
+    # 既存のストアを保持したまま検索スクリプトだけ更新する場合にも動作する。
+    tokens = None
+
+    def without_comment(value):
+        return value
 from wiki_utils import resolve_wiki_root
 
 # goalie は検索スクリプトだけを更新し、既存の wiki_utils.py は保持する。
@@ -143,11 +151,34 @@ def _strip_scalar(val: str) -> str:
 
 
 def parse_frontmatter(text: str) -> tuple:
-    """YAML frontmatter を簡易解析して (dict, body) を返す。
+    """YAML frontmatter を解析して (dict, body) を返す。
 
-    PyYAML に依存せず、wiki-use の規約で使うフィールド（scalar / インラインリスト /
-    ブロックリスト）だけを解釈する軽量パーサ。
+    読み方は共通ノート（knowledge_store）に合わせる。手書きの崩れた行などで読めないときだけ、
+    読める行を拾う簡易解析にする（1 行の崩れで題や別名まで失わない）。
     """
+    try:
+        meta, body = parse_note(text)
+    except ValueError:
+        return _parse_lenient(text)
+    numeric = [key for key, val in meta.items()
+               if any(isinstance(item, (int, float)) for item in (val if isinstance(val, list) else [val]))]
+    if numeric:   # 3.10 や 007 は数値にすると綴りが変わるので、書かれたとおりの文字列を使う
+        written = _parse_lenient(text)[0]
+        for key in numeric:
+            original, raw = meta[key], written.get(key)
+            # 簡易解析で取得できた数値の綴りだけを採用する。既に正しく
+            # 読めている文字列やリストの形・件数を置き換えない。
+            if isinstance(original, list):
+                if isinstance(raw, list) and len(original) == len(raw):
+                    meta[key] = [spelling if isinstance(value, (int, float)) else value
+                                 for value, spelling in zip(original, raw)]
+            elif isinstance(raw, str):
+                meta[key] = raw
+    return meta, body
+
+
+def _parse_lenient(text: str) -> tuple:
+    """読めない行を飛ばし、scalar / インラインリスト / ブロックリストだけを拾う。"""
     if not text.startswith("---"):
         return {}, text
     end = text.find("\n---", 3)
@@ -168,32 +199,51 @@ def parse_frontmatter(text: str) -> tuple:
         if not m:
             i += 1
             continue
-        key, val = m.group(1), m.group(2).strip()
+        key, val = m.group(1), without_comment(m.group(2)).strip()
         if val == "":
             # ブロックリスト（  - item）を収集する
             items = []
             j = i + 1
-            while j < len(lines) and re.match(r"^\s+-\s+", lines[j]):
-                items.append(_strip_scalar(re.sub(r"^\s+-\s+", "", lines[j])))
+            while j < len(lines):
+                line = lines[j]
+                if not line.strip() or line.lstrip().startswith("#"):
+                    j += 1
+                    continue
+                if not re.match(r"^\s*-\s+", line):
+                    break
+                items.append(_strip_scalar(without_comment(re.sub(r"^\s*-\s+", "", line))))
                 j += 1
             data[key] = items if items else ""
             i = j if items else i + 1
             continue
         if val.startswith("[") and val.endswith("]"):
             inner = val[1:-1].strip()
-            data[key] = [_strip_scalar(x) for x in inner.split(",") if x.strip()] if inner else []
+            start, items = 0, []
+            # 旧ストアでは厳密な引用符解析を利用できないため、
+            # 上の形・件数の照合で厳密解析の値を壊さない。
+            parts = (tokens(inner, flow_items=True) if tokens is not None
+                     else ((i, i + 1, char) for i, char in enumerate(inner)))
+            for begin, end, token in parts:
+                if token == ",":
+                    if inner[start:begin].strip():
+                        items.append(_strip_scalar(inner[start:begin]))
+                    start = end
+            if inner[start:].strip():
+                items.append(_strip_scalar(inner[start:]))
+            data[key] = items
         else:
             data[key] = _strip_scalar(val)
         i += 1
     return data, body
 
 
+def _as_text(val) -> str:
+    """数値や真偽値として読まれた値も、検索と表示では文字列で扱う。"""
+    return "" if val is None else str(val)
+
+
 def _as_list(val) -> list:
-    if isinstance(val, list):
-        return val
-    if val:
-        return [val]
-    return []
+    return [_as_text(item) for item in (val if isinstance(val, list) else [val]) if item not in (None, "")]
 
 
 def get_page_fields(page_path: Path) -> dict:
@@ -201,7 +251,7 @@ def get_page_fields(page_path: Path) -> dict:
     text = page_path.read_text(encoding="utf-8-sig")
     fm, body = parse_frontmatter(text)
 
-    title = fm.get("title") or ""
+    title = _as_text(fm.get("title"))
     if not title:
         m = re.search(r"^#\s+(.+)", body, re.MULTILINE)
         title = m.group(1).strip() if m else page_path.stem
@@ -210,7 +260,7 @@ def get_page_fields(page_path: Path) -> dict:
         "title": title,
         "aliases": _as_list(fm.get("aliases")),
         "tags": _as_list(fm.get("tags")),
-        "summary": fm.get("summary") or "",
+        "summary": _as_text(fm.get("summary")),
         "body": body,
         "raw": text,
     }
@@ -364,8 +414,8 @@ def store_fields(note: dict, text: str | None = None) -> dict:
     """
     if text is None:
         text = Path(note["path"]).read_text(encoding="utf-8-sig")
-    meta, body = parse_note(text)
-    return {"title": meta.get("title") or note["title"], "summary": meta.get("summary") or "",
+    meta, body = parse_frontmatter(text)
+    return {"title": _as_text(meta.get("title")) or _as_text(note["title"]), "summary": _as_text(meta.get("summary")),
             "tags": _as_list(meta.get("tags")), "aliases": _as_list(meta.get("aliases")),
             "body": body}
 

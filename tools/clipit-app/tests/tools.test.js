@@ -134,6 +134,12 @@ test("Markdown TOC is available without typing a command and preserves the docum
   assert.equal((await run({ id: tool.id, text: "# title\n## section" })).text.endsWith("## section"), true);
 });
 
+test("Markdown TOC links a linked heading by its visible text", async () => {
+  const text = "# 設計\n\n## [手順](https://example.com/guide) の確認\n";
+  const result = await run({ id: "markdown-toc", text });
+  assert.ok(result.text.includes("- [手順 の確認](#手順-の確認)\n"), result.text);
+});
+
 test("a finished table is copied in every format without losing columns", () => {
   const table = [{ label: "id", cells: ["001", "002"] }, { label: "id", cells: ["a\tb", "c"] }];
   assert.equal(formatTable(table, "raw"), 'id\tid\r\n001\t"a\tb"\r\n002\tc');

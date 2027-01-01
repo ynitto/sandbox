@@ -171,15 +171,19 @@ class BoxTest(unittest.TestCase):
         os.utime(self.box / "pending" / f"{batch}.md", (stamp, stamp))
         other = job.submit(self.box, "other")
         with patch("posts.guard", return_value="missing"):
-            self.assertEqual(job.claim_next(self.box), other)
+            self.assertEqual(job.claim_next(self.box, wall=lambda: now), other)
+        # 保留マーカーの mtime は実ファイル時刻。claim_next の wall だけでは固定できない。
+        held_at = (self.box / "held" / "missing" / f"{batch}.md").stat().st_mtime
         self.assertTrue(job.finish(self.box, other, "ok", "done"))
         other = job.submit(self.box, "other")
         with patch("posts.guard_snapshot", side_effect=AssertionError("出典待ちは毎回走査しない")):
-            self.assertEqual(job.claim_next(self.box), other)
+            # held_at + 1 はマーカー更新の 1 秒後なので、60 秒窓の内側に入る。
+            self.assertEqual(job.claim_next(self.box, wall=lambda: held_at + 1), other)
         self.assertTrue(job.finish(self.box, other, "ok", "done"))
         job.submit(self.box, "other")
         with patch("posts.guard", return_value="ok"):
-            self.assertEqual(job.claim_next(self.box, wall=lambda: now + 65), batch)
+            # held_at + 65 は 60 秒窓の外側なので、出典が戻ればバッチを取り出す。
+            self.assertEqual(job.claim_next(self.box, wall=lambda: held_at + 65), batch)
 
     def test_scan_releases_claim_lock_and_rechecks_destination(self):
         guard = dict(identities=["x"], hashes={"x": "old"}, visibility="public", shared=False)
@@ -930,6 +934,13 @@ class ExportResultsTest(unittest.TestCase):
                 self.assertTrue(stderr)
                 self.assertFalse(self.outbox.exists())
                 self.assertFalse(self.export_ledger.exists())
+
+    def test_mismatched_teams_thread_is_not_exported(self):
+        self.write_result()
+        self.write_ledger({"request-1": {"job": "job-1", "message_id": "first",
+                                        "teams": {"team_id": "team", "channel_id": "channel", "message_id": "second"}}})
+        self.assertEqual(self.run_export()[0], job.EXIT_USAGE)
+        self.assertFalse(self.result.exists())
 
     def test_ledger_read_errors_are_io_failures(self):
         self.write_result()

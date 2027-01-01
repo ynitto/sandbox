@@ -1,0 +1,58 @@
+{
+  "type": "object",
+  "required": [
+    "request_id",
+    "job_id",
+    "status",
+    "report",
+    "exported_at",
+    "teams"
+  ],
+  "properties": {
+    "request_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "job_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "report": {
+      "type": "string",
+      "minLength": 1
+    },
+    "exported_at": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "ok",
+        "failed"
+      ]
+    },
+    "teams": {
+      "type": "object",
+      "required": [
+        "team_id",
+        "channel_id",
+        "message_id"
+      ],
+      "properties": {
+        "team_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "channel_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "message_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}
