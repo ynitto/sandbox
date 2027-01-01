@@ -460,10 +460,33 @@ class KeepFrontmatterTest(VaultTestBase):
         self.assertIn(block + "  - \"https://b.example\"\n",
                       self.append(self.HEAD + block, sources=["https://b.example"]))
 
+    def test_multiline_quoted_summary_is_replaced_whole(self):
+        for quote in ('"', "'"):
+            with self.subTest(quote=quote):
+                header = f"summary: {quote}旧い要約\n  # 見出し{quote}\nlast: 1\n"
+                text = self.append(self.HEAD + header, summary="新しい要約")
+                self.assertIn("summary: 新しい要約\nlast: 1\n", text)
+
     def test_block_summary_is_replaced_whole(self):
         text = self.append(self.HEAD + "summary: |\n  旧い\n\n  要約\nlast: 1\n", summary="新しい要約")
         self.assertIn("summary: 新しい要約\nlast: 1\n", text)
         self.assertNotIn("旧い", text)
+
+    def test_bom_and_crlf_are_kept_without_final_newline(self):
+        self.path.write_bytes("---\r\ntitle: 題\r\n---\r\n本文".encode("utf-8-sig"))
+        vault.write_note(self.cfg, "knowledge", "題", "足す本文")
+        raw = self.path.read_bytes()
+        self.assertTrue(raw.startswith("---\r\ntitle: 題\r\n".encode("utf-8-sig")))
+        self.assertIn("本文\r\n\r\n## 追記".encode(), raw)
+
+    def test_flow_list_with_blank_and_comment_lines(self):
+        block = "tags: [a,\n\n# 印\n  'b, c']\n"
+        text = self.append(self.HEAD + block, tags=["新"])
+        self.assertIn('tags: [a, "b, c", 新]\n', text)
+
+    def test_updated_keeps_comments(self):
+        text = self.append(self.HEAD + "updated: 2020-01-01  # 日付\n  # 次の項目\nlast: 1\n")
+        self.assertIn(f"updated: {vault.today()}  # 日付\n  # 次の項目\nlast: 1\n", text)
 
     def test_crlf_is_kept(self):
         self.path.write_bytes("---\r\ntitle: 題\r\nrows:\r\n  - n: x\r\n    u: y\r\n---\r\n本文\r\n".encode())

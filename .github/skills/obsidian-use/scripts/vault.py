@@ -324,14 +324,16 @@ _KEY = re.compile(r"""^([A-Za-z_][\w-]*|"[A-Za-z_][\w-]*"|'[A-Za-z_][\w-]*'):[ \
 _FLOW_OPEN = re.compile(r"\[(?!.*\][ \t]*(?:#.*)?$)")   # 同じ行で閉じていない [
 
 
-def _read_raw(path: Path) -> tuple[str, str]:
-    """(改行を \\n にそろえ BOM を除いた全文, 元の改行)。書き戻すときに元の改行を保つ。"""
-    text = path.read_bytes().decode("utf-8-sig")
-    return text.replace("\r\n", "\n"), "\r\n" if "\r\n" in text else "\n"
+def _read_raw(path: Path) -> tuple[str, str, str]:
+    """(改行を \\n にそろえ BOM を除いた全文, 元の改行, 文字コード)。書き戻すときに元の改行を保つ。"""
+    raw = path.read_bytes()
+    encoding = "utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8"
+    text = raw.decode(encoding)
+    return text.replace("\r\n", "\n"), "\r\n" if "\r\n" in text else "\n", encoding
 
 
-def _write_raw(path: Path, text: str, newline: str) -> None:
-    path.write_bytes(text.replace("\n", newline).encode("utf-8"))
+def _write_raw(path: Path, text: str, newline: str, encoding: str) -> None:
+    path.write_bytes(text.replace("\n", newline).encode(encoding))
 
 
 def _property_span(fields: list[str], key: str) -> tuple[int, int] | None:
@@ -340,10 +342,15 @@ def _property_span(fields: list[str], key: str) -> tuple[int, int] | None:
                   if (m := _KEY.match(fields[i])) and _unquote(m[1]) == key), None)
     if start is None:
         return None
+    value = _without_yaml_comment(_KEY.match(fields[start])[2]).strip()
+    block = knowledge_store.BLOCK.fullmatch(value)
+    open_quote = value.startswith(('"', "'")) and not knowledge_store.QUOTED.match(value)
     end = pos = start + 1
     while pos < len(fields):
         line = fields[pos]
         pos += 1
+        if not (block or open_quote) and line.lstrip().startswith("#"):
+            continue
         if line[:1].isspace() and line.strip() or re.match(r"-(\s|$)|\]", line):
             end = pos
         elif line.strip() and not line.startswith("#"):
@@ -367,6 +374,11 @@ def update_frontmatter(text: str, values: dict, additions: dict) -> str:
     def replace(key: str, value) -> None:
         line = f"{key}: {_yaml_list(value) if isinstance(value, list) else _yaml_scalar(value)}"
         span = _property_span(fields, key)
+        if span:
+            original = _KEY.match(fields[span[0]])[2]
+            content = _without_yaml_comment(original)
+            if content != original:
+                line += ("" if content else " ") + original[len(content):]
         fields[slice(*(span or (len(fields), len(fields))))] = [line]
 
     for key, value in values.items():
@@ -403,6 +415,7 @@ def frontmatter(meta: dict) -> str:
 
 def parse_frontmatter(text: str) -> tuple[dict, str]:
     """YAML のスカラー、リスト、1階層の入れ子を読む。"""
+    text = text.removeprefix("\ufeff")
     if not text.startswith("---"):
         return {}, text
     end = text.find("\n---", 3)
@@ -434,7 +447,7 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
         key, val = _unquote(m[1]), _without_yaml_comment(m[2]).strip()
         if _FLOW_OPEN.match(val):   # 複数行に分けて書いたリスト
             rows, stop = [val], pos
-            while stop < len(fields) and re.match(r"\s|\]", fields[stop]) and not rows[-1].endswith("]"):
+            while stop < len(fields) and re.match(r"\s|\]|#|$", fields[stop]) and not rows[-1].endswith("]"):
                 rows.append(_without_yaml_comment(fields[stop]).strip())
                 stop += 1
             if rows[-1].endswith("]"):
@@ -518,12 +531,12 @@ def write_note(cfg: dict, scope: str, title: str, body: str, *, note_type: str =
     folder = scope_dir(cfg, scope, cwd)
     path = folder / f"{_safe(title, 100)}.md"
     if path.exists():
-        old, newline = _read_raw(path)
+        old, newline, encoding = _read_raw(path)
         kind = note_kind or ("" if "kind" in parse_frontmatter(old)[0] else placement_kind(cfg, path))
         old = update_frontmatter(old, {"kind": kind, "type": note_type, "updated": today(), "summary": summary},
                                  {"aliases": aliases, "tags": tags, "sources": sources})
         add = re.sub(r"\A#\s+.*\n+", "", body.strip() + "\n").strip()   # 題の見出しは二度書かない
-        _write_raw(path, old.rstrip() + f"\n\n## 追記 {today()}\n\n{add}\n", newline)
+        _write_raw(path, old.rstrip() + f"\n\n## 追記 {today()}\n\n{add}\n", newline, encoding)
         return path, False
     meta = {"title": title, "type": note_type or ("topic" if scope == "knowledge" else "memo"), "scope": scope,
             "kind": note_kind or placement_kind(cfg, path)}
@@ -618,7 +631,7 @@ def memo(cfg: dict, args) -> tuple[int, str]:
     reason_label, detail_label = MEMO_KINDS[kind]
     existing = find_memo(folder, args.name)
     if existing:
-        text, newline = _read_raw(existing)
+        text, newline, encoding = _read_raw(existing)
         meta, body = parse_frontmatter(text)
         text = update_frontmatter(text, {"kind": "" if "kind" in meta else placement_kind(cfg, existing),
                                          "updated": today()}, {"tags": keywords})
@@ -626,7 +639,7 @@ def memo(cfg: dict, args) -> tuple[int, str]:
         if args.detail not in body:
             add.append(f"- {detail_label}（{today()}）: {args.detail}")
         add.append(f"- 起きた回: {when}")
-        _write_raw(existing, text.rstrip() + "\n" + "\n".join(add) + "\n", newline)
+        _write_raw(existing, text.rstrip() + "\n" + "\n".join(add) + "\n", newline, encoding)
         append_log(cfg, f"memo {rel(cfg, existing)}（追記）")
         _session_note(session, rel(cfg, existing))
         return 0, f"OK {rel(cfg, existing)} に追記しました"
