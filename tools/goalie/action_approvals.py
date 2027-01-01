@@ -238,41 +238,119 @@ def _unknown_state(branch: str = "", head: str = "", *, git: bool = True) -> dic
     return {"git": git, "unknown": True, "branch": branch, "head": head, "changes": None, "fingerprint": ""}
 
 
+def _work_roots(folder: Path) -> "tuple[Path, Path] | None":
+    """作業先と Git ルート。作業先がルートの外なら None。"""
+    try:
+        root = folder.resolve()
+    except (OSError, RuntimeError):
+        return None
+    top_raw = _git(folder, "rev-parse", "--show-toplevel")
+    if not top_raw:
+        return None
+    try:
+        top = Path(top_raw).resolve()
+    except (OSError, RuntimeError):
+        return None
+    if root != top and not root.is_relative_to(top):
+        return None
+    return root, top
+
+
+def _git_rel_parts(rel: str) -> "list[str] | None":
+    """Git の相対パス。絶対パス・`..`・空は None。"""
+    text = str(rel)
+    if os.name == "nt":
+        text = text.replace("\\", "/")
+    if (not text or text.startswith("/") or text.startswith("//")
+            or (os.name == "nt" and len(text) >= 2 and text[1] == ":" and text[0].isalpha())):
+        return None
+    parts = [part for part in text.split("/") if part not in ("", ".")]
+    if not parts or ".." in parts:
+        return None
+    return parts
+
+
+def _work_path(folder: Path, top: Path, rel: str) -> "tuple[str, Path | None]":
+    """Git ルート相対パスを作業先の中の実パスへ。('ok', path) / ('skip', None) / ('unknown', None)。"""
+    parts = _git_rel_parts(rel)
+    if parts is None:
+        return "unknown", None
+    try:
+        inside = top.joinpath(*parts).relative_to(folder).parts
+    except ValueError:
+        return "skip", None
+    current, last = folder, len(inside) - 1
+    for i, part in enumerate(inside):
+        nxt = current / part
+        if runner._is_link(nxt):
+            try:
+                dest = nxt.resolve()
+            except (OSError, RuntimeError):
+                return "unknown", None
+            if dest != folder and not dest.is_relative_to(folder):
+                return "unknown", None
+            current = dest if i != last else nxt
+        else:
+            current = nxt
+    return "ok", current
+
+
+def _scoped_paths(folder: Path, top: Path, entries: list[tuple[str, str]]) -> "list[tuple[str, str, Path]] | None":
+    found = []
+    for xy, rel in entries:
+        kind, path = _work_path(folder, top, rel)
+        if kind == "unknown":
+            return None
+        if kind == "ok":
+            found.append((xy, rel, path))
+    return found
+
+
 def inspect_folder(folder: Path, since: "float | None" = None) -> dict:
     """作業先のブランチ・HEAD・変更件数と内部フィンガープリント。Git で見られないときは unknown。"""
     folder = Path(folder)
     if not folder.is_dir() or _git(folder, "rev-parse", "--is-inside-work-tree") != "true":
         return _unknown_state(git=False)
+    roots = _work_roots(folder)
+    if roots is None:
+        return _unknown_state()
+    root, top = roots
     branch = _git(folder, "rev-parse", "--abbrev-ref", "HEAD") or _git(folder, "symbolic-ref", "--short", "HEAD") or ""
     head = _git(folder, "rev-parse", "--verify", "--quiet", "HEAD") or ""
-    porcelain = _git(folder, "status", "--porcelain", "-z", "--untracked-files=normal", strip=False)
-    listed = _git(folder, "status", "--porcelain", "-z", "--untracked-files=all", strip=False)
-    ignored = _git(folder, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored", strip=False)
+    scope = ("--", ".")
+    porcelain = _git(folder, "status", "--porcelain", "-z", "--untracked-files=normal", *scope, strip=False)
+    listed = _git(folder, "status", "--porcelain", "-z", "--untracked-files=all", *scope, strip=False)
+    ignored = _git(folder, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored", *scope, strip=False)
     if head:
-        diff = _git(folder, "diff", "HEAD")
+        diff = _git(folder, "diff", "HEAD", *scope)
     else:
-        unstaged, staged = _git(folder, "diff"), _git(folder, "diff", "--cached")
+        unstaged, staged = _git(folder, "diff", *scope), _git(folder, "diff", "--cached", *scope)
         diff = None if None in (unstaged, staged) else unstaged + staged
     parsed = None if None in (porcelain, listed, ignored) else (
         _z_entries(porcelain), _z_entries(listed), _z_entries(ignored))
     if diff is None or parsed is None or None in parsed:
         return _unknown_state(branch, head)
-    normal, paths_xy, ignored_xy = parsed
+    scoped = tuple(_scoped_paths(root, top, entries) for entries in parsed)
+    if None in scoped:
+        return _unknown_state(branch, head)
+    normal, paths_xy, ignored_xy = scoped
     changes = len(normal)
-    paths = [rel for _, rel in paths_xy]
+    paths = [(rel, path) for _, rel, path in paths_xy]
     ignored_paths = []
-    for xy, rel in ignored_xy:
+    for xy, rel, path in ignored_xy:
         if xy != "!!":
             continue
-        path = folder / rel
         if since is None:
             return _unknown_state(branch, head)
         if _recent(path, since):
             changes += 1
-            ignored_paths.append(rel)
+            ignored_paths.append((rel, path))
     parts = [branch, head, porcelain, diff]
-    for rel in sorted(set(paths + ignored_paths)):
-        digest = _digest_file(folder / rel)
+    seen = {}
+    for rel, path in paths + ignored_paths:
+        seen[rel] = path
+    for rel in sorted(seen):
+        digest = _digest_file(seen[rel])
         if digest is None:
             return _unknown_state(branch, head)
         parts.append(rel + "\0" + digest)
@@ -731,6 +809,8 @@ def choose(box: Path, ident: str, decision: str, ticket: "str | None" = None) ->
                 row.update(shown=current, stale=True, ticket=secrets.token_hex(8))
                 _save(box, data)
                 return False
+            if current.get("unknown"):
+                return False
             row.update(status="closed", closed_at=_now(), released_at=_now())
             row.pop("stale", None)
             _history(box, row, "release")
@@ -948,6 +1028,16 @@ def _state_line(label: str, state: "dict | None") -> str:
     return f"- {label}: ブランチ {branch} ／ HEAD {head} ／ 変更 {state.get('changes') or 0} 件"
 
 
+def _hold_unknown(row: dict) -> bool:
+    return bool((row.get("shown") or row.get("expired_state") or {}).get("unknown"))
+
+
+def _hold_groups(holds: list[dict]) -> list[tuple[str, list[dict]]]:
+    ready = [row for row in holds if not _hold_unknown(row)]
+    unclear = [row for row in holds if _hold_unknown(row)]
+    return [(title, rows) for title, rows in (("解放可能", ready), ("変更の有無不明", unclear)) if rows]
+
+
 def _waiting_here(box: Path, folder: Path) -> int:
     hub, want, count = runner.norm(Path(box).parent), runner.norm(folder), 0
     pending = Path(box) / "pending"
@@ -984,20 +1074,22 @@ def render(box: Path) -> list[str]:
                 label = ALWAYS[row["kind"]] if decision == "always" else CHOICES[decision]
                 lines.append(f"- [ ] {label} <!-- goalie-action:{row['id']}:{row['ticket']}:{decision} -->")
         lines.append("")
-    if holds:
-        lines += [f"## 解放可能（{len(holds)} 件）", ""]
-    for row in holds:
-        folder = _row_folder(row)
-        result = Path(box) / "results" / f"{row['job_id']}.md"
-        lines += [f"### {_one(row.get('heading') or row['title'])}",
-                  f"- 作業場所: {_one(folder)} ／ {_when(row.get('decided_at') or row['at'])} に期限切れ",
-                  _state_line("期限切れ時", row.get("expired_state")),
-                  _state_line("現在", row.get("shown") or row.get("expired_state")),
-                  f"- 同じ作業先で待つ依頼: {_waiting_here(box, folder)} 件",
-                  f"- 結果: [{_one(row.get('heading') or '結果')}]({result.as_posix()})"]
-        if row.get("stale"):
-            lines.append("- 状態が変わったため、確認をやり直してください。")
-        lines += [f"- [ ] 片付けを確認して作業先を解放する <!-- goalie-action:{row['id']}:{row['ticket']}:release -->", ""]
+    for title, rows in _hold_groups(holds):
+        lines += [f"## {title}（{len(rows)} 件）", ""]
+        for row in rows:
+            folder = _row_folder(row)
+            result = Path(box) / "results" / f"{row['job_id']}.md"
+            lines += [f"### {_one(row.get('heading') or row['title'])}",
+                      f"- 作業場所: {_one(folder)} ／ {_when(row.get('decided_at') or row['at'])} に期限切れ",
+                      _state_line("期限切れ時", row.get("expired_state")),
+                      _state_line("現在", row.get("shown") or row.get("expired_state")),
+                      f"- 同じ作業先で待つ依頼: {_waiting_here(box, folder)} 件",
+                      f"- 結果: [{_one(row.get('heading') or '結果')}]({result.as_posix()})"]
+            if row.get("stale"):
+                lines.append("- 状態が変わったため、確認をやり直してください。")
+            if not _hold_unknown(row):
+                lines.append(f"- [ ] 片付けを確認して作業先を解放する <!-- goalie-action:{row['id']}:{row['ticket']}:release -->")
+            lines.append("")
     if stops:
         lines += [f"## 止めた操作（{len(stops)} 件）", ""]
     for row in stops:
@@ -1099,8 +1191,12 @@ def sync(hub: Path, box: Path, outbox: "Path | None" = None) -> dict:
     refresh_holds(box)
     sent = _notify(hub, box, outbox)
     lines = render(box)
-    current = [line for line in (text or "").splitlines() if "goalie-action:" in line]
-    if current != [line for line in lines if "goalie-action:" in line]:
+    previous = text or ""
+    shown = "\n".join(lines)
+    stale = (not lines) and any(marker in previous for marker in (
+        "## 承認待ち", "## 解放可能", "## 変更の有無不明", "## 止めた操作", "## 90日間の操作許可"))
+    current = [line for line in previous.splitlines() if "goalie-action:" in line]
+    if current != [line for line in lines if "goalie-action:" in line] or (shown and shown not in previous) or stale:
         execution_exceptions.sync_note(hub, box)
         execution_exceptions.write_note(hub, box)
     return {"waiting": len(waiting(box)), "stopped": len(notices(box)), "taken": taken, "notified": sent}
@@ -1151,18 +1247,20 @@ def command(args) -> int:
             if entry.get("id"):
                 print(f"  --id {entry['id']} --decision revoke")
         if holds:
-            print("解放可能な作業先:")
             refresh_holds(box)
             holds = holding(box)
-        for row in holds:
-            folder = _row_folder(row)
-            print(f"{row['id']}  解放可能  {row.get('heading') or row['title']}")
-            print(f"  作業場所: {folder}")
-            print("  " + _state_line("期限切れ時", row.get("expired_state"))[2:])
-            print("  " + _state_line("現在", row.get("shown") or row.get("expired_state"))[2:])
-            print(f"  同じ作業先で待つ依頼: {_waiting_here(box, folder)} 件")
-            print(f"  結果: {Path(box) / 'results' / (row['job_id'] + '.md')}")
-            print(f"  --id {row['id']} --decision release")
+        for title, rows in _hold_groups(holds):
+            print("解放可能な作業先:" if title == "解放可能" else "変更の有無が分からない作業先:")
+            for row in rows:
+                folder = _row_folder(row)
+                print(f"{row['id']}  {title}  {row.get('heading') or row['title']}")
+                print(f"  作業場所: {folder}")
+                print("  " + _state_line("期限切れ時", row.get("expired_state"))[2:])
+                print("  " + _state_line("現在", row.get("shown") or row.get("expired_state"))[2:])
+                print(f"  同じ作業先で待つ依頼: {_waiting_here(box, folder)} 件")
+                print(f"  結果: {Path(box) / 'results' / (row['job_id'] + '.md')}")
+                if title == "解放可能":
+                    print(f"  --id {row['id']} --decision release")
         return 0
     except (OSError, ValueError, TimeoutError, runner.ClaimLockBusy, runner.FinishLockError) as error:
         print(f"system jobs {args.action}: {error}", file=sys.stderr)
