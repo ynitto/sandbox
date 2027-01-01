@@ -165,22 +165,26 @@ class BoxTest(unittest.TestCase):
 
     def test_long_waiting_batch_gets_a_turn_unless_held(self):
         guard = dict(identities=["x"], hashes={"x": "old"}, visibility="public", shared=False)
-        batch = job.submit(self.box, "batch", "posts-mark", intake_guard=guard)
+        # 実行時刻の分解能が粗い Windows では連続 submit の ID が同じ時刻に
+        # なり、乱数部分で到着順が逆転しうる。1 時間前の依頼を ID でも表す。
+        batch = job.submit(self.box, "batch", "posts-mark", intake_guard=guard,
+                           job_id="20270102-070000000000-000000-posts-mark")
         now = time.time()
         stamp = now - job.INTAKE_PRIORITY_WAIT - 1
         os.utime(self.box / "pending" / f"{batch}.md", (stamp, stamp))
-        other = job.submit(self.box, "other")
-        with patch("posts.guard", return_value="missing"):
+        other = job.submit(self.box, "other", job_id="20270102-080000000000-000001")
+        with patch("posts.guard", return_value="missing") as check:
             self.assertEqual(job.claim_next(self.box, wall=lambda: now), other)
+            check.assert_called_once()
         # 保留マーカーの mtime は実ファイル時刻。claim_next の wall だけでは固定できない。
         held_at = (self.box / "held" / "missing" / f"{batch}.md").stat().st_mtime
         self.assertTrue(job.finish(self.box, other, "ok", "done"))
-        other = job.submit(self.box, "other")
+        other = job.submit(self.box, "other", job_id="20270102-080001000000-000002")
         with patch("posts.guard_snapshot", side_effect=AssertionError("出典待ちは毎回走査しない")):
             # held_at + 1 はマーカー更新の 1 秒後なので、60 秒窓の内側に入る。
             self.assertEqual(job.claim_next(self.box, wall=lambda: held_at + 1), other)
         self.assertTrue(job.finish(self.box, other, "ok", "done"))
-        job.submit(self.box, "other")
+        job.submit(self.box, "other", job_id="20270102-080105000000-000003")
         with patch("posts.guard", return_value="ok"):
             # held_at + 65 は 60 秒窓の外側なので、出典が戻ればバッチを取り出す。
             self.assertEqual(job.claim_next(self.box, wall=lambda: held_at + 65), batch)
