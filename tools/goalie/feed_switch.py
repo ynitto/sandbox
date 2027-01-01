@@ -31,6 +31,16 @@ def effective_from(feed_on: bool, config: dict) -> dict:
     return {"feed": bool(feed_on), "triage": triage, "digest": digest}
 
 
+def pages(hub: Path, config: dict) -> bool:
+    """ナレッジの再編（AI がページを作る）を動かすか。まとめが動いていて、AI を使う振り分けも動いているとき。
+
+    knowledge_pages.enabled が false なら止め、true なら振り分けが止まっていても動かす。"""
+    state = effective(hub, config)
+    block = config.get("knowledge_pages")
+    flag = block.get("enabled") if isinstance(block, dict) else None
+    return state["digest"] and flag is not False and (flag is True or state["triage"])
+
+
 def events_enabled(section: object) -> bool:
     """移行中は新旧の両方が明示的に true のときだけ動かす。"""
     return (isinstance(section, dict) and section.get("events") is True

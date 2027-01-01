@@ -604,7 +604,8 @@ def render_front(key: str, topic: dict, ledger: dict, stamp: str, by_id: dict) -
     # sources は wiki-use が読める文字列の一覧にする（入れ子で書くと、検索がノートごと読み飛ばす）。
     # 投稿の ID は source_ids、版は台帳にある。
     refs = list(dict.fromkeys(item["ref"] for item in present))
-    lines = ["kind: topic", f"title: {q(Path(topic['file']).stem + TITLE_SUFFIX)}", f"summary: {q(summary_of(label, present))}",
+    # 投稿がすべてページに再編された話題は kind を外し、wiki-use の検索から下げる（ノートは残す）。
+    lines = [*([] if topic.get("covered") else ["kind: topic"]), f"title: {q(Path(topic['file']).stem + TITLE_SUFFIX)}", f"summary: {q(summary_of(label, present))}",
              f"keywords: {q(common)}", "generated_by: goalie", f"topic: {q(label)}",
              f"visibility: {topic['visibility']}", f"updated_at: {q(stamp)}", f"source_ids: {q(source_ids)}",
              f"sources: {q(refs)}"]
@@ -927,6 +928,18 @@ def _locked_run(hub: Path, now: dt.datetime, call) -> dict:
         raise
 
 
+def _retract_pages(hub: Path, now: dt.datetime) -> bool:
+    """再編したページから、外す投稿の行だけを先に外す。失敗したページは、あとの照合がノートごと共有から外す。
+
+    使用中なら False（書き換えの途中のノートを消さないよう、索引の照合も次に回す）。"""
+    import knowledge_pages
+    try:
+        return knowledge_pages.retract(hub, now)["state"] != "locked"
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"knowledge_digest: ページの撤回に失敗しました（{type(error).__name__}）", file=sys.stderr)
+        return True
+
+
 def run(hub: Path, *, max_topics: int | None = None, max_posts: int | None = None,
         now: dt.datetime | None = None) -> dict:
     hub = Path(hub)
@@ -941,6 +954,8 @@ def run(hub: Path, *, max_topics: int | None = None, max_posts: int | None = Non
     now = now or _now()
     max_topics = max_topics or conf["max_topics"]
     max_posts = max_posts or conf["max_posts"]
+    if not _retract_pages(hub, now):
+        return {"state": "locked"}
     return _locked_run(hub, now, lambda: _run(hub, *paths, conf, max_topics, max_posts, now))
 
 
@@ -953,11 +968,13 @@ def retract(hub: Path, now: dt.datetime | None = None) -> dict:
     if paths is None:
         return {"state": "no-wiki"}
     # 台帳も共有のまとめも無いハブでは何も作らない（棚卸しが毎回呼んでも Wiki や台帳を生やさない）。
+    now = now or _now()
+    if not _retract_pages(hub, now):
+        return {"state": "locked"}
     folder = paths[1] / FOLDER
     if not layout.at(hub, LEDGER).is_file() and not (folder.is_dir() and any(folder.glob("*.md"))):
         return {"state": "done", "topics": [], "posts": 0, "removed": 0, "waiting": 0,
                 "remaining": 0, "skipped": [], "held": []}
-    now = now or _now()
     conf = settings(hub)
     return _locked_run(hub, now, lambda: _run(hub, *paths, conf, 0, 0, now, retract_only=True))
 
@@ -1032,6 +1049,11 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
     wiki.mkdir(parents=True, exist_ok=True)
     post_store.ensure_gitignore(wiki, post_store.WIKI_IGNORE)
     private_block = None
+    import knowledge_pages
+    done = knowledge_pages.read_hashes(hub)
+
+    def covered(topic: dict, posts: dict) -> bool:
+        return bool(topic["posts"]) and all(i in done and done[i] == posts[i]["hash"] for i in topic["posts"])
 
     def commit(draft: dict, key: str, *, removing: bool = False) -> bool:
         """draft の状態でトピックのノートを書けたら台帳に反映する。書けなければ何も反映しない（次の回にやり直す）。
@@ -1040,6 +1062,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
         消す・作り直す前に原本を secure_copy で確保し、確保できなければ保留する（手書きと引き換えにしない）。"""
         nonlocal ledger, private_block
         topic = draft["topics"][key]
+        topic["covered"] = covered(topic, draft["posts"])
         before = ledger["topics"].get(key) or {}
         private = topic["visibility"] == "private"
         shrink = removing and not private
@@ -1173,6 +1196,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
                 private_block = prepare_private(wiki)
             if private_block:
                 return False
+        topic["covered"] = covered(topic, ledger["posts"])
         path = wiki / topic["file"]
         try:
             _no_links(wiki, path)
@@ -1296,7 +1320,8 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
         if result["reformatted"] >= MAX_REFORMAT:
             break
         row = ledger["topics"][key]
-        if row.get("format", 0) >= NOTE_FORMAT or key in groups or key in failed or not (wiki / row["file"]).is_file():
+        current = row.get("format", 0) >= NOTE_FORMAT and row.get("covered", False) == covered(row, ledger["posts"])
+        if current or key in groups or key in failed or not (wiki / row["file"]).is_file():
             continue
         result["reformatted"] += reformat(key)
     result["remaining"] = sum(len(rows) for rows in groups.values()) - result["posts"]

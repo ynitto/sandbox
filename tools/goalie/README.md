@@ -7,7 +7,7 @@
 | 名前 | 扱う対象 |
 |---|---|
 | `posts` | 集約マークダウンの投稿・出来事（`event`、`harvest`、`list`、`check`、印付けの `mark preview` / `mark run`、計測の `stats`、`format`、`normalize`） |
-| `knowledge` | ナレッジの整理とまとめ（`curate`、`digest`、`audit`、`undo`、`selfcheck`） |
+| `knowledge` | ナレッジの整理・まとめ・再編（`curate`、`digest`、`pages`、`audit`、`undo`、`selfcheck`） |
 | `proposal` | 採否前の提案（`list`、`show`、`approve`、`reject`、`check-source`、`export`、`import-decisions`） |
 | `request` | 受付後の依頼（`list`、`show`、`cancel`、`done`） |
 | `goal` | 目標・ワークスペース（`init`、いまの状態を出す `show`、定期実行が呼ぶ `tick`・`act`・`review`） |
@@ -970,6 +970,21 @@ python goalie.py posts mark run --dir C:/work/hub --me "山田 太郎" --me "@ya
     ```jsonc
     "knowledge_digest": {"enabled": true, "max_topics": 5, "max_posts": 100, "min_units": 3}  // min_units: 話題にする語が出てくるスレッドの最低数
     ```
+  - **ナレッジの再編。** 話題ごとのまとめに続けて、集めた投稿を「1 つの問いに答えるページ」に組み直します。種類は案件・対処・決まりごと・人と役割の 4 つで、`digest/<題>（種類）.md` に書きます（非共有は `private/digest/`）。次に同じことが起きても誰も引かない投稿は、ページにせず読み終えたことだけを残します。
+
+    会話と、同じ URL・番号・ファイル名・かぎ括弧の名前を持つ投稿を束にし、会話が 1 日止まってから Copilot に読ませます。1 回は約 1 万字・最大 5 束で、同時に出す依頼は 1 件です。Copilot が返すのは既存のページへの追加・修正・食い違いの指摘・新規作成・残さないのどれかで、出典の無い行は受け取りません。古い投稿で今の内容を上書きすることもありません。内容が変わった行は、日付と理由を付けて「以前」に移します。
+
+    **過去分の進め方。** 最初の 3 日は新着と合わせて 1 日 10 束だけ読みます。できたページを確かめたら `goalie knowledge pages --dir <ハブ> --start` で続きを始めてください。始めるまでは新着だけを読みます。始めたあとは 1 日 6 回、新着が無い回に進みます。依頼が失敗した日は休み、翌日に続けます。回答が 3 回不正だった束は止めて、件数を「今日」に出します。
+
+    **直し方。** 間違った行は、ノートで消すか `~~取り消し線~~` を引きます。同じ投稿から似た行は作り直しません。行を書き換えると本人の文として扱い、違う内容の投稿が来ても上書きせず、両方を残して「今日」で聞きます。ノートごと消せば、そのページは作り直しません。1 回分の変更は `--history` で番号を見て `--undo <番号>` で戻せます（30 日以内で、そのあと変わっていないとき）。
+
+    人が書いた Wiki のページの本文は変えません。直した方がよければ、既存の提案の承認に案を出します。投稿が削除か非共有になったときは、再編を止めていてもその投稿に基づく行を外し、残った投稿を読み直します。ある話題の投稿をすべて読み終えると、その話題のまとめは `wiki-use` の検索から下がります（ノートは残ります）。週に 1 回、行の多いページや似たページを最大 5 枚見直し、分けるか合わせます。行の文は変えません。
+
+    既定では、まとめと AI の振り分けの両方が動いているときに動きます。
+
+    ```jsonc
+    "knowledge_pages": {"enabled": true, "backlog_per_day": 6}  // enabled: false で止める。backlog_per_day: 過去分の 1 日の依頼数（0〜48。0 で過去分だけ止まる）
+    ```
   - **ナレッジの整理と承認。** バッチの段 `knowledge_curate`（探索・再訪。未処理＋再訪待ちの件数に応じて 15 分〜1 日ごとに少しずつ、`schedule.knowledge_curate` を書けばその間隔で固定）と `knowledge_curate_audit`（共有境界の監査と回答処理。15 分ごと）が、Wiki の `atom/`・`topic/` の整理と、Vault の記憶（`memory/`）から Wiki へ切り出せそうな候補を見て、Wiki の `curate/`（非共有は `private/curate/`）に提案ノートと日次の `まとめ.md` を書きます。「今日」には自動反映・まとめて承認待ち・個別確認の件数を表示します。既定で有効です。`"knowledge_curate": {"enabled": false}` で探索・回答処理と反映を止めても、共有の撤回・監査は続きます。ウィザードはこの設定を変更しません。手で 1 回動かすときは、探索・再訪が `goalie knowledge curate --dir <ハブ>`（`--max-pages`・`--max-memories`・`--json`）、監査と回答処理だけが `goalie knowledge audit --dir <ハブ>` です。
 
     - 自動で、共有できるページを `index.md` に、未登録タグを `SCHEMA.md` に追記します。そのページが後で非共有になったら、追記した行を外します（同じタグを使う共有ページが残っていれば、そのタグの行は残します）。記憶からの新規ページは `private/atom/` に作り、元の記憶と既存ファイルは残します。同じ題の共有ページしかない記憶も、共有ページには追記せず非共有の新規ページにします。`private/` の下のページは index 未登録として扱いません。
@@ -1023,7 +1038,7 @@ python goalie.py posts mark run --dir C:/work/hub --me "山田 太郎" --me "@ya
   - 「別の答えにする」は出来事のノートを開きます。一言を書いて「提案を作る」を押します。
   - 「自分でやる」はカードを片付けます。「判断不要」は出来事を見送ります。同じ会話に続きが来れば、新しいカードを作り直します。
   - 必要な欄か出典が欠けたものはカードにしません。期限が 3 日以内か過ぎているのに整理できなかったものは、そう書いて出します。
-  - AI には、同じ会話の前の投稿、同じ相手・同じチャンネルの最近の投稿、進行中の仕事の題、ナレッジのまとめで同じ話題に入っている投稿（最大 3 件）、題が一致した Wiki のページを合わせて 2,000 字まで添えます。共有の出来事に添えるのは、共有してよいと確かめられたものだけです。
+  - AI には、同じ会話の前の投稿、同じ相手・同じチャンネルの最近の投稿、進行中の仕事の題、ナレッジのまとめで同じ話題に入っている投稿（最大 3 件）、題が一致した Wiki のページを合わせて 2,000 字まで添えます。再編したページも関係するものを最大 3 枚（1 枚 600 字まで）、字数の枠とは別に添え、前の決定と食い違うときは背景に「12/5 の決定と違う」のように書かせます。共有の出来事に添えるのは、共有してよいと確かめられたものだけです。
   - 答えは、問いとおすすめと一緒に残ります。似た件のカードを作るとき、過去の答え（`delegation.precedent_limit`、既定 3 件）、承認済みの判断基準（最大 3 件。1 件 800 字を超えるものは除く）も、字数の枠とは別に AI に渡します。AI が過去の答えを根拠にしたカードには「前回の判断」が 1 行出ます。共有の出来事に、非共有の答え・ページ・投稿は渡しません。元の投稿が削除された答えも使いません。
   - 「今日」のナレッジの行に、直近 14 日のカードのうち何枚が過去の材料（同じ話題の投稿・Wiki・過去の答え・判断基準）を根拠にしたかを出します。
 - 段階 2・3 の判断に使う計測を `python goalie.py posts stats --dir C:/work/hub`（`--days 14`、`--json` も可）で表示します。判断カードを出した日に答えた割合と「判断不要」の割合、取り込みから表示までの時間、方向性あり・なし別の選択率（提案を作る・見送る・放置）、同じ内容が別の出来事になった重複、フィードから作った提案の承認率を、ハブの状態だけから集計します。本文・題・方向性の文面は使いません。直近 7 日の 1 行要約は `feed/計測.md` に書き、`today.md` の「未読の出来事」に出します。
@@ -1094,7 +1109,7 @@ Git で非共有のファイルが追跡中・再包含されている場合は�
 | 出来事 | `.goalie/feed-events.json` | 一覧が止まっていても、state と出来事ノートの区分を非共有にする（ノート本文は残るので、`agent/feed/` 自体を共有する運用では区分だけでは足りない）。Git 管理下で追跡中・再包含・除外なしのノートや、リンク・読めない・範囲外のノートや、台帳に指定があるのに Vault を特定できない場合は完了にせず停止失敗として確認待ちにする（履歴・同期済みは回収できない）。ほかの処理が使っている間は反映待ちとして保留に数える |
 | Discovery 評価 | `.goalie/discovery/evaluation.json` | `prompt.md` を消す（依頼は取り下げる） |
 | 登録済みの仕事 | `.goalie/works/*/state.json` の `discovery_origin` | 仕事の `prompt.md` を消す（依頼は取り下げる） |
-| ナレッジまとめ | Wiki の `digest/`・`private/digest/` の frontmatter | 生成が止まっていても、共有のまとめから非共有・削除の出典を外す。台帳に無い共有のまとめは原本を退避して外す（公開分は生成の再開時に作り直されるまで共有側に無い）。退避できない間は共有側を消さず、停止失敗として次の回に再試行する |
+| ナレッジまとめ・再編したページ | Wiki の `digest/`・`private/digest/` の frontmatter | 生成が止まっていても、共有のまとめから非共有・削除の出典を外す。再編したページは、その投稿に基づく行だけを外す（題の元になった投稿ならページごと）。台帳に無い共有のまとめは原本を退避して外す（公開分は生成の再開時に作り直されるまで共有側に無い）。退避できない間は共有側を消さず、停止失敗として次の回に再試行する |
 | 「今日」の候補 | `.goalie/today-pilot/catalog.json` | 棚卸しの対象外。「今日」は非共有のハブだけで動き、表示・承認・受け渡しの直前に毎回出典を照合する |
 
 止め方は 2 つです。どちらも、これまでの直前照合（依頼の取り出し・提案の承認・評価の受け取り・仕事の起動の直前の照合）はそのまま使い、足りない分だけを足しています。
@@ -1635,7 +1650,7 @@ python goalie.py run --dir C:/work/hub --show   # 段ごとの前回・次回・
 - `run` は段の表を見て、番が来た段を呼ぶだけです。段の中身や Obsidian は知りません。毎分の段は `vault import → system derivatives run --if-due → proposal import-decisions/export → work cycle → jobs（system targets sync・system jobs export・system jobs notify-stuck）→ vault export → vault today-sync（有効時）` の固定の順で、1 つの段が失敗してもほかの段は動きます（`system derivatives run --if-due` は派生物の出典の棚卸しで、前回の完走から 24 時間たったとき、未完走の続きがあるとき、共有側の残存・反映待ち・停止失敗が残っているときに 1 区切り進めます）。印付けや harvest などのバッチの段は待ちません。
 - 通常のフィード・提案ノートに書くのは vault の段です（[「今日」](../../docs/guides/personal-agent/README.md#今日)の共通ホーム `agent/today.md` では、毎分の vault today-sync が候補・承認・結果の領域を更新します）。`goalie vault import` が Vault の操作（判定・承認・依頼・出来事の選択）をハブに取り込み、`goalie vault export` がハブの状態を Vault に書きます。
 - 本人は `agent/today.md` の Meta Bind 操作で、元スレッド確認後に「未対応を確認」「返信済み」「対応済み」を記録し、未対応なら更新後に OK できます。受付・実行中の「取り消す」も次の `vault today-sync` が反映します。毎分の agent-cycle の「今日」はこのコマンド一つでノートの操作、処理、表示更新まで行います。新規候補のモデル依頼だけ既定15分間隔です。ボタンを使えないとき、`goalie proposal check-source --dir HUB --kind today ID VERSION --outcome open|replied|done` は、本人が元の会話を確認したことを記録します。`goalie request --dir HUB cancel REQUEST_ID` は依頼の取消です。対象は現在「今日」の依頼に限り。`job` は受け箱の実行用、`work` はワークスペースや Issue の確認用で、依頼の操作とは別です。
-- `batch` の段は `marking`（印付け）・`feed_triage`（振り分けと、`goalie knowledge digest` のナレッジのまとめ）・`knowledge_curate`（`goalie knowledge curate`。ナレッジの整理の探索・再訪。既定で有効）・`knowledge_curate_audit`（`goalie knowledge audit`。共有境界の監査と回答処理。15 分ごと）・`harvest`（`goalie posts harvest`）・`derivatives`（`goalie system derivatives run`。派生物の出典照合）・`auto_update`（[Git からの自動更新](#git-から-goalie-を自動更新する)、任意）です。`retention`（`goalie system prune --apply`。[古い記録の片付け](#古い記録を片付ける)）も毎日動きます。段の名前と `schedule` のキーは以前のままです。番が来た段のうち前の回と違う種類を優先し、1 回に 1 件だけ前景で動かします。番が無ければすぐ終わります。harvest は目標ごとに 1 件です。
+- `batch` の段は `marking`（印付け）・`feed_triage`（振り分けと、`goalie knowledge digest` のナレッジのまとめ、`goalie knowledge pages` のナレッジの再編）・`knowledge_curate`（`goalie knowledge curate`。ナレッジの整理の探索・再訪。既定で有効）・`knowledge_curate_audit`（`goalie knowledge audit`。共有境界の監査と回答処理。15 分ごと）・`harvest`（`goalie posts harvest`）・`derivatives`（`goalie system derivatives run`。派生物の出典照合）・`auto_update`（[Git からの自動更新](#git-から-goalie-を自動更新する)、任意）です。`retention`（`goalie system prune --apply`。[古い記録の片付け](#古い記録を片付ける)）も毎日動きます。段の名前と `schedule` のキーは以前のままです。番が来た段のうち前の回と違う種類を優先し、1 回に 1 件だけ前景で動かします。番が無ければすぐ終わります。harvest は目標ごとに 1 件です。
 - 「今日」の新しい候補は初回の範囲をフィードと共有し、1 回に最大 5 投稿を扱います。候補作りの報告は種類・資料 ID・要約に限定し、Python が承認対象の依頼文を組み立てます。既存の配信設定と本人確認の期限は変わりません。[不在中の動きと設計](../../docs/plans/2026-12-28-goalie-resident-design.md)
 - 「今日」では、根拠を確認できた候補のうち、却下もジョブ化もされていないものが `today_pilot.max_unacted_offers`（既定 5、整数 0〜80）に達すると、新規候補の生成を停止し、`agent/today.md` に停止中と表示します。
   表示枠を超えた候補も数えます。停止中は 1 日の生成枠を消費せず、未対応が上限を下回ると生成を再開します。0 でこの制限を無効にできます。
@@ -1683,7 +1698,7 @@ python C:\tools\goalie\goalie.py system prune --dir C:\work\hub --apply  # い�
 | フォルダ | 書き手 | 中身 |
 | --- | --- | --- |
 | `config/` | 人とウィザード | `goalie.json`・`obsidian.json` |
-| `ledger/` | goalie | フィード（`feed-events.json`・`feed-recurrence.json`・`feed-triage.json`・`feed/`）、ナレッジのまとめ `knowledge-digest.json`、ナレッジの整理 `knowledge-curate.json`、`tool-directives.jsonl`、トリアージの学習台帳 `learning.jsonl`、`schedule.json`・`batch.json`、`today-pilot/` |
+| `ledger/` | goalie | フィード（`feed-events.json`・`feed-recurrence.json`・`feed-triage.json`・`feed/`）、ナレッジのまとめ `knowledge-digest.json`、ナレッジの再編 `knowledge-pages.json`、ナレッジの整理 `knowledge-curate.json`、`tool-directives.jsonl`、トリアージの学習台帳 `learning.jsonl`、`schedule.json`・`batch.json`、`today-pilot/` |
 | `queue/` | 外から入り、処理したら消す | `vault-decisions/`・`feed-inbox/` |
 
 - ワークスペースの中核（`state.json`・`state-events.jsonl`・`works/`・`archive/`・`discovery/`・routines・`runs/`・`prompt.md`・`hook.jsonl`）とロックは動かしません。`.copilot-jobs/` も変えません。

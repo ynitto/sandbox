@@ -33,6 +33,7 @@ LIST_DAYS, LIST_MAX = 14, 100
 USED_DAYS = 14          # 「過去の材料を使ったカード」を数える期間
 MAX_ANSWERS = 500       # 似た答えを探す範囲（新しい順）。ponytail: 毎回全件と比べる。遅くなったら索引を作る
 MAX_EVENT_ANSWERS = 5   # 1 出来事に残す答え
+MAX_PAGES, MAX_PAGE = 3, 600   # 添える再編済みのページの枚数と、1 枚の字数
 MAX_CRITERION = 800     # 判断基準は途中で切ると例外が落ちるので、これより長いものは渡さない
 
 
@@ -64,7 +65,12 @@ def library(hub: Path, events: dict | None = None, scanned: dict | None = None) 
             pages = list(table.values())
     except (ImportError, OSError, ValueError, KeyError, TypeError):
         pages = []
-    return {"works": works, "pages": pages, "topics": topics(hub), **judgments(hub, events or {}, scanned or {})}
+    try:
+        import knowledge_pages
+        knowledge = knowledge_pages.shelf(hub)
+    except (ImportError, OSError, ValueError, KeyError, TypeError):
+        knowledge = []
+    return {"works": works, "pages": pages, "knowledge": knowledge, "topics": topics(hub), **judgments(hub, events or {}, scanned or {})}
 
 
 def topics(hub: Path) -> dict:
@@ -90,13 +96,17 @@ def record(event: dict, card: dict | None, choice: str, at: str, note: str = "")
     del rows[:-MAX_EVENT_ANSWERS]
 
 
-def said(at: str, ask: str, answer: str) -> str:
+def day(at: str) -> str:
     import feed_events as fe
     moment = fe.parse_time(at)
-    day = f"{moment.month}/{moment.day}" if moment else ""
-    if moment and moment.year != dt.date.today().year:
-        day = f"{moment.year}/{day}"
-    return f"{day}「{fe.excerpt(ask, LIMITS['ask'])}」に「{fe.excerpt(answer, 100)}」と答えました"
+    if not moment:
+        return "日付不明"
+    return ("" if moment.year == dt.date.today().year else f"{moment.year}/") + f"{moment.month}/{moment.day}"
+
+
+def said(at: str, ask: str, answer: str) -> str:
+    import feed_events as fe
+    return f"{day(at)}「{fe.excerpt(ask, LIMITS['ask'])}」に「{fe.excerpt(answer, 100)}」と答えました"
 
 
 def judgments(hub: Path, events: dict, scanned: dict) -> dict:
@@ -213,6 +223,13 @@ def context(event: dict, members: list[dict], pool: list[dict], shelf: dict) -> 
     for page in hits[:3]:
         add("Wiki", f"{page['title']}: {fe.excerpt(page['body'], MAX_SNIPPET - 40)}",
             {"page": page["path"].as_posix(), "title": page["title"]})
+    for page, lines in knowledge(shelf.get("knowledge") or [], body, talk, pool, public):
+        text = "\n".join([f"{page['title']} — {page['question']}", *(
+            f"- {row['section']}（{day(row['at'])}）{row['text']}"
+            for row in lines)])
+        add("ナレッジ", text, {"page": page["path"], "title": page["title"]}, whole=True)
+        hashes.update({key.split("|", 1)[1]: source["hash"] for row in lines for key, source in row["sources"].items()
+                       if key.split("|", 1)[1] in {item["identity"] for item in pool}})
     answers = [row for row in shelf.get("answers") or [] if not public or row["visibility"] == "public"]
     if answers and shelf["answer_limit"]:
         import discovery
@@ -236,6 +253,37 @@ def context(event: dict, members: list[dict], pool: list[dict], shelf: dict) -> 
     return rows, hashes
 
 
+def knowledge(shelf: list[dict], body: str, talk: set[str], pool: list[dict], public: bool) -> list[tuple[dict, list[dict]]]:
+    """この出来事に関係する再編済みのページ（最大 MAX_PAGES）と、いまの投稿と合っている新しい行。"""
+    import discovery
+    import goalie
+    pages = [page for page in shelf if not public or page["visibility"] == "public"]
+    if not pages:
+        return []
+    scores = {row["id"]: score for row, score in discovery.semantic_search(
+        [{"id": page["id"], "kind": "", "locations": [], "summary": " ".join(
+            [page["title"], page["question"], *(row["text"] for row in page["lines"])])} for page in pages], body, len(pages))}
+    version = {item["identity"]: item["content_hash"] for item in pool}
+    out = []
+    for page in pages:
+        cited = any(key.split("|", 1)[1] in talk for row in page["lines"] for key in row["sources"])
+        named = len(page["title"]) >= 3 and page["title"].casefold() in body
+        score = scores.get(page["id"], 0)
+        # 投稿が編集されて読み直し待ちの行は渡さない。集約から消えただけの古い投稿の行は使う。
+        lines = [row for row in page["lines"] if all(
+            version.get(key.split("|", 1)[1], source["hash"]) == source["hash"] for key, source in row["sources"].items())]
+        if lines and (cited or named or score >= goalie.PRECEDENT_MIN_SIMILARITY):
+            kept, used = [], 0
+            for row in sorted(lines, key=lambda row: row["at"], reverse=True):
+                used += len(row["text"])
+                if kept and used > MAX_PAGE:
+                    break
+                kept.append(row)
+            out.append((cited, named, score, page["id"], page, kept))
+    out.sort(key=lambda row: row[:4], reverse=True)
+    return [(page, lines) for *_, page, lines in out[:MAX_PAGES]]
+
+
 def posts_text(members: list[dict]) -> str:
     return "\n".join(item.get("title", "") + "\n" + item.get("body", "") for item in members).casefold()
 
@@ -254,6 +302,8 @@ PROMPT = (
     "  - sources: 背景と理由の根拠にした資料の id の配列。会話そのものは s0、参考資料は s1 以降。1 つ以上",
     "  - 参考資料の「前回の判断」は、似た件で本人が出した答え。状況が同じならその答えに沿っておすすめを作り、"
     "違うなら何が違うかを why に書く。どちらでも使ったら id を sources に入れる",
+    "  - 参考資料の「ナレッジ」は、これまでの投稿を整理したもの。会話の内容がそこにある決定と食い違うときは、"
+    "background に「12/5 の決定と違う」のように日付を入れて書き、どちらを有効にするかを本人に聞く。使ったら id を sources に入れる",
     "  - 参考資料の「判断基準」は、本人が承認したもの。条件に当てはまり、例外に当たらないときだけ従い、id を sources に入れる",
 )
 EXAMPLE = {"ask": "…", "background": "…", "recommend": "…", "why": "…", "unknown": "", "draft": "", "sources": ["s0"]}

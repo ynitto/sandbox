@@ -194,6 +194,7 @@ class DomainCliTests(unittest.TestCase):
              ["--max-pages", "4", "--max-memories", "2"]),
             ("knowledge_digest", ["knowledge", "digest", "--max-topics", "2", "--max-posts", "5"],
              ["--max-topics", "2", "--max-posts", "5"]),
+            ("knowledge_pages", ["knowledge", "pages", "--undo", "abc"], ["--undo", "abc"]),
             ("knowledge_curate", ["knowledge", "audit"], []),
             ("knowledge_curate", ["knowledge", "undo", "abc"], ["abc"]),
             ("posts_mark", ["posts", "mark", "run"], []),
@@ -203,7 +204,7 @@ class DomainCliTests(unittest.TestCase):
                 with patch(module + ".main", return_value=0) as main:
                     path = ["--dir", "hub"]
                     domain_cli.main(args[:index] + path + args[index:] + flags, None)
-                    first = [] if module == "knowledge_digest" else [args[-1] if module == "posts_mark" else args[1]]
+                    first = [] if module in ("knowledge_digest", "knowledge_pages") else [args[-1] if module == "posts_mark" else args[1]]
                     main.assert_called_once_with(first + path + expected + flags)
 
     def test_today_approval_replay_uses_the_same_request(self):

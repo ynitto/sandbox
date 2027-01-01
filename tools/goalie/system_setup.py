@@ -38,7 +38,7 @@ GOALIE_MODULES = (
     "goalie.py", "system_setup.py", "runner.py", "job_sweep.py", "job_unstick.py", "queue_cli.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
     "personal_ops.py", "posts.py", "posts_doctor.py", "posts_normalize.py", "posts_mark.py", "feed_events.py",
-    "stages.py", "auto_update.py", "feed_triage.py", "feed_cards.py", "feed_levels.py", "feed_audit.py", "learning.py", "knowledge_digest.py",
+    "stages.py", "auto_update.py", "feed_triage.py", "feed_cards.py", "feed_levels.py", "feed_audit.py", "learning.py", "knowledge_digest.py", "knowledge_pages.py",
     "knowledge_curate.py", "feed_switch.py", "derivatives.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py", "layout.py", "report_ticket.py",
     "machine_steps.py", "check_gate.py", "execution_exceptions.py", "action_approvals.py", "criteria.py", "judgment_review.py",
@@ -3829,7 +3829,7 @@ OLD_GOALIE_CLI = re.compile(
     r"|(?:(?:^|[/\\\s])goalie\.(?:py|cmd)|^(?:\S*[/\\])?goalie)\s+(?:" + "|".join(OLD_COMMANDS) + r")"
     r"|(?:^|[/\\\s])goalie\s+(?:intake|derivatives)"
     r"|(?:^|[/\\\s])goalie(?:\.py|\.cmd)?\s+posts\s+migrate"
-    r"|(?:^|[/\\\s])(?:posts|posts_mark|knowledge_curate|knowledge_digest|derivatives|feed_events|feed_triage)\.py)(?:\s|$)", re.I)
+    r"|(?:^|[/\\\s])(?:posts|posts_mark|knowledge_curate|knowledge_digest|knowledge_pages|derivatives|feed_events|feed_triage)\.py)(?:\s|$)", re.I)
 
 
 def old_cli_invocation(command, args) -> bool:

@@ -9,7 +9,7 @@ import sys
 
 ACTIONS = {
     "posts": ("event", "harvest", "list", "check", "mark", "stats", "format", "normalize"),
-    "knowledge": ("curate", "digest", "audit", "undo", "selfcheck"),
+    "knowledge": ("curate", "digest", "pages", "audit", "undo", "selfcheck"),
     "goal": ("init", "show", "tick", "act", "review"),
     "work": ("add", "list", "bind", "archive", "check", "resolve-send", "cycle", "pattern"),
     "policy": ("simulate", "report", "criteria", "hook", "ack"),
@@ -54,7 +54,7 @@ def help_main():
 
 管理対象:
   posts      投稿・出来事（event・harvest・list・check・mark preview/run・stats・format・normalize）
-  knowledge  ナレッジ（curate・digest・audit・undo・selfcheck）
+  knowledge  ナレッジ（curate・digest・pages・audit・undo・selfcheck）
   proposal   候補・提案の確認と採否
   request    承認済みの依頼
   goal       目標（init・show・tick・act・review）
@@ -101,6 +101,9 @@ def main(argv, dispatch):
         if action == "digest":
             import knowledge_digest
             return knowledge_digest.main([*path, *rest])
+        if action == "pages":
+            import knowledge_pages
+            return knowledge_pages.main([*path, *rest])
         import knowledge_curate
         return knowledge_curate.main([action, *path, *rest])
     if command == "system setup":

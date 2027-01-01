@@ -284,6 +284,8 @@ def slow_stages(hub: Path, config: dict, now: dt.datetime | None = None) -> list
     # 同じ枠で独立に実行する。未指定のまとめだけが振り分けに追随する。
     if state["digest"]:
         commands.append(["goalie", "knowledge", "digest", "--dir", d])
+    if feed_switch.pages(hub, config):
+        commands.append(["goalie", "knowledge", "pages", "--dir", d])
     if commands:
         specs.append(("feed_triage", "feed_triage", commands, rules.get("feed_triage", {"every_min": 15})))
     # ナレッジの整理（Wiki の整理と記憶の昇華の提案）は少しずつ進める独立段。間隔は未処理＋再訪待ちの件数で決める

@@ -37,10 +37,10 @@ def jobs_parser() -> argparse.ArgumentParser:
     close.add_argument("--id", help="閉じる依頼の ID（一覧に出た ID）")
     close.add_argument("--confirm", help="--id で出た確認番号を指定して閉じる")
 
-    withdraw = sub.add_parser("withdraw", help="自動生成の未送信の印付け・振り分けを取り下げる（既定は確認のみ）")
+    withdraw = sub.add_parser("withdraw", help="自動生成の未送信の印付け・振り分け・ナレッジの再編を取り下げる（既定は確認のみ）")
     withdraw.add_argument("--dir", required=True, help="ハブのフォルダ")
-    withdraw.add_argument("--kind", choices=("auto", "posts-mark", "feed-triage"), default="auto",
-                          help="取り下げる種類（既定 auto: 印付けと振り分けの両方）")
+    withdraw.add_argument("--kind", choices=("auto", "posts-mark", "feed-triage", "knowledge-pages"), default="auto",
+                          help="取り下げる種類（既定 auto: 印付け・振り分け・ナレッジの再編のすべて）")
     withdraw.add_argument("--confirm", help="確認番号を指定して適用する")
 
     approvals = sub.add_parser("approvals", help="承認待ちで止まった作業と止めた操作を見る・選ぶ（既定は一覧のみ）")

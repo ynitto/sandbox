@@ -13,6 +13,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 import feed_triage
+import knowledge_pages
 import layout
 import posts
 import posts_mark
@@ -22,7 +23,13 @@ SUFFIX = runner.OPERATOR_WITHDRAWN_SUFFIX
 KINDS = {
     "posts-mark": (posts_mark.load_ledger, posts_mark.LOCK, ("-posts-mark", "-intake-mark")),
     "feed-triage": (feed_triage.load_ledger, feed_triage.LOCK, ("-feed-triage",)),
+    "knowledge-pages": (knowledge_pages.load_ledger, knowledge_pages.LOCK, ("-knowledge-pages",)),
 }
+
+
+def _ledger(hub: Path, kind: str) -> Path:
+    return hub / posts_mark.LEDGER if kind == "posts-mark" else layout.at(
+        hub, knowledge_pages.LEDGER if kind == "knowledge-pages" else feed_triage.LEDGER)
 
 
 def _path(path: Path) -> None:
@@ -56,11 +63,13 @@ def _candidate(hub: Path, box: Path, kind: str):
     raw = path.read_bytes()
     meta, _ = runner.split_meta(raw.decode("utf-8-sig"), strict=True)
     hashes = ({item["identity"]: item["body_hash"] for item in pending["items"]}
-              if kind == "posts-mark" else
+              if kind == "posts-mark" else pending["hashes"] if kind == "knowledge-pages" else
               {key: digest for event in pending["events"] for key, digest in event["hashes"].items()})
     guard = meta.get("intake_guard")
     if (meta.get("stage") != "candidate_generation" or not isinstance(guard, dict)
-            or guard.get("hashes") != hashes or guard.get("shared") is not False
+            or not isinstance(guard.get("hashes"), dict)
+            # 振り分けの依頼は、会話の投稿のほかに、添えた参考資料の版も照合に含めている。
+            or not (hashes.items() <= guard["hashes"].items() if kind == "feed-triage" else guard["hashes"] == hashes) or guard.get("shared") is not False
             or any(key in meta for key in ("scope", "to", "handoff_target", "handoff_issued", "engine_run",
                                              "machine", "approval_id", "attempt"))):
         return None, "未送信の自動生成依頼と確認できない"
@@ -89,7 +98,7 @@ def withdraw_unsent(hub: Path, box: Path, job_id: str, kind: str) -> bool:
     """対象の台帳のロック中に呼ぶ。照合後に取得された依頼は動かさない。"""
     try:
         _path(box / ".claim.lock")
-        _path(layout.at(hub, feed_triage.LEDGER) if kind == "feed-triage" else hub / posts_mark.LEDGER)
+        _path(_ledger(hub, kind))
         with runner.claim_lock(box, wait=0):
             row, _ = _candidate(hub, box, kind)
             if not row or row["id"] != job_id:
@@ -134,8 +143,7 @@ def run(hub: Path, kind: str = "auto", confirm: str | None = None) -> int:
         for name in kinds:
             _, lock, _ = KINDS[name]
             _path(hub / lock)
-            ledger = hub / posts_mark.LEDGER if name == "posts-mark" else layout.at(hub, feed_triage.LEDGER)
-            _path(ledger)
+            _path(_ledger(hub, name))
             locks.enter_context(posts_mark.LedgerLock(hub, lock=lock, recover_stale=False))
         locks.enter_context(runner.result_export_lock(box / ".claim.lock"))
         rows = []

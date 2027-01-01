@@ -113,8 +113,12 @@ def render(service, requests=None, *, note=None):
         text += [*alert, ""]
     try:   # 集約マークダウンのまとめの進み具合（件数と時刻だけ）
         import knowledge_digest
+        import knowledge_pages
         line, warning = knowledge_digest.status(service.hub, service.now)
-    except (OSError, ValueError, layout.Migrating):
+        pages_line, pages_warning = knowledge_pages.status(service.hub, service.now)
+        line = pages_line or line          # 再編が動いていれば、まとめの件数でなく再編の進み具合を出す
+        warning = "。".join(filter(None, (warning, pages_warning)))
+    except (OSError, ValueError, KeyError, TypeError, layout.Migrating):
         line, warning = "", "状態を読めません"
     if line or warning:
         shelf = feed_cards.load(service.hub)
@@ -197,6 +201,9 @@ def render(service, requests=None, *, note=None):
             text += metadata_button("OK（表示した案を依頼）", f"today_ok_{ref[6:]}", version, style="primary")
     if feed and (feed["waiting"] or feed["rest"]):
         text += ["", f"確認中 {feed['waiting']}件 ・ 判断不要とみたもの {feed['rest']}件（[[{feed['list']}|一覧]]）"]
+    if note:
+        import knowledge_pages
+        text += knowledge_pages.today_lines(service.hub, service.now)
     if service.cfg.get("ui_approve") is True:
         needs_check = [r for r in rows if r not in verified
                        and jobs.get((r["candidate_id"], r["version"])) not in TERMINAL

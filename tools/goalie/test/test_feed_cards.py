@@ -211,6 +211,18 @@ class CardTests(unittest.TestCase):
         prompt = self.judge({"again": (None, 2)}, minute=60 * 24 + 11)
         self.assertIn("「別の答え: 内訳を確認してから返す」と答えました", prompt)
 
+    def test_unsent_request_with_past_material_can_be_withdrawn(self):
+        import job_sweep
+        self.scene()
+        self.judge({"plan": (CARD, 4)})
+        self.today()
+        self.click("自分でやる")
+        self.later()
+        now = NOW + dt.timedelta(minutes=60 * 24 + 11)
+        ft.run(self.ws, ["山田"], now=now)
+        job_id = ft.load_ledger(self.ws)["pending"]["job_id"]
+        self.assertTrue(job_sweep.withdraw_unsent(self.ws, self.box, job_id, ft.LABEL))
+
     def shelf(self, visibility):
         row = dict(id="x", kind="", locations=[], at="2026-12-01T00:00:00+09:00", summary="移行を B 案で進めてよいか",
                    visibility=visibility, hashes={"teams:g:old": "h"}, recommend="進める", said="答えの記録")
