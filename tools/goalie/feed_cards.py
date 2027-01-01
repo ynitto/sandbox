@@ -17,6 +17,7 @@ import posts
 
 CARDS = Path(".goalie/feed-cards.json")
 CHOICES = ".goalie/card-choices"
+SECTION = "判断の材料"          # 出来事ノートの節
 LIST_NOTE = Path("feed") / "判断不要.md"
 ACTIONS = {"go": "おすすめで進める", "self": "自分でやる", "skip": "判断不要"}
 ANSWERS = {**ACTIONS, "other": "別の答え"}   # 「別の答え」は出来事のノートで選ぶ
@@ -85,12 +86,13 @@ def topics(hub: Path) -> dict:
             for key, row in ledger["topics"].items() if key.split("|", 2)[-1].startswith(("kw:", "cross:"))}
 
 
-def record(event: dict, card: dict | None, choice: str, at: str, note: str = "") -> None:
+def record(event: dict, card: dict | None, choice: str, at: str, note: str = "", proposal: str = "") -> None:
     """本人の答えを、問いとおすすめと一緒に出来事へ残す。次のカードの材料にする。"""
     if not card:
         return   # 問いを作れなかったカードは、答えだけ残しても使えない
     row = {"ask": card["ask"], "background": card["background"], "recommend": card["recommend"], "choice": choice,
-           "note": note, "at": at, "criteria": [ref["criterion"] for ref in card["sources"] if "criterion" in ref]}
+           "note": note, "at": at, "criteria": [ref["criterion"] for ref in card["sources"] if "criterion" in ref],
+           **({"proposal": proposal} if proposal else {})}
     rows = event.setdefault("answers", [])
     if not rows or any(rows[-1].get(key) != row[key] for key in ("ask", "choice", "note")):
         rows.append(row)
@@ -139,12 +141,15 @@ def judgments(hub: Path, events: dict, scanned: dict) -> dict:
             if not isinstance(row, dict) or row.get("choice") not in ANSWERS or any(
                     not isinstance(row.get(key), str) for key in ("ask", "background", "recommend", "note", "at")):
                 continue
-            answer = ANSWERS[row["choice"]] + (f": {row['note']}" if row["note"] else "")
+            if row.get("proposal") and not row.get("outcome"):
+                continue   # 提案を作っただけで、採否はまだ決まっていない
+            rejected = row.get("outcome") == "rejected"
+            answer = ("おすすめを却下" if rejected else ANSWERS[row["choice"]]) + (f": {row['note']}" if row["note"] else "")
             rows.append({"id": f"{event_id}-{number}", "kind": "", "locations": [], "at": row["at"],
                          "summary": f"{row['ask']} {row['background']}", "visibility": visibility,
                          "hashes": {item["identity"]: item["content_hash"] for item in members},
                          "recommend": row["recommend"], "said": said(row["at"], row["ask"], answer)})
-            past.append({"criteria": row.get("criteria") or [], "hit": False if row["choice"] == "other" else None,
+            past.append({"criteria": row.get("criteria") or [], "hit": False if rejected or row["choice"] == "other" else None,
                          "at": row["at"]})
     rows.sort(key=lambda row: row["at"], reverse=True)
     try:
