@@ -840,6 +840,52 @@ class SetupWizardTests(unittest.TestCase):
         saved = self.today_config()[1]
         self.assertEqual((saved["copilot_dispatch"], saved["sources"], saved["enabled"]), (False, ["teams"], True))
 
+    def test_today_vault_is_recorded_only_when_chosen(self):
+        options = ("--sync-dir", str(self.sync))
+        code, screen, _ = self.converse([""], *options)
+        self.assertEqual(code, 0)
+        self.assertNotIn("private_vault", self.today_config()[1])
+        self.assertIn("未設定（非共有の詳細は伏せる）", screen)
+        code, screen, _ = self.converse(edit("today_vault", "") + [""], *options)
+        self.assertEqual(code, 0)
+        self.assertNotIn("private_vault", self.today_config()[1])
+        code, screen, _ = self.converse(edit("today_vault", "1") + [""], *options)
+        self.assertEqual(code, 0)
+        self.assertIn("「今日」ノートのある Vault は、あなた本人だけが見るものですか？", screen)
+        self.assertIs(self.today_config()[1]["private_vault"], True)
+        code, _, _ = self.converse([""], *options)
+        self.assertEqual(code, 0)
+        self.assertIs(self.today_config()[1]["private_vault"], True)
+        code, _, _ = self.converse(edit("today_vault", "0") + [""], *options)
+        self.assertEqual(code, 0)
+        self.assertIs(self.today_config()[1]["private_vault"], False)
+        code, _, _ = self.converse([""], *options)
+        self.assertEqual(code, 0)
+        self.assertIs(self.today_config()[1]["private_vault"], False)
+        path, today = self.today_config()
+        today["private_vault"] = True
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["today_pilot"] = today
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        result = self.run_wizard("--yes")
+        self.assertEqual(result.returncode, 0)
+        self.assertIs(self.today_config()[1]["private_vault"], True)
+
+    def test_today_vault_choice_is_not_applied_without_today_pilot(self):
+        options = ("--sync-dir", str(self.sync))
+        code, _, _ = self.converse([""], *options)
+        self.assertEqual(code, 0)
+        path, _ = self.today_config()
+        config = json.loads(path.read_text(encoding="utf-8"))
+        del config["today_pilot"]
+        path.write_text(system_setup.json_text(config), encoding="utf-8")
+        code, screen, _ = self.converse(edit("today_vault", "1") + [""], *options)
+        self.assertEqual(code, 0)
+        self.assertIsNone(self.today_config()[1])
+        self.assertIn("今日のノートを見る範囲の選択を反映していません", screen)
+        self.assertIn("未設定（選択を反映できません）", screen)
+        self.assertNotIn("本人だけ（非共有の問いも表示）", screen)
+
     def test_digest_row_matches_what_batch_runs(self):
         import feed_switch
         import stages

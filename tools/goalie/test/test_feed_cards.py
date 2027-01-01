@@ -629,6 +629,66 @@ class CardTests(unittest.TestCase):
         for hidden in (CARD["background"], CARD["why"], CARD["draft"]):
             self.assertNotIn(hidden, page)
 
+    def set_private_vault(self, value):
+        path = self.ws / fixtures.CONFIG
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if value is None:
+            data["today_pilot"].pop("private_vault", None)
+        else:
+            data["today_pilot"]["private_vault"] = value
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    def private_today_scene(self):
+        self.prepare()
+        private = self.open_private()
+        fixtures.post_file(private, "PRIVATE-FILENAME-MARKER.md", id="plan", body="山田さん、B 案で進めてよいですか",
+                           author="PRIVATE-AUTHOR-MARKER", posted_at=self.at(-30), thread_id="t",
+                           title="PRIVATE-TITLE-MARKER")
+        self.sync()
+        card = {**CARD, "ask": "PRIVATE-ASK-MARKER を進めますか？", "sources": ["s0"]}
+        self.judge({"PRIVATE-TITLE-MARKER": (card, 4)})
+        return card
+
+    def test_private_vault_true_shows_private_cards_on_today(self):
+        card = self.private_today_scene()
+        self.set_private_vault(True)
+        page = self.today()
+        self.assertIn(card["ask"], page)
+        self.assertIn("非共有", page)
+        self.assertIn("**背景**", page)
+        self.assertIn(CARD["background"], page)
+        self.assertIn("提案を作る（承認は別に確認）", page)
+        self.assertNotIn("おすすめで進める", page)
+        self.assertNotIn("非共有の出来事を確認", page)
+        self.click("提案を作る（承認は別に確認）")
+        [path] = (self.ws / ".goalie/discovery/proposals").glob("pf*.json")
+        self.assertEqual(ob.read(path)["status"], "pending")
+        page = self.today(4)
+        self.assertIn("PRIVATE-ASK-MARKER", page)
+        self.assertIn("提案を開いて判定する", page)
+        self.assertNotIn("非共有のため詳細は提案ノートで確認", page)
+        proposal = ob.read(path)
+        for value in (False, None, 1, "true"):
+            with self.subTest(value=value):
+                self.set_private_vault(value)
+                page = self.today(5)
+                self.assertIn("非共有のため詳細は提案ノートで確認", page)
+                self.assertIn("提案一覧を開く", page)
+                self.assertNotIn("提案を開いて判定する", page)
+                self.assertNotIn(proposal["title"], page)
+                self.assertNotIn(proposal["why"], page)
+                self.assertNotIn("PRIVATE-", page)
+
+    def test_private_vault_false_and_non_bool_keep_hiding(self):
+        self.private_today_scene()
+        for value in (False, 1, "true"):
+            with self.subTest(value=value):
+                self.set_private_vault(value)
+                page = self.today()
+                self.assertIn("非共有の出来事を確認", page)
+                self.assertNotIn("PRIVATE-", page)
+                self.assertNotIn(CARD["background"], page)
+
     def test_floor_does_not_hide_existing_verified_offer(self):
         self.prepare()
         self.post("mine", "a", "山田さん、確認をお願いします", author="田中", posted=self.at(-30))

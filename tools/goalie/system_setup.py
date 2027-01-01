@@ -467,6 +467,16 @@ def today_label(mode: str, block) -> str:
     return ("Copilot配信あり" if block.get("copilot_dispatch") is True else "表示のみ") + f"（取得元 {names}、{hub}）"
 
 
+def today_vault_label(block) -> str:
+    """確認画面の「今日のノートを見る範囲」。厳密な true 以外は伏せる側。"""
+    value = block.get("private_vault") if isinstance(block, dict) else None
+    if value is True:
+        return "本人だけ（非共有の問いも表示）"
+    if value is False:
+        return "共有または不明（非共有の詳細は伏せる）"
+    return "未設定（非共有の詳細は伏せる）"
+
+
 HARVEST_SCHEDULE = {"at": ["06:00", "13:00", "20:00"], "grace_hours": 6}
 OLD_HARVEST_SCHEDULE = {"at": "08:00", "grace_hours": 6}   # 前の版のウィザードが書いた既定値
 
@@ -666,7 +676,7 @@ GROUPS = (
     ("自動実行", ("dagu", "stay", "session_tool", "hook_mode", "retention")),
     ("Obsidian", ("obsidian", "wiki_dir")),
     ("Teams・メールの読み込み", ("posts_public", "posts_private", "posts_me", "posts_sources", "posts_copilot")),
-    ("Obsidianに出す機能", ("feed", "digest", "today")),
+    ("Obsidianに出す機能", ("feed", "digest", "today", "today_vault")),
     ("業務係", ("routines",)),
 )
 FIELDS = {
@@ -692,6 +702,9 @@ FIELDS = {
     "feed": ("出来事の一覧", "既定は使います。止めると一覧への追加と振り分けが止まります。"),
     "digest": ("ナレッジのまとめ", "既定は一覧に追随します。止めると Wiki にまとめを追加しません。"),
     "today": ("今日のページ", "既定は表示のみです。止めると表示の更新と候補の配信が止まります。"),
+    "today_vault": ("今日のノートを見る範囲",
+                    "「今日」のある Vault が本人だけのものなら、非共有の問いもノートに出せます。"
+                    "共有している・分からない場合は伏せたままです。"),
     "routines": ("業務係を使う", "定型業務の管理場所を作ります。既定では作りません。"),
 }
 DIGEST_MODES = {"1": "一覧に追随", "2": "独立ON", "0": "OFF"}
@@ -840,6 +853,7 @@ class Wizard:
         self.picked_feed: str | None = None
         self.picked_today: str | None = None
         self.picked_dispatch: bool | None = None   # 「今日」の Copilot 配信を画面で選び直したときだけ
+        self.picked_private_vault: bool | None = None   # 「今日」の Vault が本人専用かを画面で選んだときだけ
         self.picked_places: dict[str, list[str]] = {}
         self.picked_roots: list[str] | None = None
         self.picked_stay: int | None = None
@@ -1098,13 +1112,13 @@ class Wizard:
                 # 配信は画面で明示的に選んだときだけ変える（取得元などの手書きの値はそのまま）。
                 if value == "on" and source == "変更" and self.picked_dispatch is not None:
                     switch["copilot_dispatch"] = self.picked_dispatch
-                return value, {"today_pilot": {**TODAY_DEFAULTS, **kept, **switch}}
+                return self.with_private_vault(value, {"today_pilot": {**TODAY_DEFAULTS, **kept, **switch}})
         if saved is None:
             self.sources["today"] = "設定を読めないため変えません"
             return "off", {}
         if saved:
             self.sources["today"] = "前回"
-            return ("on" if today_active(current) else "off"), saved
+            return self.with_private_vault("on" if today_active(current) else "off", saved)
         written = self.settings.get("today_pilot")
         if "today_pilot" in self.settings and not (isinstance(written, str) and written in TODAY_MODES):
             self.sources["today"] = "前回の設定が不正なため停止"
@@ -1113,9 +1127,19 @@ class Wizard:
             self.sources["today"] = "前回"
             if (self.hub / GOALIE_CONFIG).exists():
                 return "off", {}   # 前に書いた項目を人が消した
-            return written, {"today_pilot": {**TODAY_DEFAULTS, "enabled": written == "on"}}
+            return self.with_private_vault(written, {"today_pilot": {**TODAY_DEFAULTS, "enabled": written == "on"}})
         self.sources["today"] = "既定"
-        return "on", {"today_pilot": dict(TODAY_DEFAULTS)}
+        return self.with_private_vault("on", {"today_pilot": dict(TODAY_DEFAULTS)})
+
+    def with_private_vault(self, mode: str, block: dict) -> tuple[str, dict]:
+        """画面で明示したときだけ private_vault を載せる。未選択では書き足さない。"""
+        if self.picked_private_vault is None:
+            return mode, block
+        current = block.get("today_pilot") if isinstance(block, dict) else None
+        if not isinstance(current, dict):
+            return mode, block
+        self.sources["today_vault"] = "変更"
+        return mode, {"today_pilot": {**current, "private_vault": self.picked_private_vault}}
 
     def names(self, key: str, explicit) -> list[str]:
         """呼び名・チャンネルの一覧を、画面での変更、渡された値、前回の値の順に決める。既定は空。"""
@@ -1205,6 +1229,12 @@ class Wizard:
             "feed": "使う" if self.feed == "on" else "使わない",
             "digest": DIGEST_MODES[mode] + (("（ON）" if followed else "（OFF）") if mode == "1" else ""),
             "today": today_label(self.today, self.today_block.get("today_pilot")),
+            "today_vault": (
+                "未設定（選択を反映できません）"
+                if self.picked_private_vault is not None
+                and not isinstance(self.today_block.get("today_pilot"), dict)
+                else today_vault_label(self.today_block.get("today_pilot"))
+            ),
         }
 
     def confirm_settings(self) -> bool:
@@ -1267,7 +1297,8 @@ class Wizard:
                 f"{rows['obsidian']}、Wiki {self.wiki_dir}",
                 f"共有用 {len(self.posts_places['posts_public'])}件、非共有用 {len(self.posts_places['posts_private'])}件、"
                 f"呼び名{'あり' if self.posts_me else 'なし'}、{rows['posts_sources']}、非共有をCopilotに{rows['posts_copilot']}",
-                f"一覧 {rows['feed']}、まとめ {rows['digest']}、今日 {rows['today']}",
+                f"一覧 {rows['feed']}、まとめ {rows['digest']}、今日 {rows['today']}、"
+                f"今日のノート {rows['today_vault']}",
                 rows["routines"],
             ]
             for number, ((name, _), summary) in enumerate(zip(GROUPS, summaries, strict=True), 1):
@@ -1423,6 +1454,8 @@ class Wizard:
             self.pick_feed()
         elif key == "today":
             self.pick_today()
+        elif key == "today_vault":
+            self.pick_today_vault()
         elif key == "artifacts":
             self.pick("artifacts", "成果物フォルダ", [self.root / "artifacts"])
         elif key == "roots":
@@ -1575,6 +1608,15 @@ class Wizard:
                 print("配信の設定は変えませんでした。")
         elif answer:
             print("1、2、0 のいずれかを入力してください。")
+
+    def pick_today_vault(self) -> None:
+        print("「今日」ノートのある Vault は、あなた本人だけが見るものですか？")
+        print("共有している、または分からない場合は、非共有の問いなどを伏せたままにします。")
+        answer = input("（1: 本人だけ、0: 共有している・分からない、Enter: 変更しない） > ").strip()
+        if answer in ("1", "0"):
+            self.picked_private_vault = answer == "1"
+        elif answer:
+            print("1 か 0 を入力してください。")
 
     def note_external(self, label: str, path: Path) -> None:
         if not path.resolve().is_relative_to(self.root.resolve()):
@@ -2179,7 +2221,12 @@ class Wizard:
         path = self.hub / GOALIE_CONFIG
         if path.parent.resolve() != self.hub.resolve() / GOALIE_CONFIG.parent:
             raise ValueError("goalie.json の保存先にリンクは使えません")
-        if self.sources["today"] not in ("変更", "指定") or not (path.exists() or path.is_symlink()):
+        if ((self.sources["today"] not in ("変更", "指定") and self.picked_private_vault is None)
+                or not (path.exists() or path.is_symlink())):
+            return
+        if not isinstance(self.today_block.get("today_pilot"), dict):
+            if self.picked_private_vault is not None:
+                self.note("「今日」の設定が無いため、今日のノートを見る範囲の選択を反映していません。", alert=True)
             return
         try:
             if path.is_symlink():
