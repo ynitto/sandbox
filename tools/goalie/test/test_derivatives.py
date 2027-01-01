@@ -163,7 +163,7 @@ class RegistryTests(Base):
         state = goalie.load_work_state(goalie.work_dir(self.hub, work["work_id"]))
         sources = {"出典1": self.read(pid)["evidence"]}
         evaluation = {"id": "e1", "sources": sources, "source_ids": goalie.evaluation_source_ids(sources, [state])}
-        topic = {"label": "話題", "visibility": "public", "posts": ["public|" + a]}
+        topic = {"label": "話題", "file": "digest/話題.md", "visibility": "public", "posts": ["public|" + a]}
         front = knowledge_digest.render_front("public|x|kw:話題", topic, {"posts": {}}, "2026-12-26", {})
         return a, {
             "job": (runner.job_meta(self.box, "pending", job_id), lambda m: derivatives.job_ids(self.box, job_id, m)),

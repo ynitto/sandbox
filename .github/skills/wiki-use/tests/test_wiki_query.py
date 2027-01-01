@@ -79,6 +79,17 @@ class PageReadingTests(unittest.TestCase):
                                      {"summary": "a --- b", "type": "concept", "source_count": count})
 
 
+class GeneratedDigestTests(unittest.TestCase):
+    def test_digest_is_listed_and_private_digest_is_not(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for folder in ("digest", "private/digest"):
+                (root / folder).mkdir(parents=True)
+                (root / folder / "p.md").write_text("---\ntitle: P\n---\n本文\n", encoding="utf-8")
+            found = [page for _, page in wq.collect_wiki_pages(root, "topics")]
+            self.assertEqual(found, [root / "digest" / "p.md"])
+
+
 class WikiSearchNeighborTests(unittest.TestCase):
     def _args(self, keyword: str, *, as_json: bool = False, suggest: bool = False) -> Namespace:
         return Namespace(keyword=keyword, json=as_json, suggest=suggest)

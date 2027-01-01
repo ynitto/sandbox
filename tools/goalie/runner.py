@@ -1064,6 +1064,8 @@ def _pending_reason(box: Path, path: Path, hub: str, now: float, holders: dict) 
             return "工程の入力待ち"
     if path.stem.endswith(FEED_TRIAGE_LABEL) and not _feed_triage_active(box):
         return "出来事の一覧か振り分けが止まっている"
+    if path.stem.endswith(KNOWLEDGE_PAGES_LABEL) and not _pages_active(box):
+        return "ナレッジの再編が止まっている"
     if path.stem.endswith(POSTS_MARK_LABELS) and _marks_split(box):
         return "新旧の印台帳が併存している（旧設定・旧経路の点検で整理）"
     verdict = _posts_status(box, meta, path.stem)
@@ -1200,10 +1202,11 @@ def can_claim_today(box: Path, job_id: str, now: float) -> bool:
     return today_pilot.may_claim(box, job_id, now)
 
 
-INTAKE_LABELS = ("-feed-draft", "-feed-triage", "-posts-mark", "-intake-mark")
+INTAKE_LABELS = ("-feed-draft", "-feed-triage", "-knowledge-pages", "-posts-mark", "-intake-mark")
 FEED_TRIAGE_LABEL = "-feed-triage"
+KNOWLEDGE_PAGES_LABEL = "-knowledge-pages"
 POSTS_MARK_LABELS = ("-posts-mark", "-intake-mark")
-POST_BATCH_LABELS = (*POSTS_MARK_LABELS, FEED_TRIAGE_LABEL)
+POST_BATCH_LABELS = (*POSTS_MARK_LABELS, FEED_TRIAGE_LABEL, KNOWLEDGE_PAGES_LABEL)
 MISSING_WITHDRAWN_SUFFIX = ".missing-withdrawn.md"  # 更新前に退避して、まだ回収していない分
 UNSENT_WITHDRAWN_SUFFIX = ".unsent-withdrawn.md"
 OPERATOR_WITHDRAWN_SUFFIX = ".operator-withdrawn.md"
@@ -1224,6 +1227,16 @@ def _feed_triage_active(box: Path) -> bool:
     """振り分けの依頼を取り出してよいか。段の選択・feed_triage.run と同じ feed_switch の判定を使う。"""
     import feed_switch
     return feed_switch.effective(box.parent)["triage"]
+
+
+def _pages_active(box: Path) -> bool:
+    """ナレッジの再編の依頼を取り出してよいか。設定を読めないときは取り出さない。"""
+    import feed_switch
+    import layout
+    try:
+        return feed_switch.pages(box.parent, feed_switch.read_config(box.parent))
+    except (ValueError, layout.Migrating):
+        return False
 
 
 def _work_state(box: Path, job_id: str) -> dict | None:
@@ -1520,6 +1533,8 @@ def claim_available(box: Path, stale_sec: float, now: float, dispatch_stale: flo
             continue
         if path.stem.endswith(FEED_TRIAGE_LABEL) and not _feed_triage_active(box):
             continue                        # 一覧か振り分けが止まっている。消さずに残し、再開したら取る
+        if path.stem.endswith(KNOWLEDGE_PAGES_LABEL) and not _pages_active(box):
+            continue
         if path.stem.endswith(POSTS_MARK_LABELS) and _marks_split(box):
             continue                        # 新旧の印台帳が併存。整理するまで消さずに残す
         intake = path.stem.endswith(INTAKE_LABELS) and "intake_guard" in meta

@@ -290,6 +290,24 @@ class PostsMarkTests(unittest.TestCase):
         self.assertNotIn("follow_up", self.item())
         self.assertEqual(self.item()["due_at"], "")
 
+    def test_promise_by_someone_else_is_marked_only_on_their_posts(self):
+        for author, answer, wanted in (("佐藤", "owed", "owed"), ("山田", "owed", None), ("佐藤", "waiting", None), ("", "owed", None)):
+            with self.subTest(author=author, answer=answer):
+                self.post(body=f"金曜までに送ります {author}{answer}", author=author, posted_at="2026-11-04T09:00:00+09:00")
+                then = dt.datetime.fromisoformat("2026-11-04T10:00:00+09:00")
+                self.run_batch(now=then)
+                self.answer(self.pending(), [dict(id="i1", due_at="金曜", follow_up=answer)])
+                self.run_batch(now=then)
+                item = self.item()
+                self.assertEqual((item.get("follow_up"), item["due_at"], item["assignee"]), (wanted, "2026-11-06", ""))
+
+    def test_weekday_deadlines(self):
+        item = {"posted_at": "2026-11-04T09:00:00+09:00"}   # 水曜
+        for value, body, wanted in (("金曜", "金曜に送ります", "2026-11-06"), ("月曜日", "月曜日まで", "2026-11-09"),
+                                    ("今週金曜", "今週金曜まで", "2026-11-06"), ("来週金曜", "来週金曜まで", "2026-11-13"),
+                                    ("水曜", "水曜まで", ""), ("金曜", "来週の金曜まで", ""), ("金曜", "木曜まで", "")):
+            self.assertEqual(posts_mark.resolve_deadline(value, {**item, "body": body}), wanted, (value, body))
+
     def test_unmarked_posts_become_discovery_signals_without_touching_the_markdown(self):
         note = self.post("msg1", "山田さん、21日までに見積りを送ってもらえますか？", author="佐藤")
         fyi = self.post("fyi", "全体連絡です。来週は休業日があります。")

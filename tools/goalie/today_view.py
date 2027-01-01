@@ -74,7 +74,16 @@ def result_version(job):
     return hashlib.sha256((job.job_id + job.version + job.result).encode()).hexdigest()
 
 
+def show_limit(service):
+    """「今日」に一度に出す件数（today_pilot.show_limit）。"""
+    value = service.cfg.get("show_limit", OFFER_LIMIT)
+    if type(value) is not int or not 1 <= value <= 20:
+        raise ValueError("show_limit は 1〜20 で指定してください")
+    return value
+
+
 def render(service, requests=None, *, note=None):
+    shown = show_limit(service)
     cat = service._catalog()
     state = service.state()
     now, evidence = service._current(), service._read_evidence()
@@ -111,6 +120,20 @@ def render(service, requests=None, *, note=None):
     alert = derivatives.today_lines(service.hub)
     if alert:
         text += [*alert, ""]
+    try:   # 集約マークダウンのまとめの進み具合（件数と時刻だけ）
+        import knowledge_digest
+        import knowledge_pages
+        line, warning = knowledge_digest.status(service.hub, service.now)
+        pages_line, pages_warning = knowledge_pages.status(service.hub, service.now)
+        line = pages_line or line          # 再編が動いていれば、まとめの件数でなく再編の進み具合を出す
+        warning = "。".join(filter(None, (warning, pages_warning)))
+    except (OSError, ValueError, KeyError, TypeError, layout.Migrating):
+        line, warning = "", "状態を読めません"
+    if line or warning:
+        shelf = feed_cards.load(service.hub)
+        used = (f"直近 {feed_cards.USED_DAYS} 日のカード {shelf['recent']} 枚のうち {shelf['used_past']} 枚で使用"
+                if shelf.get("recent") else "")
+        text += ["- ナレッジ: " + "。".join(filter(None, (line, used, warning and "警告 " + warning))), ""]
     try:
         import knowledge_curate
         counts, curate = knowledge_curate.today_status(service.hub)
@@ -140,9 +163,9 @@ def render(service, requests=None, *, note=None):
     proposals = waiting_proposals(service) if note else []
     decisions = len(cards) + len(offers) + len(proposals)
     if note and decisions:
-        text += ["", f"**決めること {decisions}件**" + (f"（{OFFER_LIMIT}件ずつ表示）" if decisions > OFFER_LIMIT else "")]
-    elif not note and len(offers) > OFFER_LIMIT:
-        text += ["", f"ほか {len(offers)-OFFER_LIMIT} 件（CLIの一覧を参照）"]
+        text += ["", f"**決めること {decisions}件**" + (f"（{shown}件ずつ表示）" if decisions > shown else "")]
+    elif not note and len(offers) > shown:
+        text += ["", f"ほか {len(offers)-shown} 件（CLIの一覧を参照）"]
     limit = service._offer_limit()
     if limit and len(offers) >= limit:
         text += ["", "未対応が上限のため新規候補の生成は停止中"]
@@ -168,7 +191,7 @@ def render(service, requests=None, *, note=None):
     queue = [(card["due"] or "9999", 0, card) for card in cards] + [
         (offer_due(row) or "9999", 1, row) for row in offers] + [("9999", 2, row) for row in proposals]
     queue.sort(key=lambda entry: entry[:2])
-    for _, kind, row in queue[:OFFER_LIMIT]:
+    for _, kind, row in queue[:shown]:
         if kind == 0:
             text += card_lines(row, service.now, buttons=service.cfg.get("ui_approve") is True,
                                folder=note.base.name)
@@ -185,6 +208,9 @@ def render(service, requests=None, *, note=None):
             text += metadata_button("OK（表示した案を依頼）", f"today_ok_{ref[6:]}", version, style="primary")
     if feed and (feed["waiting"] or feed["rest"]):
         text += ["", f"確認中 {feed['waiting']}件 ・ 判断不要とみたもの {feed['rest']}件（[[{feed['list']}|一覧]]）"]
+    if note:
+        import knowledge_pages
+        text += knowledge_pages.today_lines(service.hub, service.now)
     if service.cfg.get("ui_approve") is True:
         needs_check = [r for r in rows if r not in verified
                        and jobs.get((r["candidate_id"], r["version"])) not in TERMINAL
@@ -195,7 +221,7 @@ def render(service, requests=None, *, note=None):
         # A click buffered while Obsidian is offline cannot manufacture fresh
         # evidence: the button's rendering time is the oldest possible check.
         issued = int(service.now.timestamp()) // 60 * 60
-        for row in needs_check[:OFFER_LIMIT]:
+        for row in needs_check[:shown]:
             ref, version = row["candidate_id"], row["version"]
             text += ["", "### " + candidates._markdown(row["title"])]
             due = [now[key].get("due_at", "")[:10] for key in row["source_ids"]]
@@ -205,16 +231,16 @@ def render(service, requests=None, *, note=None):
             text += source_lines(row, now, allowed_hosts, "元の会話", identify_unlinked=True)
             for outcome, label in (("open", "未対応を確認"), ("replied", "返信済み"), ("done", "対応済み")):
                 text += metadata_button(label, f"today_check_{ref[6:]}", f"{version}:{issued}:{outcome}")
-        if len(needs_check) > OFFER_LIMIT:
-            text += ["", f"ほか {len(needs_check) - OFFER_LIMIT} 件（確認後に次の候補を表示します）"]
+        if len(needs_check) > shown:
+            text += ["", f"ほか {len(needs_check) - shown} 件（確認後に次の候補を表示します）"]
         if active:
             text += ["", "## 受付済みの依頼"]
-        for job in active[:OFFER_LIMIT]:
+        for job in active[:shown]:
             title = (visible_by_id.get(job.candidate_id) or {}).get("title", "元の会話の再確認が必要な依頼" if note else job.job_id)
             text += ["", "### " + candidates._markdown(title)]
             text += metadata_button("取り消す", f"today_cancel_{job.job_id}", job.job_id)
-        if len(active) > OFFER_LIMIT:
-            text += ["", f"ほか {len(active) - OFFER_LIMIT} 件（CLIの一覧を参照）"]
+        if len(active) > shown:
+            text += ["", f"ほか {len(active) - shown} 件（CLIの一覧を参照）"]
     if note and service.cfg.get("ui_approve") is True:
         busy = bool(active or failures or results or alert or line or len(offers) >= OFFER_LIMIT)
         text += review_section(service, note, busy or bool(needs_check or warnings), evidence)
@@ -331,6 +357,8 @@ def card_lines(card, now, *, buttons, folder="agent"):
         lines += ["", private_note]
     else:
         lines = ["", "### " + plain(card.get("ask") or card["title"]) + due, ""]
+        if card.get("again"):
+            lines += [plain(card["again"]), ""]
     if private:
         if not card.get("ask"):
             lines += ["", "判断カードはありません。元の会話を見てください。"]
@@ -339,6 +367,8 @@ def card_lines(card, now, *, buttons, folder="agent"):
     elif card.get("ask"):
         lines += ["**背景**　" + plain(card["background"]), "",
                   "**おすすめ**　" + plain(card["recommend"]) + "（" + plain(card["why"]) + "）"]
+        if card.get("precedent"):
+            lines += ["", "**前回の判断**　" + plain(card["precedent"])]
         if card["unknown"]:
             lines += ["", "**不明な点**　" + plain(card["unknown"])]
         lines += ["", "出典 " + sources]

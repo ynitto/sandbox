@@ -279,6 +279,30 @@ class WikiStoreTest(unittest.TestCase):
         self.assertIn("Obsidian の検索を使えないため", found.stderr)
         self.assertEqual(json.loads(found.stdout)["count"], 2)
 
+    def test_generated_digest_is_searched_but_not_indexed_and_private_one_never_returned(self):
+        vault = self.root / "vault"
+        (vault / ".obsidian").mkdir(parents=True)
+        cli = self.root / "obsidian"
+        cli.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        cli.chmod(0o755)
+        self.env.update(KNOWLEDGE_STORE_VAULT_PY=str(VAULT), OBSIDIAN_USE_AGENT_HOME=str(self.agent),
+                        OBSIDIAN_CLI=str(cli))
+        self.run_cli("wiki_init", "--backend", "obsidian", "--vault", str(vault), "--wiki-dir", "w")
+        for folder, title in (("topic", "移行"), ("digest", "移行（投稿のまとめ）"), ("private/digest", "秘密（投稿のまとめ）")):
+            page = vault / "w" / folder / f"{title[:2]}.md"
+            page.parent.mkdir(parents=True, exist_ok=True)
+            page.write_text(f"---\ntitle: {title}\nkind: topic\nsummary: s\nsources: [\"a\"]\n---\n基幹の話 {folder}\n",
+                            encoding="utf-8")
+        found = json.loads(self.run_cli("wiki_query", "search", "--no-graph", "--json", "基幹").stdout)
+        self.assertEqual({row["title"] for row in found["results"]}, {"移行", "移行（投稿のまとめ）"})
+        self.assertNotIn("秘密", self.run_cli("wiki_query", "list-pages").stdout)
+        self.assertIn("基幹の話 topic", self.run_cli("wiki_query", "show", "移行").stdout)
+        self.run_cli("wiki_ingest", "update-index")
+        index = (vault / "w/index.md").read_text(encoding="utf-8")
+        self.assertIn("[[移行]]", index)
+        self.assertNotIn("まとめ", index)
+        self.assertNotIn("digest", self.run_cli("wiki_lint").stdout)
+
     def test_own_vault_takes_precedence_over_obsidian_use(self):
         own, shared = self.root / "own", self.root / "shared"
         configs = self.settings["skill_configs"]

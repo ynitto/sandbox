@@ -190,6 +190,280 @@ class CardTests(unittest.TestCase):
         rows, hashes = fc.context(event, [i for i in pool if i["title"] == "plan"], pool, {"works": [], "pages": []})
         self.assertEqual((rows, hashes), ([], {}))
 
+    def later(self, body="山田さん、移行を B 案で進めてよいですか", thread="u", **extra):
+        """翌日に届いた、別の会話の似た依頼。"""
+        self.post("again", thread, body, author="佐藤", posted=self.at(60 * 24), **extra)
+        self.sync(NOW + dt.timedelta(minutes=60 * 24 + 10))
+
+    def test_past_answer_is_offered_and_shown_when_cited(self):
+        self.scene()
+        self.assertNotIn("前回の判断]", self.judge({"plan": (CARD, 4)}))
+        self.today()
+        self.click("自分でやる")
+        self.later()
+        prompt = self.judge({"again": ({**CARD, "sources": ["s0"]}, 4)}, minute=60 * 24 + 11)
+        self.assertRegex(prompt, r"\[s\d+ 前回の判断\] .*「田中さんに、移行を B 案で進めてよいと返しますか？」に「自分でやる」と答えました"
+                                 r"（そのときのおすすめ: B 案で進める）")
+        self.assertNotIn("**前回の判断**", self.today(60 * 24 + 12))   # 根拠に挙げていなければ出さない
+        self.post("more", "u", "どうでしょうか", author="佐藤", posted=self.at(60 * 26))
+        self.sync(NOW + dt.timedelta(minutes=60 * 26 + 5))
+        prompt = self.judge({"again": ({**CARD, "sources": ["s0", "s3"]}, 4)}, minute=60 * 26 + 6)
+        number = prompt.split(" 前回の判断]")[0].rsplit("[", 1)[1]
+        card = fc.load(self.ws)["cards"][0]
+        self.assertEqual(bool(card["precedent"]), number == "s3")
+        self.assertEqual(number, "s3")
+        page = self.today(60 * 26 + 8)
+        self.assertIn("**前回の判断**　", page)
+        self.assertIn("「自分でやる」と答えました", page)
+        self.assertEqual((fc.load(self.ws)["recent"], fc.load(self.ws)["used_past"]), (2, 1))
+
+    def test_other_answer_from_the_note_is_remembered_with_its_words(self):
+        self.scene()
+        self.judge({"plan": (CARD, 4)})
+        note = ob.Note(self.events()[0])
+        note.update(dict(propose=True, propose_note="内訳を確認してから返す"))
+        self.sync(NOW + dt.timedelta(minutes=5))
+        [answer] = self.event("plan")["answers"]
+        self.assertEqual((answer["choice"], answer["note"], answer["ask"]), ("other", "内訳を確認してから返す", CARD["ask"]))
+        self.later()
+        prompt = self.judge({"again": (None, 2)}, minute=60 * 24 + 11)
+        self.assertIn("「別の答え: 内訳を確認してから返す」と答えました", prompt)
+
+    def test_unsent_request_with_past_material_can_be_withdrawn(self):
+        import job_sweep
+        self.scene()
+        self.judge({"plan": (CARD, 4)})
+        self.today()
+        self.click("自分でやる")
+        self.later()
+        now = NOW + dt.timedelta(minutes=60 * 24 + 11)
+        ft.run(self.ws, ["山田"], now=now)
+        job_id = ft.load_ledger(self.ws)["pending"]["job_id"]
+        self.assertTrue(job_sweep.withdraw_unsent(self.ws, self.box, job_id, ft.LABEL))
+
+    # ------------------------------------------------------------ 答えたあとを追う
+
+    def day(self, days, hour=0):
+        """NOW から days 日後の分。NOW は 12/19 の昼。"""
+        return 60 * 24 * days + 60 * hour
+
+    def sync_day(self, days):
+        self.sync(NOW + dt.timedelta(minutes=self.day(days)))
+        return fc.load(self.ws)["cards"]
+
+    def asked(self, days):
+        """その日に出ている、約束・返事の確認。"""
+        return [c for c in self.sync_day(days) if "を確認しますか" in c.get("ask", "")]
+
+    def handled(self, due, **feed):
+        """「自分でやる」と答えた、期限つきの 1 件。"""
+        self.prepare(**feed)
+        self.post("plan", "t", "山田さん、B 案で進めてよいですか", author="田中", posted=self.at(-30), due_at=due)
+        self.sync()
+        self.judge({"plan": (CARD | {"sources": ["s0"]}, 4)})
+        self.today()
+        self.click("自分でやる")
+        self.assertEqual(fc.load(self.ws)["cards"], [])
+
+    def test_self_answer_comes_back_once_on_the_eve(self):
+        self.handled("2026-12-23")
+        self.assertEqual(self.sync_day(2), [])
+        [card] = self.sync_day(3)
+        page = self.today(self.day(3) + 1)
+        self.assertIn("### 田中さんに、移行を B 案で進めてよいと返しますか？　明日まで", page)
+        self.assertIn("12/19 に「自分でやる」と答えました。この会話に返信も完了も見当たりません。", page)
+        self.assertEqual(len(self.sync_day(6)), 1)          # 答えるまでは残す
+        self.today(self.day(6) + 1)
+        self.click("自分でやる", self.day(6) + 2)
+        self.assertEqual(self.sync_day(7), [])
+        self.assertEqual(fe.stats(self.ws, NOW + dt.timedelta(days=7))["cards"], {"shown": 1, "same_day": 1, "skipped": 0})
+
+    def test_self_answer_does_not_come_back_without_reason(self):
+        self.handled("2026-12-20")                          # 前日に答えた
+        self.assertEqual([self.sync_day(n) for n in (0, 1, 2)], [[], [], []])
+
+    def test_self_answer_does_not_come_back_after_a_reply_or_without_deadline(self):
+        self.handled("")
+        self.assertEqual(self.sync_day(3), [])
+        self.post("plan", "t", "山田さん、B 案で進めてよいですか", author="田中", posted=self.at(-30), due_at="2026-12-23")
+        self.post("mine", "t", "返信しました。B 案でお願いします", author="山田", posted=self.at(90))
+        self.assertFalse([c for c in self.sync_day(3) if c.get("again")])
+
+    def promise(self, *later, author="佐藤", body="見積りは 22 日までに送ります", kind="owed", due="2026-12-22", **feed):
+        import posts_mark as pm
+        self.prepare(**feed)
+        self.post("quote", "q", body, author=author, posted=self.at(-30))
+        for n, (who, text, minute) in enumerate(later):
+            self.post(f"later{n}", "q", text, author=who, posted=self.at(minute))
+        item = next(i for i in posts.scan(self.ws) if i["title"] == "quote")
+        path = self.ws / pm.LEDGER
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"version": pm.VERSION, "processed": {}, "attempts": {}, "daily": {}, "pending": None, "marks": {
+            item["identity"]: {"body_hash": item["body_hash"], "follow_up": kind, "due_at": due, "visibility": "public"}}}), encoding="utf-8")
+        self.sync()
+        self.assertEqual(self.event("quote")["direction"], "相手の回答待ち" if not later else self.event("quote")["direction"])
+
+    def test_overdue_promise_becomes_a_card_and_the_reminder_waits_for_approval(self):
+        self.promise(("山田", "ありがとうございます", -20))
+        self.assertEqual(self.asked(3), [])                 # 期限の当日までは聞かない
+        [card] = self.asked(4)
+        page = self.today(self.day(4) + 1)
+        for part in ("### 佐藤さんに、「quote」の状況を確認しますか？　期限切れ（12/22）", "期限の 12/22 を過ぎました",
+                     "**不明な点**　別の場所で連絡が済んでいないか", "状況はいかがでしょうか", "|別の答えにする]]"):
+            self.assertIn(part, page)
+        self.click("提案を作る（承認は別に確認）", self.day(4) + 2)
+        [path] = (self.ws / ".goalie/discovery/proposals").glob("pf*.json")
+        row = ob.read(path)
+        self.assertEqual((row["status"], row["risk"]), ("pending", "external"))   # 下書きがあるので承認は別
+        self.assertEqual(self.sync_day(5), [])
+
+    def test_promise_is_asked_once(self):
+        self.promise()
+        self.sync_day(4)
+        self.today(self.day(4) + 1)
+        self.click("自分でやる", self.day(4) + 2)
+        self.assertEqual([self.sync_day(n) for n in (5, 10)], [[], []])
+
+    def test_private_follow_up_hides_its_text(self):
+        import today_view
+        card = dict(CARD, event="fe-" + "0" * 24, version="v", title="題", due="2026-12-20", sources=["出典"], note="",
+                    again="12/19 に答えました", precedent="前の答え", visibility="private")
+        page = "\n".join(today_view.card_lines(card, NOW, buttons=True))
+        for hidden in (CARD["ask"], CARD["draft"], "12/19 に答えました", "前の答え", "出典"):
+            self.assertNotIn(hidden, page)
+        self.assertIn("12/19 に答えました", "\n".join(today_view.card_lines({**card, "visibility": "public"}, NOW, buttons=True)))
+
+    def test_promise_with_news_is_not_chased(self):
+        self.promise(("佐藤", "送りました", 60))
+        self.assertFalse([c for c in self.sync_day(4) if "状況を確認" in c.get("ask", "")])
+
+    def test_own_request_without_reply_is_chased_but_not_when_too_old(self):
+        self.promise(author="山田", body="佐藤さん、22 日までに見積りをください", kind="waiting")
+        self.assertEqual(self.asked(30), [])
+        [card] = self.asked(4)
+        self.assertEqual(card["ask"], "「quote」の返事を確認しますか？")
+        # 期限のあとに自分で確認したら下げる
+        self.post("nudge", "q", "いかがですか", author="山田", posted=self.at(self.day(4) + 5))
+        self.assertFalse([c for c in self.sync_day(5) if "返事を確認" in c.get("ask", "")])
+
+    def test_return_day_and_chase_days_follow_the_settings(self):
+        self.handled("2026-12-23", remind_days=2)
+        self.assertEqual(len(self.sync_day(2)), 1)
+
+    def test_return_can_be_stopped(self):
+        self.handled("2026-12-23", remind_days=0)
+        self.assertEqual([self.sync_day(n) for n in (3, 4)], [[], []])
+
+    def test_chase_days_follow_the_settings(self):
+        self.promise(chase_after_days=3, chase_within_days=5)
+        self.assertEqual([len(self.asked(n)) for n in (9, 5, 6)], [0, 0, 1])   # 期限は 3 日後
+
+    def test_chase_can_be_stopped(self):
+        self.promise(chase_within_days=0)
+        self.assertEqual(self.asked(4), [])
+
+    def test_wrong_day_settings_are_reported(self):
+        for feed in ({"due_days": -1}, {"remind_days": "1"}, {"remind_days": True}, {"chase_after_days": 0},
+                     {"chase_within_days": 366}, {"chase_after_days": 5, "chase_within_days": 4}):
+            with self.subTest(feed), self.assertRaises(ValueError):
+                fe.settings({"feed": {"events": True, **feed}})
+
+    def test_due_days_decides_what_is_near(self):
+        item = dict(status="open", needs_reply=False, due_at="2026-12-24")
+        event = {"recurrence": ""}
+        self.assertEqual([fe.direction(event, [item], NOW.date(), days) for days in (3, 5)], ["", fe.DIRECTIONS["due"]])
+
+    def test_number_of_cards_follows_the_setting(self):
+        import today_view
+        from types import SimpleNamespace as NS
+        self.assertEqual([today_view.show_limit(NS(cfg=cfg)) for cfg in ({}, {"show_limit": 8})], [5, 8])
+        for wrong in (0, 21, "5", True):
+            with self.assertRaises(ValueError):
+                today_view.show_limit(NS(cfg={"show_limit": wrong}))
+
+    def test_follow_ups_share_the_five_card_limit(self):
+        import today_view
+        self.promise()
+        for n in range(6):
+            self.post(f"p{n}", f"x{n}", f"山田さん、件{n} を見てください", author="田中", posted=self.at(-30 - n), due_at="2026-12-24")
+        self.sync()
+        self.judge({f"p{n}": (CARD | {"sources": ["s0"]}, 4) for n in range(6)})
+        self.sync_day(4)
+        page = self.today(self.day(4) + 1)
+        self.assertIn("**決めること 7件**（5件ずつ表示）", page)
+        self.assertEqual(page.count("**おすすめ**"), today_view.OFFER_LIMIT)
+        path = self.ws / fixtures.CONFIG
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["today_pilot"]["show_limit"] = 2
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        page = self.today(self.day(4) + 2)
+        self.assertIn("**決めること 7件**（2件ずつ表示）", page)
+        self.assertEqual(page.count("**おすすめ**"), 2)
+
+    def shelf(self, visibility):
+        row = dict(id="x", kind="", locations=[], at="2026-12-01T00:00:00+09:00", summary="移行を B 案で進めてよいか",
+                   visibility=visibility, hashes={"teams:g:old": "h"}, recommend="進める", said="答えの記録")
+        page = dict(title="移行計画", aliases=[], body="手順", path=self.ws / "p.md", visibility=visibility)
+        return {"works": [], "pages": [page], "answers": [row], "answer_limit": 3}
+
+    def test_private_past_reaches_only_private_events(self):
+        self.scene()
+        member = next(item for item in posts.scan(self.ws) if item["title"] == "plan")
+        member = {**member, "body": "移行計画を B 案で進めてよいですか"}
+        event = self.event("plan")
+        kinds = lambda event, item, shelf: [row["kind"] for row in fc.context(event, [item], [], shelf)[0]]
+        self.assertEqual(kinds(event, member, self.shelf("private")), [])
+        self.assertEqual(kinds(event, member, self.shelf("public")), ["Wiki", "前回の判断"])
+        hidden = {**member, "visibility": "private"}
+        self.assertEqual(kinds({**event, "visibility": "private"}, hidden, self.shelf("private")), ["Wiki", "前回の判断"])
+        # 送る直前の確認に、答えの元になった投稿も含める。
+        self.assertEqual(fc.context(event, [member], [], self.shelf("public"))[1], {"teams:g:old": "h"})
+
+    def test_answer_is_dropped_when_its_post_is_gone_or_hidden(self):
+        self.scene()
+        self.judge({"plan": (CARD, 4)})
+        self.today()
+        self.click("自分でやる")
+        events = fe.load(self.ws)["events"]
+        scanned = {item["identity"]: item for item in posts.scan(self.ws)}
+        self.assertEqual([row["visibility"] for row in fc.judgments(self.ws, events, scanned)["answers"]], ["public"])
+        ident = self.event("plan")["identities"][0]
+        hidden = {**scanned, ident: {**scanned[ident], "visibility": "private"}}
+        self.assertEqual([row["visibility"] for row in fc.judgments(self.ws, events, hidden)["answers"]], ["private"])
+        for lost in ({k: v for k, v in scanned.items() if k != ident},
+                     {**scanned, ident: {**scanned[ident], "deleted": True}}):
+            self.assertEqual(fc.judgments(self.ws, events, lost)["answers"], [])
+
+    def test_digest_topic_brings_posts_from_other_channels(self):
+        self.scene()
+        pool = posts.scan(self.ws)
+        ids = {item["title"]: item["identity"] for item in pool}
+        import knowledge_digest as kd
+        key = "public|teams:x|kw:移行計画"
+        topic = dict(label="移行計画", file="digest/移行計画.md", visibility="public", deleted=[],
+                     posts=["public|" + ids["noise"]])
+        ledger = {"version": 2, "posts": {}, "topics": {key: topic}, "units": {}}
+        kd.save_ledger(self.ws, ledger)
+        pool = [{**item, "channel": "別の場所", "scope": "別",
+                 "posted_at": (NOW - dt.timedelta(days=20)).isoformat()} if item["title"] == "noise" else item for item in pool]
+        plan = next(item for item in pool if item["title"] == "plan")
+        shelf = {"works": [], "pages": [], "topics": fc.topics(self.ws)}
+        rows = lambda member: [row for row in fc.context(self.event("plan"), [member], pool, shelf)[0] if row["kind"] == "同じ話題"]
+        self.assertEqual(rows(plan), [])
+        [row] = rows({**plan, "body": "移行計画の件です"})   # まだ話題に入っていない会話は話題名で探す
+        self.assertEqual(row["ref"], {"identity": ids["noise"], "via": "topic"})
+
+    def test_approved_criterion_is_given_whole_and_linked(self):
+        self.scene()
+        card = {"title": "内訳を確認する", "条件": "費用が増えた", "decision": "確認する", "例外": "1 万円以下", "未確認": "なし"}
+        shelf = {"works": [], "pages": [], "criteria": lambda query, private: [{"id": "jc-1", "card": card}]}
+        member = next(item for item in posts.scan(self.ws) if item["title"] == "plan")
+        [row] = fc.context(self.event("plan"), [member], [], shelf)[0]
+        self.assertIn("例外: 1 万円以下", row["text"])
+        self.assertEqual(fc.links(self.base, {"sources": [row["ref"]]}, {}), ["判断基準「内訳を確認する」"])
+        card["条件"] = "長い" * fc.MAX_CRITERION
+        self.assertEqual(fc.context(self.event("plan"), [member], [], shelf)[0], [])   # 切って渡さない
+
     def test_untouched_old_home_gets_the_new_sections(self):
         self.scene()
         old = ("## あなたの番\n\n![[agent/feed.base#あなたの番]]\n\n![[agent/feed.base#方向性あり]]\n")

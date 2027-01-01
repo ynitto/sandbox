@@ -208,7 +208,7 @@ def candidates(hub: Path, ledger: dict, now: dt.datetime, limit: int, *, items=N
         rows.append((rule.get("rule_id") != "strong", known is not None, -latest, event_id, event, members, version))
     rows.sort(key=lambda row: row[:4])
     out = []
-    shelf = feed_cards.library(hub) if rows else {}
+    shelf = feed_cards.library(hub, events, scanned) if rows else {}
     for *_, event_id, event, members, version in rows[:limit]:
         rule = event.get("triage_rule", {})
         extra, context_hashes = feed_cards.context(event, members, list(scanned.values()), shelf)
@@ -286,7 +286,7 @@ def build_prompt(batch_id: str, events: list[dict], me: list[str], today: dt.dat
         out += [f"<<<EVENT {nonce} id={event['id']}>>>",
                 json.dumps({"title": event["title"], "decision": event.get("decision", {})}, ensure_ascii=False),
                 event["text"].replace(nonce, "?" * len(nonce)),
-                *(["", "参考資料（この会話の外。背景を書くためだけに使う）"] if event.get("context") else []),
+                *(["", "参考資料（この会話の外。背景とおすすめを書くためだけに使う）"] if event.get("context") else []),
                 *(f"[{row['id']} {row['kind']}] {row['text']}".replace(nonce, "?" * len(nonce))
                   for row in event.get("context", [])),
                 f"<<<END {nonce}>>>", ""]

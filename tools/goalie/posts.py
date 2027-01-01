@@ -1761,7 +1761,7 @@ def overlay_marks(items: list[dict], marks: dict, me=()) -> list[dict]:
         item["visibility"] = visibility(item, mark)
         if mark.get("context") and mark["context"] != mark_context(item, me):
             continue
-        if mark.get("follow_up") in ("promised", "waiting"):
+        if mark.get("follow_up") in ("promised", "waiting", "owed"):
             item["follow_up"] = mark["follow_up"]
         marked = []
         for key in MARKS:

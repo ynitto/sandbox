@@ -791,7 +791,7 @@ class SlowStageTests(unittest.TestCase):
         self.configure(posts={"me": ["にっと"]}, feed_triage={"max_per_day": 50}, intake_cleanup={"days": 14})
         specs = {key: (commands, rule) for key, _name, commands, rule in self.configured_stages(self.ws, stages.read_config(self.ws))}
         self.assertEqual(set(specs), {"feed_triage"})   # 旧の片付けの設定は読まない
-        (triage, digest), rule = specs["feed_triage"]
+        (triage, digest, pages), rule = specs["feed_triage"]
         self.assertEqual(rule, {"every_min": 15})
         self.assertEqual(triage[:4], ["feed_triage", "--dir", str(self.ws), "run"])
         self.assertIn("にっと", triage)
@@ -799,6 +799,7 @@ class SlowStageTests(unittest.TestCase):
         self.assertIn("feed_triage", stages.ALLOWED)
         # ナレッジのまとめは新しい段にせず、振り分けと同じ回の 2 つ目のコマンドにする
         self.assertEqual(digest, ["goalie", "knowledge", "digest", "--dir", str(self.ws)])
+        self.assertEqual(pages, ["goalie", "knowledge", "pages", "--dir", str(self.ws)])
         self.assertNotIn("knowledge_digest", stages.ALLOWED)
 
     def test_digest_switches_in_one_slot(self):
@@ -813,7 +814,7 @@ class SlowStageTests(unittest.TestCase):
                         triage = listing and feed
                         expected = ["feed_triage"] if triage else []
                         if digest is True or (digest is None and triage):
-                            expected.append("goalie")
+                            expected += ["goalie"] * (1 + triage)   # 再編は AI を使うので、振り分けが止まっていれば動かさない
                         self.assertEqual(len(specs), int(bool(expected)))
                         if specs:
                             self.assertEqual([cmd[0] for cmd in specs[0][2]], expected)

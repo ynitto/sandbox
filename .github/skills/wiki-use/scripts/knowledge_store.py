@@ -15,6 +15,7 @@ import sys
 import tempfile
 
 KINDS = ("persona", "memory", "atom", "topic", "memo", "shared")
+GENERATED_DIRS = ("digest",)   # goalie が集めた投稿から書くページ。区分は frontmatter の kind で見分ける
 LIST_FIELDS = "title kind type tags summary created updated id status".split()
 LTM_FIELDS = """
 access_count last_accessed user_rating correction_count share_score promoted_from
@@ -310,8 +311,8 @@ def put(root, args):
 
 
 def folder_paths(root):
-    for kind in KINDS:
-        for path in sorted((root / kind).glob("*.md")):
+    for folder in (*KINDS, *GENERATED_DIRS):
+        for path in sorted((root / folder).glob("*.md")):
             if path.is_file() and path.resolve().is_relative_to(root):
                 yield path
 

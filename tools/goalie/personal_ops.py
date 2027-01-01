@@ -734,6 +734,21 @@ def doctor(args):
                 print(post_store.inventory_summary(report))
                 print("投稿の競合や出典待ちの内訳は goalie system doctor --dir <ハブ> --posts で確認できます。")
 
+    # ナレッジのまとめの残り件数と最後に動いた時刻（件数だけ）。台帳が読めなくても合否は変えない。
+    try:
+        import knowledge_digest
+        for line in knowledge_digest.doctor_lines(hub):
+            print(line)
+    except (ImportError, OSError, ValueError, TypeError, layout.Migrating) as error:
+        print(f"警告 ナレッジのまとめ — 状態を読めません（{type(error).__name__}）")
+    try:
+        import knowledge_pages
+        line, warning = knowledge_pages.status(hub)
+        if line or warning:
+            print(("警告" if warning else "正常") + " ナレッジの再編 — " + "。".join(filter(None, (warning, line))))
+    except (ImportError, OSError, ValueError, TypeError, KeyError, layout.Migrating) as error:
+        print(f"警告 ナレッジの再編 — 状態を読めません（{type(error).__name__}）")
+
     # ナレッジの整理の反映保留・未解消の警告（理由の種別・件数・時刻だけ）。台帳が読めなくても合否は変えない。
     try:
         import knowledge_curate

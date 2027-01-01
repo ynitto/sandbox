@@ -19,6 +19,7 @@ CARDS = Path(".goalie/feed-cards.json")
 CHOICES = ".goalie/card-choices"
 LIST_NOTE = Path("feed") / "判断不要.md"
 ACTIONS = {"go": "おすすめで進める", "self": "自分でやる", "skip": "判断不要"}
+ANSWERS = {**ACTIONS, "other": "別の答え"}   # 「別の答え」は出来事のノートで選ぶ
 CONTROL = re.compile(
     r"""today_card_([0-9a-f]{24}):[ \t]*["']?([0-9a-f]{64}):(go|self|skip)["']?[ \t]*\Z""")
 LIMITS = dict(ask=80, background=240, recommend=160, why=160, unknown=120)
@@ -29,12 +30,20 @@ MAX_SNIPPET = 240
 CHANNEL_DAYS, AUTHOR_DAYS = 14, 30
 WAIT_HOURS = 2          # 期限が近い出来事を「整理できなかった」として出すまでの時間
 LIST_DAYS, LIST_MAX = 14, 100
+USED_DAYS = 14          # 「過去の材料を使ったカード」を数える期間
+MAX_ANSWERS = 500       # 似た答えを探す範囲（新しい順）。ponytail: 毎回全件と比べる。遅くなったら索引を作る
+MAX_EVENT_ANSWERS = 5   # 1 出来事に残す答え
+MAX_PAGES, MAX_PAGE = 3, 600   # 添える再編済みのページの枚数と、1 枚の字数
+MAX_FOLLOWS = 10        # 1 出来事に残す、出し直したカードの記録
+MAX_CRITERION = 800     # 判断基準は途中で切ると例外が落ちるので、これより長いものは渡さない
 
 
 # ---------------------------------------------------------------- 文脈（モデルなし）
 
-def library(hub: Path) -> dict:
-    """進行中の仕事と Wiki のページ。共有できると確かめられたものだけ。読めなければ無しで進める。"""
+def library(hub: Path, events: dict | None = None, scanned: dict | None = None) -> dict:
+    """進行中の仕事（共有だけ）・Wiki のページ・話題・過去の答え・判断基準。読めないものは無しで進める。
+
+    ページと答えは共有区分つきで返し、出来事に渡してよいかは context が決める。"""
     works, pages = [], []
     try:
         import goalie
@@ -54,39 +63,148 @@ def library(hub: Path) -> dict:
             found: list = []
             table = kc.scan_pages(places[1], found)
             kc.effective_visibility(places[1], table, found)
-            pages = [page for page in table.values() if page["visibility"] == "public"]
+            pages = list(table.values())
     except (ImportError, OSError, ValueError, KeyError, TypeError):
         pages = []
-    return {"works": works, "pages": pages}
+    try:
+        import knowledge_pages
+        knowledge = knowledge_pages.shelf(hub)
+    except (ImportError, OSError, ValueError, KeyError, TypeError):
+        knowledge = []
+    return {"works": works, "pages": pages, "knowledge": knowledge, "topics": topics(hub), **judgments(hub, events or {}, scanned or {})}
+
+
+def topics(hub: Path) -> dict:
+    """ナレッジのまとめの台帳から、投稿 → 話題 と 話題 → 投稿。場所だけの話題は「同じチャンネル」と重なるので除く。"""
+    try:
+        import knowledge_digest as kd
+        ledger = kd.load_ledger(hub)
+    except (ImportError, OSError, ValueError, layout.Migrating):
+        return {}
+    return {key: {"label": row["label"], "posts": {ident.split("|", 1)[1] for ident in row.get("posts", [])}}
+            for key, row in ledger["topics"].items() if key.split("|", 2)[-1].startswith(("kw:", "cross:"))}
+
+
+def record(event: dict, card: dict | None, choice: str, at: str, note: str = "") -> None:
+    """本人の答えを、問いとおすすめと一緒に出来事へ残す。次のカードの材料にする。"""
+    if not card:
+        return   # 問いを作れなかったカードは、答えだけ残しても使えない
+    row = {"ask": card["ask"], "background": card["background"], "recommend": card["recommend"], "choice": choice,
+           "note": note, "at": at, "criteria": [ref["criterion"] for ref in card["sources"] if "criterion" in ref]}
+    rows = event.setdefault("answers", [])
+    if not rows or any(rows[-1].get(key) != row[key] for key in ("ask", "choice", "note")):
+        rows.append(row)
+    del rows[:-MAX_EVENT_ANSWERS]
+
+
+def day(at: str) -> str:
+    import feed_events as fe
+    moment = fe.parse_time(at)
+    if not moment:
+        return "日付不明"
+    return ("" if moment.year == dt.date.today().year else f"{moment.year}/") + f"{moment.month}/{moment.day}"
+
+
+def said(at: str, ask: str, answer: str) -> str:
+    import feed_events as fe
+    return f"{day(at)}「{fe.excerpt(ask, LIMITS['ask'])}」に「{fe.excerpt(answer, 100)}」と答えました"
+
+
+def judgments(hub: Path, events: dict, scanned: dict) -> dict:
+    """本人の答え（「今日」のカードと仕事の中の承認・質問）と、承認済みの判断基準を選ぶ材料。
+
+    出典を今の投稿で確かめられない答えは使わない。"""
+    empty = {"answers": [], "answer_limit": 0, "criteria": None}
+    try:
+        import criteria
+        import goalie
+        policy = goalie.load_policy(hub)
+        limit = int((policy.get("delegation") or {}).get("precedent_limit", 3) or 0)
+        past = goalie.sourced_work_judgments(hub) if goalie.is_workspace(hub) else []
+    except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        return empty
+    rows = []
+    for row in past:
+        answer = str(row["decision"]) + (f"（{row['reason']}）" if row["reason"] else "")
+        rows.append({"id": f"{row['work']} {row['id']}", "kind": "", "locations": [], "at": str(row["at"] or ""),
+                     "summary": f"{row['text'] or ''} {row['detail']}", "visibility": row["visibility"], "hashes": {},
+                     "recommend": str(row["recommendation"] or ""), "said": said(row["at"] or "", str(row["text"] or ""), answer)})
+    for event_id, event in events.items():
+        found = event.get("answers")
+        members = [scanned.get(ident) for ident in event.get("identities", [])]
+        if not isinstance(found, list) or not found or any(not item or item.get("deleted") for item in members):
+            continue
+        visibility = posts.visibility(event, *members)
+        for number, row in enumerate(found):
+            if not isinstance(row, dict) or row.get("choice") not in ANSWERS or any(
+                    not isinstance(row.get(key), str) for key in ("ask", "background", "recommend", "note", "at")):
+                continue
+            answer = ANSWERS[row["choice"]] + (f": {row['note']}" if row["note"] else "")
+            rows.append({"id": f"{event_id}-{number}", "kind": "", "locations": [], "at": row["at"],
+                         "summary": f"{row['ask']} {row['background']}", "visibility": visibility,
+                         "hashes": {item["identity"]: item["content_hash"] for item in members},
+                         "recommend": row["recommend"], "said": said(row["at"], row["ask"], answer)})
+            past.append({"criteria": row.get("criteria") or [], "hit": False if row["choice"] == "other" else None,
+                         "at": row["at"]})
+    rows.sort(key=lambda row: row["at"], reverse=True)
+    try:
+        enabled, count = criteria.config(policy)
+        usable = enabled and count and goalie.is_workspace(hub) and criteria.folder(hub).is_dir()
+
+        def select(query: str, private: bool) -> list[dict]:
+            return criteria.select(hub, past, query, private, count, goalie.PRECEDENT_MIN_SIMILARITY)
+    except (OSError, ValueError) as error:
+        criteria.warn(error)
+        usable = False
+    return {"answers": rows[:MAX_ANSWERS], "answer_limit": max(0, limit), "criteria": select if usable else None}
 
 
 def context(event: dict, members: list[dict], pool: list[dict], shelf: dict) -> tuple[list[dict], dict]:
-    """(AI に添える資料, 文脈に使った投稿の版)。同じ会話の前 → 同じ相手 → 同じチャンネル → 仕事 → Wiki の順。
+    """(AI に添える資料, 文脈に使った投稿の版)。同じ会話の前 → 同じ話題 → 同じ相手 → 同じチャンネル
+    → 仕事 → Wiki → 前回の判断 → 判断基準の順。
 
     共有の出来事には共有の投稿だけを添える。過去分はここで材料としてだけ使い、出来事にはしない。"""
     import feed_events as fe
     own = {item["identity"] for item in members}
     public = posts.visibility(event, *members) == "public"
-    newest = max(fe.item_time(item) for item in members)
+
+    def posted(item):
+        # 更新日時で比べると、あとから足した過去の集約が会話より新しく見え、材料から外れる。
+        moment = fe.parse_time(item.get("posted_at", ""))
+        return moment.timestamp() if moment else fe.item_time(item)
+
+    newest = max(posted(item) for item in members)
     threads = {fe.event_key(item) for item in members if item.get("thread_id")}
     channels = {(item["source"], fe.channel_of(item)) for item in members if fe.channel_of(item)}
     authors = {item["author"] for item in members if item.get("author")}
-    groups: dict[str, list] = {"同じ会話の前": [], "同じ相手": [], "同じチャンネル": []}
+    body = posts_text(members)
+    # まとめの話題は、同じ会話の投稿が入っているものを先に使う。新しい会話でまだ入っていなければ、話題名で探す。
+    shelf_topics = shelf.get("topics") or {}
+    talk = own | {item["identity"] for item in pool if item.get("thread_id") and fe.event_key(item) in threads}
+    related = ([row for row in shelf_topics.values() if row["posts"] & talk]
+               or [row for row in shelf_topics.values() if len(row["label"]) >= 3 and row["label"].casefold() in body])
+    same_topic = set().union(*(row["posts"] for row in related))
+    groups: dict[str, list] = {"同じ会話の前": [], "同じ話題": [], "同じ相手": [], "同じチャンネル": []}
     for item in pool:
-        at = fe.item_time(item)
+        at = posted(item)
         if (item["identity"] in own or item.get("deleted") or at > newest
                 or (public and item["visibility"] != "public")):
             continue
         if item.get("thread_id") and fe.event_key(item) in threads:
             groups["同じ会話の前"].append((at, item))
+        elif item["identity"] in same_topic:
+            groups["同じ話題"].append((at, item))
         elif item.get("author") in authors and newest - at <= AUTHOR_DAYS * 86400:
             groups["同じ相手"].append((at, item))
         elif (item["source"], fe.channel_of(item)) in channels and newest - at <= CHANNEL_DAYS * 86400:
             groups["同じチャンネル"].append((at, item))
     rows, hashes, used = [], {}, 0
 
-    def add(kind, text, ref):
+    def add(kind, text, ref, whole=False):
         nonlocal used
+        if whole:   # 件数と長さを別に抑えてある材料。会話の文脈に押し出されないよう、字数の枠には入れない
+            rows.append({"id": f"s{len(rows) + 1}", "kind": kind, "text": text, "ref": ref})
+            return True
         text = text[:MAX_SNIPPET]
         if not text or used + len(text) > MAX_CONTEXT:
             return False
@@ -94,20 +212,77 @@ def context(event: dict, members: list[dict], pool: list[dict], shelf: dict) -> 
         rows.append({"id": f"s{len(rows) + 1}", "kind": kind, "text": text, "ref": ref})
         return True
 
-    for (kind, found), limit in zip(groups.items(), (5, 3, 3)):
+    for (kind, found), limit in zip(groups.items(), (5, 3, 3, 3)):
         for _, item in sorted(found, key=lambda pair: (-pair[0], pair[1]["identity"]))[:limit]:
             post = fe.post_of(item)
-            if add(kind, f"{post['when']} {post['author']}：{post['text']}", {"identity": item["identity"]}):
+            if add(kind, f"{post['when']} {post['author']}：{post['text']}", {"identity": item["identity"], **({"via": "topic"} if kind == "同じ話題" else {})}):
                 hashes[item["identity"]] = item["content_hash"]
-    body = posts_text(members)
     for work in [work for work in shelf["works"] if work["title"]][:8]:
         add("進行中の仕事", f"{work['id']} {fe.excerpt(work['title'], 80)}", {"work": work["id"]})
-    hits = [page for page in shelf["pages"]
-            if any(len(name) >= 3 and name.casefold() in body for name in (page["title"], *page["aliases"]))]
+    hits = [page for page in shelf["pages"] if (not public or page["visibility"] == "public")
+            and any(len(name) >= 3 and name.casefold() in body for name in (page["title"], *page["aliases"]))]
     for page in hits[:3]:
         add("Wiki", f"{page['title']}: {fe.excerpt(page['body'], MAX_SNIPPET - 40)}",
             {"page": page["path"].as_posix(), "title": page["title"]})
+    for page, lines in knowledge(shelf.get("knowledge") or [], body, talk, pool, public):
+        text = "\n".join([f"{page['title']} — {page['question']}", *(
+            f"- {row['section']}（{day(row['at'])}）{row['text']}"
+            for row in lines)])
+        add("ナレッジ", text, {"page": page["path"], "title": page["title"]}, whole=True)
+        hashes.update({key.split("|", 1)[1]: source["hash"] for row in lines for key, source in row["sources"].items()
+                       if key.split("|", 1)[1] in {item["identity"] for item in pool}})
+    answers = [row for row in shelf.get("answers") or [] if not public or row["visibility"] == "public"]
+    if answers and shelf["answer_limit"]:
+        import discovery
+        import goalie
+        for row, score in discovery.semantic_search(answers, body, shelf["answer_limit"]):
+            if score >= goalie.PRECEDENT_MIN_SIMILARITY:
+                add("前回の判断", f"{row['said']}（そのときのおすすめ: {fe.excerpt(row['recommend'], LIMITS['recommend']) or 'なし'}）",
+                    {"answer": row["id"], "label": row["said"]}, whole=True)
+                hashes.update(row["hashes"])
+    if shelf.get("criteria"):
+        import criteria
+        try:
+            selected = shelf["criteria"](body, not public)
+        except (OSError, ValueError) as error:
+            criteria.warn(error)
+            selected = []
+        for row in selected:
+            text = "\n".join([row["card"]["title"], *criteria.guidance_lines(row["card"])])
+            if len(text) <= MAX_CRITERION:
+                add("判断基準", text, {"criterion": row["id"], "title": row["card"]["title"]}, whole=True)
     return rows, hashes
+
+
+def knowledge(shelf: list[dict], body: str, talk: set[str], pool: list[dict], public: bool) -> list[tuple[dict, list[dict]]]:
+    """この出来事に関係する再編済みのページ（最大 MAX_PAGES）と、いまの投稿と合っている新しい行。"""
+    import discovery
+    import goalie
+    pages = [page for page in shelf if not public or page["visibility"] == "public"]
+    if not pages:
+        return []
+    scores = {row["id"]: score for row, score in discovery.semantic_search(
+        [{"id": page["id"], "kind": "", "locations": [], "summary": " ".join(
+            [page["title"], page["question"], *(row["text"] for row in page["lines"])])} for page in pages], body, len(pages))}
+    version = {item["identity"]: item["content_hash"] for item in pool}
+    out = []
+    for page in pages:
+        cited = any(key.split("|", 1)[1] in talk for row in page["lines"] for key in row["sources"])
+        named = len(page["title"]) >= 3 and page["title"].casefold() in body
+        score = scores.get(page["id"], 0)
+        # 投稿が編集されて読み直し待ちの行は渡さない。集約から消えただけの古い投稿の行は使う。
+        lines = [row for row in page["lines"] if all(
+            version.get(key.split("|", 1)[1], source["hash"]) == source["hash"] for key, source in row["sources"].items())]
+        if lines and (cited or named or score >= goalie.PRECEDENT_MIN_SIMILARITY):
+            kept, used = [], 0
+            for row in sorted(lines, key=lambda row: row["at"], reverse=True):
+                used += len(row["text"])
+                if kept and used > MAX_PAGE:
+                    break
+                kept.append(row)
+            out.append((cited, named, score, page["id"], page, kept))
+    out.sort(key=lambda row: row[:4], reverse=True)
+    return [(page, lines) for *_, page, lines in out[:MAX_PAGES]]
 
 
 def posts_text(members: list[dict]) -> str:
@@ -126,6 +301,11 @@ PROMPT = (
     f"  - unknown: 資料から分からなかった点（{LIMITS['unknown']} 字以内。無ければ空文字）。推測で埋めず、ここに書く",
     f"  - draft: 返信が要るときだけ、そのまま送れる返信の下書き（{MAX_DRAFT} 字以内。不要なら空文字）",
     "  - sources: 背景と理由の根拠にした資料の id の配列。会話そのものは s0、参考資料は s1 以降。1 つ以上",
+    "  - 参考資料の「前回の判断」は、似た件で本人が出した答え。状況が同じならその答えに沿っておすすめを作り、"
+    "違うなら何が違うかを why に書く。どちらでも使ったら id を sources に入れる",
+    "  - 参考資料の「ナレッジ」は、これまでの投稿を整理したもの。会話の内容がそこにある決定と食い違うときは、"
+    "background に「12/5 の決定と違う」のように日付を入れて書き、どちらを有効にするかを本人に聞く。使ったら id を sources に入れる",
+    "  - 参考資料の「判断基準」は、本人が承認したもの。条件に当てはまり、例外に当たらないときだけ従い、id を sources に入れる",
 )
 EXAMPLE = {"ask": "…", "background": "…", "recommend": "…", "why": "…", "unknown": "", "draft": "", "sources": ["s0"]}
 
@@ -164,6 +344,24 @@ def version(event_id: str, pinned: str, card: dict | None, visibility: str) -> s
     return fe.sha(json.dumps([event_id, pinned, card, visibility], ensure_ascii=False, sort_keys=True))
 
 
+def chase(item: dict, due: dt.date) -> dict:
+    """期限を過ぎた相手の約束・返事待ちのカード。文は投稿の事実から決まった形で作る（モデルなし）。"""
+    import feed_events as fe
+    post, said_on, limit = fe.post_of(item), day(item.get("posted_at", "")), f"{due.month}/{due.day}"
+    title, text = fe.excerpt(item.get("title", ""), 40) or "この件", fe.excerpt(item.get("body", ""), 100)
+    if item["follow_up"] == "owed":
+        who = f"{post['author']}さん" if post["author"] else "相手"
+        ask = f"{who}に、「{title}」の状況を確認しますか？"
+        background = f"{said_on} に{who}が「{text}」と書いています。期限の {limit} を過ぎましたが、この会話に続報がありません。"
+        draft = f"{said_on} にご連絡いただいた件、{limit} までと伺っていました。状況はいかがでしょうか。"
+    else:
+        ask = f"「{title}」の返事を確認しますか？"
+        background = f"{said_on} に「{text}」と依頼しています。期限の {limit} を過ぎましたが、この会話に返事がありません。"
+        draft = f"{said_on} にお願いした件、期限の {limit} を過ぎましたが、状況はいかがでしょうか。"
+    return {"ask": ask, "background": background, "recommend": "状況を確認する返信を送る", "why": "期限を過ぎても続報が無い",
+            "unknown": "別の場所で連絡が済んでいないか", "draft": draft, "sources": [{"identity": item["identity"]}]}
+
+
 def links(base: Path, card: dict, scanned: dict) -> list[str]:
     import feed_events as fe
     out = []
@@ -178,9 +376,21 @@ def links(base: Path, card: dict, scanned: dict) -> list[str]:
             target = fe.source_link(base, {"path": ref["page"]})
             label = re.sub(r"[\[\]|]", " ", ref.get("title", "")) or "Wiki"
             out.append(f"{target[:-2]}|{label}]]" if target.startswith("[[") else target)
+        elif "criterion" in ref:
+            out.append("判断基準「" + re.sub(r"[\[\]|`*_<>]", " ", ob.safe(ref.get("title", ""))) + "」")
         elif "work" in ref:
             out.append(f"仕事 {ref['work']}")
     return list(dict.fromkeys(out))
+
+
+def precedent(card: dict) -> str:
+    """AI が根拠に挙げた過去の答え。文は記録から作ったもので、AI には書かせない。"""
+    return next((ref["label"] for ref in card["sources"] if "answer" in ref and ref.get("label")), "")
+
+
+def uses_past(card: dict) -> bool:
+    """まとめの話題・Wiki・過去の答え・判断基準のどれかを根拠にしたカードか。"""
+    return any(ref.keys() & {"answer", "criterion", "page"} or ref.get("via") == "topic" for ref in card["sources"])
 
 
 def load(hub: Path) -> dict:

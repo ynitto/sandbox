@@ -39,6 +39,7 @@ PLACES = {
     "feed-triage.json": "ledger",
     "feed-cards.json": "ledger",       # 「今日」に出す判断カードの控え（feed_cards.py）
     "knowledge-digest.json": "ledger",   # ナレッジのまとめの処理済み（knowledge_digest.py）
+    "knowledge-pages.json": "ledger",    # 再編したページの正本と、読み終えた投稿（knowledge_pages.py）
     "knowledge-curate.json": "ledger",   # ナレッジの整理の処理済み・提案・警告（knowledge_curate.py）
     "derivative-inventory.json": "ledger",  # 派生物の出典ID棚卸しの状態（derivatives.py）
     "derivative-restricted": "ledger",  # 厳格化の逆引きの受け口（イベントごとのファイル。ロック競合でも失わない）
