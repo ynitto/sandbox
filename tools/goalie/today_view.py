@@ -162,6 +162,7 @@ def render(service, requests=None, *, note=None):
     cards, offers = deduplicate_decisions(cards, offers, now)
     proposals = waiting_proposals(service) if note else []
     decisions = len(cards) + len(offers) + len(proposals)
+    reveal_private = bool(note) and service.cfg.get("private_vault") is True
     if note and decisions:
         text += ["", f"**決めること {decisions}件**" + (f"（{shown}件ずつ表示）" if decisions > shown else "")]
     elif not note and len(offers) > shown:
@@ -194,10 +195,10 @@ def render(service, requests=None, *, note=None):
     for _, kind, row in queue[:shown]:
         if kind == 0:
             text += card_lines(row, service.now, buttons=service.cfg.get("ui_approve") is True,
-                               folder=note.base.name)
+                               folder=note.base.name, reveal_private=reveal_private)
             continue
         if kind == 2:
-            text += proposal_lines(row, folder=note.base.name)
+            text += proposal_lines(row, folder=note.base.name, reveal_private=reveal_private)
             continue
         text += ["", candidates.render_preview([row])]
         text += source_lines(row, now, allowed_hosts, "根拠")
@@ -317,15 +318,18 @@ def waiting_proposals(service):
     return sorted(rows, key=lambda row: row["received"])
 
 
-def proposal_lines(row, *, folder="agent"):
+def proposal_lines(row, *, folder="agent", reveal_private=False):
     import feed_events
-    if row.get("visibility") != "public":
+    private = row.get("visibility") != "public"
+    if private and not reveal_private:
         # 提案ノート名にも題が入る。共有範囲が不明な今日には名前・直接リンクを写さない。
         return ["", "### 非共有の提案を確認", "", "非共有のため詳細は提案ノートで確認してください。", "",
                 f"[[{folder}/ideas.base|提案一覧を開く]]"]
     why = candidates._markdown(feed_events.excerpt(row["why"], 240))
-    return ["", "### 提案「" + candidates._markdown(row["title"].replace("\n", " ")) + "」を進めますか？", "",
-            why, "", f"[[{row['note']}|提案を開いて判定する]]"]
+    lines = ["", "### 提案「" + candidates._markdown(row["title"].replace("\n", " ")) + "」を進めますか？", ""]
+    if private:
+        lines += ["非共有", ""]
+    return lines + [why, "", f"[[{row['note']}|提案を開いて判定する]]"]
 
 
 def due_label(due, today):
@@ -357,15 +361,16 @@ def card_body(card):
     return ["### " + _plain(card["ask"]), "", *([_plain(card["again"]), ""] if card.get("again") else []), *card_details(card)]
 
 
-def card_lines(card, now, *, buttons, folder="agent"):
+def card_lines(card, now, *, buttons, folder="agent", reveal_private=False):
     """判断カード 1 枚。文は投稿と AI の回答なので、書式とボタンとして解釈されない形にする。"""
     plain = _plain
     due = "　" + due_label(card["due"], now.astimezone().date()) if card["due"] else ""
     sources = " ・ ".join(card["sources"][:5])
     private = card.get("visibility") != "public"
+    hide = private and not reveal_private
     # 非共有の題・問い・出典（ファイル名や発言者）・エラーも本文由来。
     # 表示には定型文のみ。生成した出来事ノートへの不透明な参照は確認できる形だけ使う。
-    if private:
+    if hide:
         lines = ["", "### 非共有の出来事を確認", "",
                  "非共有のため、問いとおすすめは出来事のノートで確認してください。" if card.get("ask")
                  else "非共有のため詳細は元の会話で確認してください。"]
@@ -379,9 +384,11 @@ def card_lines(card, now, *, buttons, folder="agent"):
         lines += ["", private_note]
     else:
         lines = ["", "### " + plain(card.get("ask") or card["title"]) + due, ""]
+        if private:
+            lines += ["非共有", ""]
         if card.get("again"):
             lines += [plain(card["again"]), ""]
-    if private:
+    if hide:
         if not card.get("ask"):
             lines += ["", "判断カードはありません。元の会話を見てください。"]
     elif card.get("floor"):
@@ -391,7 +398,7 @@ def card_lines(card, now, *, buttons, folder="agent"):
     else:
         lines += ["判断カードはありません。元の会話を見てください。", "", "出典 " + sources]
     if card.get("problem"):
-        lines += ["", "進められませんでした。詳細は出来事で確認してください。" if private
+        lines += ["", "進められませんでした。詳細は出来事で確認してください。" if hide
                   else "進められませんでした: " + plain(card["problem"])]
     if not buttons:
         return lines
@@ -404,7 +411,7 @@ def card_lines(card, now, *, buttons, folder="agent"):
             label = "提案を作る（承認は別に確認）"
         lines += metadata_button(label, key, f"{card['version']}:{choice}",
                                  style="primary" if choice == "go" else "default")
-        if choice == "go" and card["note"] and not private:
+        if choice == "go" and card["note"] and not hide:
             lines += [f"[[{card['note']}|別の答えにする]]"]
     return lines
 
