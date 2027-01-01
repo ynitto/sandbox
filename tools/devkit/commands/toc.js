@@ -11,6 +11,14 @@ const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/s;
 const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
 const SPACE = /[\p{White_Space}\x1c-\x1f]/u;
 const trim = (text) => text.replace(/^[\p{White_Space}\x1c-\x1f]+|[\p{White_Space}\x1c-\x1f]+$/gu, "");
+// An inline link renders as its text, so GitHub builds the anchor from that text alone.
+// Code spans come first in the alternation so a link written inside one stays as typed.
+const LINK_OR_CODE = new RegExp([
+  /(`+)(?:(?!\1)[\s\S])*?\1/.source,
+  /(?<![\\!])\[((?:\\.|[^\\\]])*)\]/.source +
+    /\((?:<[^<>\n]*>|(?:[^()\s]|\([^()\s]*\))*)(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)/.source,
+].join("|"), "g");
+const linkText = (text) => text.replace(LINK_OR_CODE, (match, ticks, label) => ticks ? match : label);
 
 function scan(lines) {
   const headings = [];
@@ -75,7 +83,7 @@ function renderToc(headings, minLevel, maxLevel, newline) {
   const suffixes = new Map();
   const items = [];
   for (const [, level, rawTitle] of headings) {
-    const title = trim(rawTitle.replace(/<!--.*?(?:-->|$)/gs, "").replace(/(?:^|[ \t]+)#+[ \t]*$/, ""));
+    const title = linkText(trim(rawTitle.replace(/<!--.*?(?:-->|$)/gs, "").replace(/(?:^|[ \t]+)#+[ \t]*$/, "")));
     const slug = Array.from(title.toLowerCase())
       .filter((char) => SPACE.test(char) || /[-_\p{L}\p{M}\p{N}]/u.test(char))
       .map((char) => SPACE.test(char) ? "-" : char).join("");
