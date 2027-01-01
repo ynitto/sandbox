@@ -76,7 +76,9 @@ if (!(Test-Path "$hub/.copilot-jobs/targets.json")) {
 
 ## 4. Power Automate と疎通確認
 
-[受付・返信フロー、貼り付け用の式、送信台帳](../../tools/change-watch/agents/teams-sharepoint-bridge-agent/power-automate/reply/result.md) に沿って設定します。同期先は同じライブラリにし、ワーカーから Teams へ直接送信しません。
+[受付・返信フロー、貼り付け用の式、送信台帳](../../tools/change-watch/agents/teams-sharepoint-bridge-agent/power-automate/reply/result.md) に沿って設定します。同期先は同じライブラリにし、ワーカーから Teams へ直接送信しません。実 Teams と Power Automate での一連の動作は未確認です。
+
+往路のトリガー条件は、[貼り付け用の式](../../tools/change-watch/agents/teams-sharepoint-bridge-agent/power-automate/request/expressions.md) の既定どおり、対象チーム・チャンネルに加え、投稿者のユーザー ID を運用者本人の `OPERATOR_USER_ID` と照合します。表示名や依頼 JSON の `author` では判定しません。`author` は表示用です。投稿者 ID が取れない、または空のときは条件を満たさず、依頼 JSON を作りません。許可する投稿者を本人以外へ広げるのは、運用者が明示的に判断したときだけとし、既定の式は本人 1 人の照合のままにします。
 
 1. サンプルの TEAM_ID と CHANNEL_ID がダミーの間に [依頼例](../../tools/change-watch/agents/teams-sharepoint-bridge-agent/examples/tm-dev-123456.json) で以下を試します。実 ID に置換した場合はテスト用コピーの ID も合わせます。ダミー投稿を本番 inbox へ置きません。
 
@@ -86,5 +88,6 @@ if (!(Test-Path "$hub/.copilot-jobs/targets.json")) {
 ```
 
 2. `route.target=app`、`route.machine=teams-readme` と `--machine-only` を確認します。初回はテストチャンネルの親投稿から始め、返信を無効にしたまま `inbox → submitted.json → pending → dispatched → steps → results → outbox` の順に照合します。送信を有効にして別のテスト投稿で確認します。
-3. 未着の場合は `python tools/goalie/goalie.py system jobs show --dir C:/work/hub` とハブの `.copilot-jobs/invalid.jsonl` を確認します。マシン定義やスキルが無い場合は人の確認待ちになります。未投入の不正な JSON は修正して内容が変わると再検査されます。投入済み ID は再実行しません。再依頼は新しい親投稿で行います。
-4. 同じ依頼と結果を再取り込みしても、ジョブと返信が増えないことを確認します。Teams 送信後に障害が起きた場合は、送信台帳の pending と元スレッドの受付番号を確認してから復旧します。
+3. 運用者本人の親投稿では依頼 JSON が 1 件できることを確認します。続けて、別の利用者の親投稿と、投稿者 ID が取れない投稿（アプリからの投稿など）では依頼 JSON が作られないことを確認します。依頼ができた場合はトリガー条件の `OPERATOR_USER_ID` と、ID 欠落時に条件を満たさない設定を直してから先へ進みます。
+4. 未着の場合は `python tools/goalie/goalie.py system jobs show --dir C:/work/hub` とハブの `.copilot-jobs/invalid.jsonl` を確認します。マシン定義やスキルが無い場合は人の確認待ちになります。未投入の不正な JSON は修正して内容が変わると再検査されます。投入済み ID は再実行しません。再依頼は新しい親投稿で行います。
+5. 同じ依頼と結果を再取り込みしても、ジョブと返信が増えないことを確認します。Teams 送信後に障害が起きた場合は、送信台帳の pending と元スレッドの受付番号を確認してから復旧します。

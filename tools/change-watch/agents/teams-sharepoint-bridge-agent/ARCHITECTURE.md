@@ -55,7 +55,7 @@ flowchart LR
 
 | # | 呼び出し元（ソフト） | 呼び出すもの（プログラム・コマンド） | 設定ファイル・データ | 処理の概要 |
 |---|---|---|---|---|
-| 1 | Teams（チャンネルへの新しい投稿） | Power Automate の**往路フロー** | フローの設定（対象チーム・チャンネル・投稿者の許可リスト、必要なら固定の `target`） | 許可したチャンネル・投稿者の投稿だけを、依頼 JSON（`request_id`・`team_id`・`channel_id`・`message_id`・`author`・`posted_at`・`text`）にして SharePoint の依頼フォルダに作る |
+| 1 | Teams（チャンネルへの新しい投稿） | Power Automate の**往路フロー** | フローの設定（対象チーム・チャンネル・既定では運用者本人のユーザー ID、必要なら固定の `target`） | 対象チャンネルで、既定では運用者本人の投稿だけを、依頼 JSON（`request_id`・`team_id`・`channel_id`・`message_id`・`author`・`posted_at`・`text`）にして SharePoint の依頼フォルダに作る。`author` は表示用 |
 | 2 | OneDrive 同期クライアント（ログインユーザー） | — | 同期の設定（依頼フォルダ → PC の同期フォルダ） | SharePoint の依頼 JSON を PC へ持ってくる |
 | 3 | Windows のタスクスケジューラ（ログインユーザー、毎分） | `session_fetcher.py fetch-once --source <同期フォルダ> --dest <受信フォルダ>` | `session-fetcher-task.xml`（タスクの定義） | 同期フォルダの依頼 JSON を、Dagu のサービスが読めるローカル受信フォルダへ写す（トークンは持たない） |
 | 4 | Dagu（サービス、毎分） | ワークフロー `change-watch-teams-bridge` | `~/.config/dagu/dags/change-watch-teams-bridge.yaml` | 下の 4a〜4e を順に動かす。1 回で 1 件 |
@@ -88,7 +88,7 @@ sequenceDiagram
   participant G as GitLab
 
   U->>T: 「＃docs 手順 3 を直して」と投稿
-  T->>PA: 往路（許可リストを照合）
+  T->>PA: 往路（運用者本人のユーザー ID を照合）
   PA->>SP: request_id.json を作る
   SP-->>F: 同期 → 毎分コピー
   F->>D: 受信フォルダに置く
@@ -125,7 +125,7 @@ sequenceDiagram
 
 | ファイル | 置き場所（例） | 読むもの | 中身 |
 |---|---|---|---|
-| 往路・復路のフロー | Power Automate | Power Automate | 許可リスト・SharePoint の依頼フォルダ・通知メールの差出人・Graph の接続 |
+| 往路・復路のフロー | Power Automate | Power Automate | 対象チーム・チャンネル・既定では運用者本人のユーザー ID・SharePoint の依頼フォルダ・通知メールの差出人・Graph の接続 |
 | `session-fetcher-task.xml` | タスクスケジューラに取り込む | タスクスケジューラ | フェッチャを毎分・ログオン時から・多重起動なしで動かす |
 | `change-watch-teams-bridge.yaml` | `~/.config/dagu/dags/` | Dagu | 毎分のワークフロー（get → check → submit / record-invalid → commit）。コマンドとファイルのパス |
 | `change-watch.yaml` | `~/.config/change-watch/teams-sharepoint-bridge-agent/` | change-watch | 受信フォルダ（`folder.path`）・`settle_sec`・`hash`・状態の置き場 |
@@ -164,7 +164,7 @@ Copilot アプリの自動実行を用意し、その自動実行のセッショ
 
 | 段 | 起きること | どうなるか |
 |---|---|---|
-| 1 | 許可リストに無い投稿 | 依頼を作らない |
+| 1 | 運用者本人以外の投稿、または投稿者 ID が無い投稿 | 依頼を作らない |
 | 3 | フェッチャが動かない（ログオフ中など） | 受信フォルダに届かない。ログオン時に動き出し、たまった分を写す |
 | 4b | 様式違反 | `invalid.jsonl` に記録して `commit`。投稿し直す |
 | 4c | 受け箱へ置けない | `commit` せず、翌分に同じ依頼をやり直す。置いたあと台帳の前に止まったときは、受け箱のマーカーから台帳を補う |

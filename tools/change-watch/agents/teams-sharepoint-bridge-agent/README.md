@@ -172,7 +172,7 @@ schtasks /Create /TN "teams-bridge-fetcher" /TR "\"C:\Python\python.exe\" \"C:\s
 
 ## セキュリティと検証状況
 
-投稿本文はそのまま Copilot へのプロンプトに入る。Power Automate の往路フローで、対象チャンネルと投稿者を許可リストに絞る。
+投稿本文はそのまま Copilot へのプロンプトに入る。Power Automate の往路フローで、対象チャンネルを絞り、投稿者は既定で運用者本人のユーザー ID と照合する。投稿者 ID が無い投稿は通さない。依頼 JSON の `author` は表示用であり、本人確認には使わない。
 実 SharePoint・Teams・Power Automate・GitLab を使った一連の動作は未検証。
 フェッチャはトークンを持たず、同期済みの依頼ファイルをローカル受信フォルダへ運ぶだけ。
 フェッチャ方式は実 SharePoint・SSO・タスクスケジューラ・Windows サービスでは未検証。
