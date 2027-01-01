@@ -16,7 +16,7 @@
 
 ## フォルダバックエンド
 
-ノートを `<root>/<kind>/<title>.md` に保存する。ログは `<root>/meta/log.md` に置く。
+ノートを `<root>/<kind>/<title>.md` に保存する。読むときは、goalie が集めた投稿から書く `<root>/digest/` も対象にする（非共有の `private/digest/` は読まない）。ログは `<root>/meta/log.md` に置く。
 
 索引の `index.json` は正本フォルダの外に置く。置き場所は `--index-dir DIR`、環境変数 `KNOWLEDGE_STORE_INDEX_DIR`、`<root の親>/<root 名>.knowledge-index/` の順に解決する。索引にはノートのメタ情報（aliases・sources を含む）、本文、root 相対パス・更新時刻・サイズ等のマニフェストを格納する。`get`・`search`・`list`・`links` は、索引の欠落・破損や実ファイルとの差異を検出すると自動で再構築する。外部編集や `put` の変更は次の読み取りに反映される。索引の再利用・再構築にかかわらず、従来の走査と同じ検索順位と結果を返す。
 

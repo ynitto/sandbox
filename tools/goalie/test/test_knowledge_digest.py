@@ -3,9 +3,10 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -110,8 +111,7 @@ class DigestTests(unittest.TestCase):
         self.assertFalse((self.ws / ".goalie/learning.jsonl").exists())   # 学習台帳なしで動く
         text = self.note("デプロイ")
         self.assertIn("generated_by: goalie", text)
-        self.assertIn('id: "public|teams:general:a1"', text)
-        self.assertIn("version: ", text)
+        self.assertIn('source_ids: ["teams:general:a1", "teams:general:a2"]', text)
         self.assertIn("updated_at: ", text)
         for part in ("# デプロイ", "## 要点", "## 時系列と出典", "書き手 2 人", "デプロイの手順を決めました。",
                      "[元の投稿](<https://example.invalid/a1>)", "`a2`"):
@@ -978,6 +978,93 @@ class DigestTests(unittest.TestCase):
         self.assertEqual(result["posts"], 1)
         self.assertNotEqual(self.ledger()["posts"]["public|teams:general:a2"]["hash"], before)
         self.assertIn("延期", self.note("デプロイ"))
+
+    # ------------------------------------------------------------ wiki-use から引けること・進み具合
+
+    def old_format(self, word):
+        """段階 0 より前の書式（sources が入れ子・title と summary なし）に戻す。"""
+        path = self.wiki / f"digest/{word}.md"
+        text = "\n".join('sources:\n  - id: "public|teams:general:a1"\n    note: "x"\n    version: "y"'
+                         if line.startswith("sources:") else line for line in path.read_text(encoding="utf-8").split("\n")
+                         if not line.startswith(("title:", "summary:")))
+        path.write_text(text, encoding="utf-8")
+        ledger = self.ledger()
+        row = ledger["topics"][f"public|teams:general|kw:{word}"]
+        row.pop("format")
+        row["note_hash"] = kd._sha(text)
+        kd.save_ledger(self.ws, ledger)
+        return path
+
+    def wiki_search(self, keyword):
+        """wiki-use の検索（フォルダ保存）をそのまま起動する。"""
+        script = Path(__file__).resolve().parents[3] / ".github/skills/wiki-use/scripts/wiki_query.py"
+        code = ("import sys,pathlib,argparse;sys.path.insert(0,sys.argv[1]);import wiki_query as w;"
+                "w.cmd_search(argparse.Namespace(keyword=sys.argv[3],json=True,suggest=False),pathlib.Path(sys.argv[2]))")
+        done = subprocess.run([sys.executable, "-X", "utf8", "-c", code, str(script.parent), str(self.wiki), keyword],
+                              capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def test_notes_are_found_by_wiki_use(self):
+        self.post("a1", "デプロイの手順を決めました", day=1)
+        self.post("a2", "デプロイが終わりました", day=2)
+        self.post("p1", "ゼファーの件", day=1, place="private")
+        self.post("p2", "ゼファーの件", day=2, place="private")
+        self.run_digest()
+        self.assertEqual([row["id"] for row in json.loads(self.wiki_search("デプロイ"))["results"]], ["digest/デプロイ"])
+        self.assertEqual(json.loads(self.wiki_search("ゼファー"))["results"], [])
+        # 共通ストアの読み取り（Obsidian 保存の検索と同じ読み方）でも frontmatter を読める。
+        store = Path(__file__).resolve().parents[3] / ".github/lib/knowledge"
+        with patch.object(sys, "path", [str(store), *sys.path]):
+            import knowledge_store
+        meta = knowledge_store.read_note(self.wiki / "digest/デプロイ.md")["frontmatter"]
+        self.assertEqual((meta["title"], meta["kind"], len(meta["sources"])), ("デプロイ（投稿のまとめ）", "topic", 2))
+        self.assertIn("デプロイ", meta["summary"])
+
+    def test_old_format_is_rewritten_once_without_touching_body(self):
+        self.post("a1", "デプロイの手順", day=1)
+        self.post("a2", "デプロイの完了", day=2)
+        self.run_digest()
+        path = self.old_format("デプロイ")
+        body = kd.split_front(path.read_text(encoding="utf-8"))[1]
+        for source in self.shared.rglob("a1.md"):   # 集約から消えた投稿の抜粋も、書式の書き直しでは消さない
+            source.unlink()
+        result = self.run_digest()
+        self.assertEqual((result["posts"], result["reformatted"]), (0, 1))
+        text = path.read_text(encoding="utf-8")
+        self.assertEqual(kd.split_front(text)[1], body)
+        self.assertIn('title: "デプロイ（投稿のまとめ）"', text)
+        self.assertNotIn("- id:", text)
+        self.assertEqual(self.run_digest()["reformatted"], 0)
+
+    def test_reformat_keeps_handwriting_protected(self):
+        self.post("a1", "デプロイの手順", day=1)
+        self.post("a2", "デプロイの完了", day=2)
+        self.run_digest()
+        path = self.old_format("デプロイ")
+        path.write_text(path.read_text(encoding="utf-8").replace("## 要点", "## 要点\n手書きの一行"), encoding="utf-8")
+        self.assertEqual(self.run_digest()["reformatted"], 1)
+        self.post("a3", "デプロイの続き", day=3)
+        self.assertTrue(self.run_digest()["held"])
+        self.assertIn("手書きの一行", path.read_text(encoding="utf-8"))
+
+    def test_status_reports_progress_and_stall(self):
+        self.assertEqual(kd.doctor_lines(self.ws, NOW), [])   # まだ動いていない
+        self.topics()
+        self.run_digest(max_topics=2, max_posts=3)
+        line, warning = kd.status(self.ws, NOW)
+        self.assertEqual((line, warning), ("投稿 3 件を整理済み（残り 5・話題待ち 0）・最終 10:00", ""))
+        self.assertTrue(kd.doctor_lines(self.ws, NOW)[0].startswith("正常 "))
+        late = NOW + dt.timedelta(hours=25)
+        self.assertIn("24 時間以上動いていません", kd.status(self.ws, late)[1])
+        self.assertTrue(kd.doctor_lines(self.ws, late)[0].startswith("警告 "))
+        import today_view
+        service = MagicMock(hub=self.ws, cfg={}, now=NOW)
+        service._review_rows.return_value = ([], [], [], [], {})
+        service._offer_limit.return_value = 0
+        self.assertIn("- ナレッジ: " + line, today_view.render(service))
+        self.configure(enabled=False)
+        self.assertEqual(kd.status(self.ws, late), ("", ""))
 
     def test_deleted_post_leaves_sources(self):
         self.post("a1", "デプロイの件", day=1)

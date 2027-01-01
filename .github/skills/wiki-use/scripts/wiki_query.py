@@ -237,11 +237,16 @@ def _snippet(text: str, max_chars: int = 100) -> str:
     return snippet
 
 
+def search_dirs(wiki_root: Path) -> list:
+    """人が書いたページの置き場所に、goalie が集めた投稿から書く digest/ を足す（lint や移行の対象にはしない）。"""
+    return [*page_dirs(wiki_root), ("topics", "topic", wiki_root / "digest")]
+
+
 def collect_wiki_pages(wiki_root: Path, category: str = None) -> list:
     """配置に応じて .md ページを収集する。"""
     return [
         (cat, path)
-        for cat, _, directory in page_dirs(wiki_root)
+        for cat, _, directory in search_dirs(wiki_root)
         if not category or cat == category
         for path in sorted(directory.glob("*.md"))
         if path.is_file()
@@ -338,7 +343,7 @@ def graph_pages(wiki_root: Path, keyword: str) -> list:
     pages = []
     for rel in _GRAPH_SRC_RE.findall(proc.stdout or ""):
         path = wiki_root / rel
-        if path not in pages and path.is_file():   # 消したページはグラフに残っていても出さない
+        if path not in pages and path.is_file() and Path(rel).parts[:2] != ("private", "digest"):   # 消したページはグラフに残っていても出さない
             pages.append(path)
     return pages
 
@@ -387,7 +392,10 @@ def search_obsidian(config, category, query_tokens):
                     fields_by_path[path] = fields
                     scored.append((score, len(matched) / len(query_tokens), cat, path, matched))
     scored.sort(key=lambda row: (row[1], row[0]), reverse=True)
-    return scored, fields_by_path, "文字列一致" in messages.getvalue()
+    notices = messages.getvalue()
+    for line in dict.fromkeys(line for line in notices.splitlines() if line.startswith("読めないノート")):
+        print(line, file=sys.stderr)   # 飛ばしたノートを「該当なし」と読ませない
+    return scored, fields_by_path, "文字列一致" in notices
 
 
 def store_neighbors(pages: list) -> list:
@@ -398,7 +406,7 @@ def store_neighbors(pages: list) -> list:
 def search_store(config, category, query_tokens):
     """トークン別のストア検索をページごとに集計する。"""
     categories = [category] if category else WIKI_KINDS
-    pages = store_pages(config, category)
+    pages = store_pages(config, category, generated=True)
     fields_by_path = {}
     scored = []
     for cat in categories:
@@ -462,7 +470,7 @@ def cmd_search(args, wiki_root: Path, config=None) -> None:
         category = getattr(args, "category", None)
         if wiki_utils.resolve_backend(config, load_registry()) == "obsidian":
             scored, stored_fields, fell_back = search_obsidian(config, category, query_tokens)
-            neighbors = [] if scored else store_neighbors(store_pages(config, category))
+            neighbors = [] if scored else store_neighbors(store_pages(config, category, generated=True))
         else:
             scored, stored_fields, neighbors = search_store(config, category, query_tokens)
         if fell_back:
@@ -610,7 +618,7 @@ def cmd_show(args, wiki_root: Path) -> None:
     page_path = wiki_root / args.path
     if not page_path.exists():
         stem = Path(args.path).stem
-        for _, _, directory in page_dirs(wiki_root):
+        for _, _, directory in search_dirs(wiki_root):
             candidate = directory / f"{stem}.md"
             if candidate.exists():
                 page_path = candidate
@@ -735,7 +743,7 @@ def meta_path(args, root: Path, filename: str) -> Path:
 
 
 def cmd_store_list(args, root: Path | None, config: dict) -> None:
-    pages = store_pages(config, args.category)
+    pages = store_pages(config, args.category, generated=True)
     if not pages:
         print("[INFO] ページが見つかりません")
         return
@@ -753,7 +761,8 @@ def cmd_store_list(args, root: Path | None, config: dict) -> None:
 
 def cmd_store_show(args, root: Path | None, config: dict) -> None:
     requested = Path(args.path)
-    for note in store_pages(config):
+    # 同じ名前なら人が書いたページを先に出す
+    for note in sorted(store_pages(config, generated=True), key=lambda note: wiki_utils.is_generated(note["path"])):
         path = display_path(Path(note["path"]), root)
         if requested in (path, path.with_suffix(""), Path(path.stem)) or args.path == note["title"]:
             data = store_call(config, "get", note_selector(note))

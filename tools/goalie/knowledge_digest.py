@@ -57,6 +57,11 @@ CONFIG = Path(".goalie/config/goalie.json")
 DEFAULT_WIKI_DIR = "llm-wiki"
 FOLDER = "digest"               # Wiki の中のまとめの置き場所（非共有は private/digest）
 VERSION = 2
+NOTE_FORMAT = 2                 # ノートの frontmatter の書式。上げると既存のまとめを 1 度だけ書き直す
+MAX_REFORMAT = 50               # 1 回に書式だけ書き直すまとめの数
+MAX_SUMMARY = 80                # wiki-use のページの決まり（summary は 1 文・80 字以内）
+TITLE_SUFFIX = "（投稿のまとめ）"  # 人が書いた同じ題のページと、検索・題の指定で混ざらないようにする
+STALE_HOURS = 24                # まとめがこの時間動いていなければ警告する
 MAX_TOPICS = 5                  # 1 回に更新するトピック数
 MAX_POSTS = 100                 # 1 回に取り込む投稿数（削除・非共有への切り替えで外す分は数えない）
 MIN_UNITS = 3                   # 新しいトピックにする語が出てくるスレッド（無ければ投稿）の最低数
@@ -69,7 +74,7 @@ EXIT_OK, EXIT_ERROR, EXIT_LOCKED = 0, 1, 3
 BEGIN = "%% goalie:begin — この区切りの間は goalie が書き換えます。手書きは区切りの外に書いてください %%"
 END = "%% goalie:end %%"
 OWN_KEYS = ("kind", "generated_by", "topic", "visibility", "updated_at", "source_ids", "sources", "deleted_sources",
-            "keywords")
+            "keywords", "summary")
 # 話題の語にしない、会話によく出る語（tool_directives の STOP_WORDS に足す）
 STOP = set("""
 本日 今日 明日 昨日 今週 来週 先週 以下 上記 下記 資料 連絡 共有 報告 質問 相談 件名 宛先 添付 返信 予定 参加
@@ -185,6 +190,7 @@ def load_ledger(hub: Path) -> dict:
         if (not isinstance(row, dict) or row.get("visibility") not in post_store.VISIBILITIES
                 or not all(isinstance(row.get(k), str) for k in ("label", "file"))
                 or not all(isinstance(row.get(k, ""), str) for k in ("block_hash", "note_hash"))
+                or type(row.get("format", 0)) is not int
                 or not all(isinstance(row.get(k, []), list) and all(isinstance(i, str) for i in row.get(k, []))
                            for k in ("posts", "deleted"))):
             raise ValueError(f"{path} のトピックの記録が不正です")
@@ -512,6 +518,13 @@ def points(word: str, items: list[dict]) -> list[str]:
     return out
 
 
+def summary_of(label: str, items: list[dict]) -> str:
+    """検索結果に出す 1 文。話題の語を含む新しい文、無ければ話題名（モデルなし）。"""
+    import feed_events as fe
+    found = points(label, items)
+    return fe.excerpt(found[0] if found else f"{_clean(label)} のまとめ", MAX_SUMMARY)
+
+
 def source_ref(vault: Path, item: dict) -> str:
     path = Path(item["path"]).resolve()
     if path.is_relative_to(vault):
@@ -559,7 +572,7 @@ def render_block(key: str, topic: dict, by_id: dict[str, dict], ledger: dict, su
     lines += ["", "## 時系列と出典"]
     ordered = sorted(present, key=lambda i: (_moment(i), i["identity"]))
     if len(ordered) > MAX_TIMELINE:
-        lines.append(f"- （古い {len(ordered) - MAX_TIMELINE} 件は省略。出典は frontmatter の sources にあります）")
+        lines.append(f"- （古い {len(ordered) - MAX_TIMELINE} 件は省略。出典の ID は frontmatter の source_ids にあります）")
         ordered = ordered[-MAX_TIMELINE:]
     for item in ordered:
         post = fe.post_of(item)
@@ -587,14 +600,14 @@ def render_front(key: str, topic: dict, ledger: dict, stamp: str, by_id: dict) -
     # まとめには共有の投稿だけが載り、非共有の投稿 ID は private/digest の側にしか書かれない。
     import derivatives
     source_ids = derivatives.stamp_ids("digest", [ident.split("|", 1)[1] for ident in topic["posts"]])
-    lines = ["kind: topic", f"keywords: {q(common)}", "generated_by: goalie", f"topic: {q(label)}",
+    present = [by_id[i] for i in topic["posts"] if i in by_id]
+    # sources は wiki-use が読める文字列の一覧にする（入れ子で書くと、検索がノートごと読み飛ばす）。
+    # 投稿の ID は source_ids、版は台帳にある。
+    refs = list(dict.fromkeys(item["ref"] for item in present))
+    lines = ["kind: topic", f"title: {q(Path(topic['file']).stem + TITLE_SUFFIX)}", f"summary: {q(summary_of(label, present))}",
+             f"keywords: {q(common)}", "generated_by: goalie", f"topic: {q(label)}",
              f"visibility: {topic['visibility']}", f"updated_at: {q(stamp)}", f"source_ids: {q(source_ids)}",
-             "sources:"]
-    if not topic["posts"]:
-        lines[-1] = "sources: []"
-    for ident in topic["posts"]:
-        lines += [f"  - id: {q(ident)}", f"    note: {q(by_id[ident]['ref'] if ident in by_id else '')}",
-                  f"    version: {q(ledger['posts'].get(ident, {}).get('hash', '')[:16])}"]
+             f"sources: {q(refs)}"]
     if topic.get("deleted"):
         lines.append(f"deleted_sources: {len(topic['deleted'])}")
     lines += [f"tags: {q(['goalie/digest', 'goalie/' + topic['visibility']])}", f"aliases: {q([label])}"]
@@ -642,16 +655,16 @@ def current_block(text: str) -> str | None:
 def compose(existing: str | None, front: list[str], block: str, *, reset: tuple[str, ...] = ()) -> str:
     """新しいノート、または既存ノートの生成節と goalie の frontmatter だけを差し替えた全文。
 
-    reset に挙げた項目（題を導き直したときの aliases）は、手書きのリストを残さず goalie の値で書き直す。"""
+    reset に挙げた項目（題を導き直したときの title と aliases）は、手書きのリストを残さず goalie の値で書き直す。"""
     if existing is None:
         return "---\n" + "\n".join(front) + "\n---\n" + block + "\n"
     parts = split_front(existing)
     if parts is None or not _ours(parts[0]):
         raise NotOurs("goalie が作ったまとめではないので書き換えません")
     meta, body = parts
-    # tags と aliases は初回だけ補い、以降は手書きのリストを優先する。
+    # title・tags・aliases は初回だけ補い、以降は手書きのリストを優先する。
     names = {line.partition(":")[0] for line in meta}
-    defaults = names.intersection({"tags", "aliases"}) - set(reset)
+    defaults = names.intersection({"title", "tags", "aliases"}) - set(reset)
     front = [line for line in front if line.partition(":")[0] not in defaults]
     start, end = body.find(BEGIN), body.find(END)
     if start < 0 or end < start or body.count(BEGIN) != 1 or body.count(END) != 1:
@@ -674,16 +687,10 @@ def adoptable(text: str | None, label: str, visibility: str, known: set[str]) ->
             return json.loads(raw) if raw is not None else None
         except ValueError:
             return raw
-    ids = []
-    for line in meta:
-        match = re.fullmatch(r"\s+- id:\s*(.+)", line)
-        if match:
-            try:
-                ids.append(json.loads(match.group(1)))
-            except ValueError:
-                return False
+    import derivatives
+    ids = derivatives.digest_ids(meta)
     return (value("visibility") == visibility and value("topic") == label
-            and bool(ids) and set(ids) <= known)
+            and bool(ids) and {f"{visibility}|{ident}" for ident in ids} <= known)
 
 
 def note_state(text: str | None, row: dict) -> str:
@@ -1021,7 +1028,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
     items = list(by_id.values())
     work = plan(ledger, items, conf, private_ids, hub)
     result = {"state": "done", "topics": [], "posts": 0, "removed": 0, "waiting": work["waiting"],
-              "remaining": 0, "skipped": [], "held": []}
+              "remaining": 0, "reformatted": 0, "skipped": [], "held": []}
     wiki.mkdir(parents=True, exist_ok=True)
     post_store.ensure_gitignore(wiki, post_store.WIKI_IGNORE)
     private_block = None
@@ -1100,7 +1107,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
                 # 共有範囲が縮むときは、区切りの外の手書き・独自欄を公開側に継承しない（原本は退避する）。
                 base = None if state == "damaged" or shrink else note_text
                 text, same = render_note(key, topic, by_id, draft, summaries, stamp, base,
-                                         reset=("aliases",) if moving and not adopted else ())
+                                         reset=("title", "aliases") if moving and not adopted else ())
             removing_old = raw is not None and (dropping or target != source)
             # 元のノートを消すとき（最後の出典を外す・改名）は、手書きの有無によらず原本を確保してから消す。区切りの
             # 外の手書きは更新のたびに記録へ取り込まれ、ハッシュでは見分けられないため。生成節が記録と違う・記録が
@@ -1128,6 +1135,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
                     write_note(target, text, note, note_raw)
                 topic["block_hash"] = _sha(current_block(text))
                 topic["note_hash"] = _sha(text)
+                topic["format"] = NOTE_FORMAT
             if removing_old:
                 try:
                     _unchanged(source, raw)
@@ -1153,6 +1161,37 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
             result["skipped"].append("非共有のまとめを保存できません" if private else f"{shown}: {reason}")
             return False
         ledger = draft
+        return True
+
+    def reformat(key: str) -> bool:
+        """前の書式のノートの frontmatter だけを書き直す。生成節は触らない（集約から消えた投稿の抜粋と手書きを残す）。"""
+        nonlocal private_block
+        topic = ledger["topics"][key]
+        private = topic["visibility"] == "private"
+        if private:
+            if private_block is None:
+                private_block = prepare_private(wiki)
+            if private_block:
+                return False
+        path = wiki / topic["file"]
+        try:
+            _no_links(wiki, path)
+            if private:
+                post_store.verify_private_git_path(path)
+            raw = path.read_bytes()
+            existing = raw.decode("utf-8-sig").replace("\r\n", "\n")
+            state = note_state(existing, topic)
+            if state == "damaged":
+                return False
+            front = render_front(key, topic, ledger, stamp, _rendered_sources(topic, by_id, ledger))
+            text = compose(existing, front, current_block(existing))
+            write_note(path, text, path, raw)
+        except (OSError, ValueError):   # Held・NotOurs も含む。次の回にやり直す
+            result["skipped"].append(f"{'非共有のまとめ' if private else topic['file']}: 書式を書き直せません（次の回にやり直します）")
+            return False
+        if state in ("clean", "outside"):   # 手書きの疑いがあるノートは記録を進めない（次の更新で保留・退避が要る）
+            topic["note_hash"] = _sha(text)
+        topic["format"] = NOTE_FORMAT
         return True
 
     # まとめから外す処理（削除・非共有への切り替え）は上限を待たない。
@@ -1251,6 +1290,15 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
             result["posts"] += len(rows)
             if limit == 1:
                 break
+    # 前の書式のまとめは、新しい投稿が無くても書き直す（前の書式は wiki-use の検索に出ない）。未処理の投稿が
+    # ある話題は自分の番で書き直る。消されたノートは作り直さない。
+    for key in sorted(ledger["topics"]):
+        if result["reformatted"] >= MAX_REFORMAT:
+            break
+        row = ledger["topics"][key]
+        if row.get("format", 0) >= NOTE_FORMAT or key in groups or key in failed or not (wiki / row["file"]).is_file():
+            continue
+        result["reformatted"] += reformat(key)
     result["remaining"] = sum(len(rows) for rows in groups.values()) - result["posts"]
     # 未処理の投稿数と話題待ちの投稿数を台帳にも残す（まとめは振り分けと同じ段なので間隔は変えず、件数を見えるように
     # するだけ）。まとめは処理済みにも時間での再訪を持たない: 本文は投稿から決定的に作るので、投稿が同じなら作り直しても
@@ -1272,12 +1320,47 @@ def describe(result: dict) -> str:
     if state == "locked":
         return "ほかのまとめの実行が動いています"
     out = [f"まとめ {len(result['topics'])} 件を更新（投稿 {result['posts']} 件、外した投稿 {result['removed']} 件）"]
+    if result["reformatted"]:
+        out.append(f"前の書式のまとめ {result['reformatted']} 件を書き直しました")
     if result["remaining"]:
         out.append(f"残り {result['remaining']} 件は次の回に続けます")
     if result["waiting"]:
         out.append(f"話題が決まらない投稿 {result['waiting']} 件は、同じ話題が増えるまで待ちます")
     out += result["skipped"]
     return "\n".join(out)
+
+
+# ---------------------------------------------------------------- 進み具合
+
+def status(hub: Path, now: dt.datetime | None = None) -> tuple[str, str]:
+    """（進み具合の 1 行, 警告の 1 行）。題・パスは出さない。止めている・まだ動いていないときは空。"""
+    hub = Path(hub)
+    if not settings(hub)["enabled"]:
+        return "", ""
+    try:
+        ledger = load_ledger(hub)
+    except ValueError:
+        return "", "台帳を読めません。まとめは止まっています"
+    backlog = ledger.get("backlog")
+    if not backlog:
+        return "", ""
+    done = sum(not row.get("deleted") for row in ledger["posts"].values())
+    now = now or _now()
+    try:
+        last = dt.datetime.fromisoformat(backlog["at"]).astimezone(now.tzinfo)
+    except ValueError:
+        return "", "最後に動いた時刻を読めません"
+    when = last.strftime("%H:%M" if last.date() == now.date() else "%m/%d %H:%M")
+    line = f"投稿 {done:,} 件を整理済み（残り {backlog['posts']:,}・話題待ち {backlog['waiting']:,}）・最終 {when}"
+    stale = now - last > dt.timedelta(hours=STALE_HOURS)
+    return line, f"{STALE_HOURS} 時間以上動いていません（最終 {when}）" if stale else ""
+
+
+def doctor_lines(hub: Path, now: dt.datetime | None = None) -> list[str]:
+    line, warning = status(hub, now)
+    return ([f"正常 ナレッジのまとめ — {line}"] if line and not warning else []) + (
+        [f"警告 ナレッジのまとめ — {warning}" + (f"。{line}" if line else "")
+         + "。バッチの feed_triage 段の結果を確認してください"] if warning else [])
 
 
 def main(argv: list[str] | None = None) -> int:

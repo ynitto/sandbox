@@ -238,17 +238,34 @@ def store_process(config: dict, *store_args: str) -> str:
     return result.stdout
 
 
+def is_generated(path) -> bool:
+    """goalie が集めた投稿から書くまとめ（digest/）。索引・点検は人が書いたページだけを見る。"""
+    return Path(path).parent.name == "digest"
+
+
+def is_private_digest(path) -> bool:
+    return is_generated(path) and Path(path).parent.parent.name == "private"
+
+
 def store_call(config: dict, *store_args: str):
-    return json.loads(store_process(config, *store_args))
+    """共通 CLI の JSON。検索・一覧からは非共有のまとめを外す（結果は共有の成果物の材料にもなる）。
+
+    Obsidian 保存は Vault 全体を探すので、フォルダ保存と違い private/digest/ も返ってくる。"""
+    data = json.loads(store_process(config, *store_args))
+    if store_args[0] in ("search", "list"):
+        data = [note for note in data if not is_private_digest(note["path"])]
+    return data
 
 
 WIKI_KINDS = {"atoms": "atom", "topics": "topic"}
 
 
-def store_pages(config: dict, category: str | None = None, *, include_unknown=False) -> list:
+def store_pages(config: dict, category: str | None = None, *, include_unknown=False, generated=False) -> list:
     options = ["--kind", WIKI_KINDS[category]] if category else []
-    return [note for note in store_call(config, "list", *options) if note["kind"] in WIKI_KINDS.values()
-            or (include_unknown and note["kind"] and note["kind"] not in KINDS)]
+    return [note for note in store_call(config, "list", *options)
+            if (generated or not is_generated(note["path"]))
+            and (note["kind"] in WIKI_KINDS.values()
+                 or (include_unknown and note["kind"] and note["kind"] not in KINDS))]
 
 
 def note_selector(note: dict) -> str:

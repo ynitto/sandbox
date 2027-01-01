@@ -111,6 +111,13 @@ def render(service, requests=None, *, note=None):
     alert = derivatives.today_lines(service.hub)
     if alert:
         text += [*alert, ""]
+    try:   # 集約マークダウンのまとめの進み具合（件数と時刻だけ）
+        import knowledge_digest
+        line, warning = knowledge_digest.status(service.hub, service.now)
+    except (OSError, ValueError, layout.Migrating):
+        line, warning = "", "状態を読めません"
+    if line or warning:
+        text += ["- ナレッジ: " + "。".join(filter(None, (line, warning and "警告 " + warning))), ""]
     try:
         import knowledge_curate
         counts, curate = knowledge_curate.today_status(service.hub)

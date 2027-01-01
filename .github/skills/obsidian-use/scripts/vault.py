@@ -824,12 +824,16 @@ def link_graph(cfg: dict) -> dict:
 
 
 def _find_note(cfg: dict, title: str) -> Path | None:
+    """題が一致するノート。無ければファイル名が一致するノート（同じ名前の自動生成のまとめを先に返さない）。"""
     key = _link_name(title)
+    by_name = None
     for p in _wiki_notes(cfg):
         meta, _ = parse_frontmatter(_read(p))
-        if p.stem.lower() == key or str(meta.get("title", "")).lower() == key:
+        if str(meta.get("title", "")).lower() == key:
             return p
-    return None
+        if by_name is None and p.stem.lower() == key:
+            by_name = p
+    return by_name
 
 
 def _terms(meta: dict, path: Path) -> list[str]:
