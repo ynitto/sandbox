@@ -40,7 +40,7 @@ def settings(config: dict) -> tuple[bool, int]:
     block = config.get("retention", {})
     if not isinstance(block, dict):
         raise ValueError("goalie.json の retention はオブジェクトで書いてください")
-    enabled = block.get("enabled", True)
+    enabled = block.get("enabled", False)   # 未設定は消さない。明示の true だけ自動で消す
     if not isinstance(enabled, bool):
         raise ValueError("retention.enabled は true か false で書いてください")
     return enabled, check_days(block.get("days", KEEP_DAYS))
@@ -99,13 +99,16 @@ class Pruner:
         self.now, self.cutoff = now, now - days * 86400
         self.rows = {key: [0, 0] for key in LABELS}   # 件数・バイト
         self.problems: list[str] = []
+        self.oldest: float | None = None
 
     def old(self, info: os.stat_result) -> bool:
         return info.st_mtime < self.cutoff
 
-    def count(self, key: str, size: int, number: int = 1) -> None:
+    def count(self, key: str, size: int, number: int = 1, mtime: float | None = None) -> None:
         self.rows[key][0] += number
         self.rows[key][1] += size
+        if mtime is not None and (self.oldest is None or mtime < self.oldest):
+            self.oldest = mtime
 
     def remove(self, key: str, path: Path, info: os.stat_result) -> bool:
         if self.apply:
@@ -116,7 +119,7 @@ class Pruner:
             except OSError as error:
                 self.problems.append(f"{LABELS[key]}: 消せないファイルを残しました（{type(error).__name__}）")
                 return False
-        self.count(key, info.st_size)
+        self.count(key, info.st_size, mtime=info.st_mtime)
         return True
 
     # ---- 受け箱
@@ -330,6 +333,57 @@ class Pruner:
                 getattr(self, key)()
             except Exception as error:   # noqa: BLE001  1 種類の失敗でほかの片付けを止めない（消さない側に倒れる）
                 self.problems.append(f"{LABELS[key]}: 確かめられないので残しました（{type(error).__name__}: {error}）")
+
+
+def preview(root: Path, config: dict, days: int | None = None) -> tuple[int, str, list[str]]:
+    """消す候補の件数・最古日（YYYY-MM-DD）・走査の問題。消さない。対象が無ければ最古は「なし」。"""
+    _, default_days = settings(config)
+    pruner = Pruner(root, config, default_days if days is None else check_days(days),
+                    apply=False, locked=lambda *_: None, now=time.time())
+    pruner.run()
+    count = sum(number for number, _ in pruner.rows.values())
+    oldest = (dt.datetime.fromtimestamp(pruner.oldest, dt.timezone.utc).date().isoformat()
+              if pruner.oldest is not None else "なし")
+    return count, oldest, list(dict.fromkeys(pruner.problems))
+
+
+def preview_targets(hub: Path, config: dict) -> list[tuple[Path, dict]]:
+    """自動の片付けと同じ対象。ハブと harvest.goals（ハブ自身は重ねない）。"""
+    found = [(Path(hub), config)]
+    harvest = config.get("harvest") if isinstance(config.get("harvest"), dict) else {}
+    for goal in harvest.get("goals") or []:
+        if goal and goal != str(hub):
+            found.append((Path(goal), {}))
+    return found
+
+
+def preview_all(hub: Path, config: dict) -> tuple[int, str, int, list[str]]:
+    """自動実行と同じ対象の総件数・全体の最古日・実効日数・走査の問題。消さない。"""
+    import stages
+
+    _, days = settings(config)
+    total, oldest, problems = 0, None, []
+    for root, fallback in preview_targets(hub, config):
+        if not root.is_dir():
+            problems.append(f"{root}: フォルダがありません")
+            continue
+        try:
+            target = config if root.resolve() == Path(hub).resolve() else stages.read_config(root)
+        except ValueError as error:
+            problems.append(f"{root}: {error}")
+            continue
+        if not isinstance(target, dict):
+            target = fallback
+        try:
+            count, oldest_text, found = preview(root, target if isinstance(target, dict) else {}, days)
+        except (OSError, ValueError, TypeError) as error:
+            problems.append(f"{root}: 調べられません（{type(error).__name__}）")
+            continue
+        total += count
+        problems.extend(found)
+        if oldest_text != "なし" and (oldest is None or oldest_text < oldest):
+            oldest = oldest_text
+    return total, oldest or "なし", days, list(dict.fromkeys(problems))
 
 
 def size_text(size: int) -> str:

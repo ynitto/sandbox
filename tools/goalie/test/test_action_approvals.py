@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -466,13 +467,33 @@ class ApprovalLifetimeTest(Base):
         self.assertIn('"event": "revoke"', history)
         self.assertIn("承認待ち", self.shell("git push git@github.com:example/app.git topic", cwd=self.app, sid="s3"))
 
-    def test_waiting_expires_after_fourteen_days(self):
-        ident = self.dispatch()
-        self.shell(PUSH, cwd=self.app)
+    def git(self, *args, cwd=None):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=cwd or self.app,
+                       check=True, capture_output=True)
+
+    def repository(self, folder=None):
+        folder = folder or self.app
+        self.git("init", "-b", "main", cwd=folder)
+        (folder / "a.txt").write_text("1", encoding="utf-8")
+        self.git("add", "-A", cwd=folder)
+        self.git("commit", "-m", "1", cwd=folder)
+
+    def expire_waiting(self):
         row = aa.waiting(self.box)[0]
         data = self.ledger()
         data["rows"][row["id"]]["at"] = self.ago(15)
         self.write_ledger(data)
+        return row
+
+    def add_target(self, name, folder):
+        data = json.loads((self.box / runner.TARGETS).read_text(encoding="utf-8"))
+        data["targets"][name] = {"dir": str(folder), "steps": False}
+        (self.box / runner.TARGETS).write_text(json.dumps(data), encoding="utf-8")
+
+    def test_waiting_expires_after_fourteen_days(self):
+        ident = self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        row = self.expire_waiting()
         self.assertIn(ident, aa.held_jobs(self.box))
         self.sync()
         result = (self.box / "results" / f"{ident}.md").read_text(encoding="utf-8")
@@ -485,6 +506,13 @@ class ApprovalLifetimeTest(Base):
         history = (self.box / aa.HISTORY).read_text(encoding="utf-8")
         self.assertIn('"event": "expired"', history)
         self.assertNotIn('"event": "reject"', history)
+        self.assertEqual(len(aa.holding(self.box)), 1)
+        self.assertIn("## 変更の有無不明（1 件）", self.note())
+        self.assertNotIn("## 解放可能", self.note())
+        self.assertNotIn(PUSH, self.note())
+        later = runner.submit(self.box, "次", to=str(self.app))
+        self.assertIsNone(runner.claim_next(self.box))
+        self.assertTrue((self.box / "pending" / f"{later}.md").exists())
 
     def test_waiting_is_overdue_at_exactly_fourteen_days(self):
         stamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -527,6 +555,521 @@ class ApprovalLifetimeTest(Base):
         self.assertNotIn("cwd", grant)
         self.assertTrue(aa.choose(self.box, grant["id"], "revoke", grant["ticket"]))
         self.assertEqual(self.ledger()["always"], [])
+
+    def test_expired_dirty_folder_blocks_the_next_job_until_release(self):
+        self.repository()
+        (self.app / "b.txt").write_text("x", encoding="utf-8")
+        ident = self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        self.expire_waiting()
+        self.sync()
+        self.assertIn("status: failed", (self.box / "results" / f"{ident}.md").read_text(encoding="utf-8"))
+        note = self.note()
+        for text in ("## 解放可能（1 件）", "期限切れ時:", "現在:", "同じ作業先で待つ依頼:", "結果:",
+                     "片付けを確認して作業先を解放する"):
+            self.assertIn(text, note)
+        self.assertNotIn(PUSH, note)
+        later = runner.submit(self.box, "次", to=str(self.app))
+        self.assertIsNone(runner.claim_next(self.box))
+        self.tick("片付けを確認して")
+        self.sync()
+        self.assertEqual(aa.holding(self.box), [])
+        self.assertEqual(runner.claim_next(self.box), later)
+
+    def test_expired_other_folder_is_not_blocked(self):
+        self.repository()
+        (self.app / "b.txt").write_text("x", encoding="utf-8")
+        other = self.root / "other"
+        other.mkdir()
+        self.add_target("other", other)
+        self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        self.expire_waiting()
+        self.sync()
+        runner.submit(self.box, "同じ場所", to=str(self.app))
+        foreign = runner.submit(self.box, "別の場所", to=str(other))
+        self.assertEqual(runner.claim_next(self.box), foreign)
+
+    def test_expired_clean_repository_does_not_hold(self):
+        self.repository()
+        ident = self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        self.expire_waiting()
+        self.sync()
+        self.assertTrue((self.box / "results" / f"{ident}.md").exists())
+        self.assertEqual(aa.holding(self.box), [])
+        later = runner.submit(self.box, "次", to=str(self.app))
+        self.assertEqual(runner.claim_next(self.box), later)
+
+    def test_reject_still_frees_a_dirty_folder(self):
+        self.repository()
+        (self.app / "b.txt").write_text("x", encoding="utf-8")
+        ident = self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        self.sync()
+        self.tick("却下して")
+        self.sync()
+        self.assertIn("承認されなかったため", (self.box / "results" / f"{ident}.md").read_text(encoding="utf-8"))
+        self.assertEqual(aa.holding(self.box), [])
+        later = runner.submit(self.box, "次", to=str(self.app))
+        self.assertEqual(runner.claim_next(self.box), later)
+
+    def test_release_rechecks_when_the_folder_changed(self):
+        self.repository()
+        (self.app / "b.txt").write_text("x", encoding="utf-8")
+        self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        self.expire_waiting()
+        self.sync()
+        hold = aa.holding(self.box)[0]
+        (self.app / "c.txt").write_text("y", encoding="utf-8")
+        self.assertFalse(aa.choose(self.box, hold["id"], "release", hold["ticket"]))
+        self.sync()
+        self.assertEqual(len(aa.holding(self.box)), 1)
+        self.assertIn("確認をやり直してください", self.note())
+        later = runner.submit(self.box, "次", to=str(self.app))
+        self.assertIsNone(runner.claim_next(self.box))
+        self.tick("片付けを確認して")
+        self.sync()
+        self.assertEqual(aa.holding(self.box), [])
+        self.assertEqual(runner.claim_next(self.box), later)
+
+    def test_gitignore_skips_old_ignored_files_but_counts_request_artifacts(self):
+        self.repository()
+        (self.app / ".gitignore").write_text("*.log\n", encoding="utf-8")
+        self.git("add", ".gitignore")
+        self.git("commit", "-m", "ignore")
+        old = self.app / "old.log"
+        old.write_text("old", encoding="utf-8")
+        past = datetime.now().timestamp() - 60
+        os.utime(old, (past, past))
+        first = self.dispatch("先")
+        self.shell(PUSH, cwd=self.app)
+        self.assertTrue(next(row for row in aa.waiting(self.box) if row["job_id"] == first).get("released"))
+        self.assertTrue(runner.finish(self.box, first, "failed", "x", state="dispatched"))
+        ident = self.dispatch("成果物")
+        (self.app / "work.log").write_text("from-job", encoding="utf-8")
+        self.shell(PUSH, cwd=self.app, sid="s2")
+        held = next(row for row in aa.waiting(self.box) if row["job_id"] == ident)
+        self.assertFalse(held.get("released"))
+        runner.submit(self.box, "次", to=str(self.app))
+        self.assertIsNone(runner.claim_next(self.box))
+
+    def test_expired_keep_holds_folder_before_cleanup_finishes(self):
+        self.repository()
+        (self.app / "b.txt").write_text("x", encoding="utf-8")
+        ident = self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        self.expire_waiting()
+        aa.expire_waiting(self.box)
+        row = next(item for item in self.ledger()["rows"].values() if item.get("job_id") == ident)
+        self.assertEqual(row["status"], "decided")
+        self.assertTrue(row.get("keep"))
+        self.assertIn(runner.norm(self.app), aa.held_folders(self.box))
+        self.assertTrue(runner._write_result(self.box, ident, "failed", "x", state="dispatched"))
+        runner._finish_cleanup(self.box, ident)
+        later = runner.submit(self.box, "次", to=str(self.app))
+        self.assertIsNone(runner.claim_next(self.box))
+        self.assertTrue((self.box / "pending" / f"{later}.md").exists())
+        self.assertEqual(aa.holding(self.box), [])
+
+    def test_unreadable_ledger_stops_claiming(self):
+        self.repository()
+        (self.app / "b.txt").write_text("x", encoding="utf-8")
+        other = self.root / "other"
+        other.mkdir()
+        self.add_target("other", other)
+        self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        self.expire_waiting()
+        self.sync()
+        (self.box / aa.LEDGER).write_text("{", encoding="utf-8")
+        self.assertIsNone(aa.held_folders(self.box))
+        self.assertIsNone(runner.busy_targets(self.box, str(self.ws)))
+        same = runner.submit(self.box, "同じ場所", to=str(self.app))
+        foreign = runner.submit(self.box, "別の場所", to=str(other))
+        self.assertIsNone(runner.claim_next(self.box))
+        self.assertTrue((self.box / "pending" / f"{same}.md").exists())
+        self.assertTrue((self.box / "pending" / f"{foreign}.md").exists())
+
+    def test_release_rechecks_same_count_content_and_swaps(self):
+        self.repository()
+        (self.app / "b.txt").write_text("x", encoding="utf-8")
+        self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        self.expire_waiting()
+        self.sync()
+        hold = aa.holding(self.box)[0]
+        shown = hold.get("shown") or {}
+        self.assertTrue(shown.get("fingerprint"))
+        self.assertNotIn(shown["fingerprint"], self.note())
+        (self.app / "b.txt").write_text("changed", encoding="utf-8")
+        self.assertFalse(aa.choose(self.box, hold["id"], "release", hold["ticket"]))
+        self.sync()
+        hold = aa.holding(self.box)[0]
+        (self.app / "b.txt").unlink()
+        (self.app / "c.txt").write_text("swap", encoding="utf-8")
+        self.assertFalse(aa.choose(self.box, hold["id"], "release", hold["ticket"]))
+        later = runner.submit(self.box, "次", to=str(self.app))
+        self.assertIsNone(runner.claim_next(self.box))
+
+    def test_refresh_holds_rotates_ticket_when_shown_changes(self):
+        self.repository()
+        (self.app / "b.txt").write_text("x", encoding="utf-8")
+        self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        self.expire_waiting()
+        self.sync()
+        hold = aa.holding(self.box)[0]
+        old = hold["ticket"]
+        (self.app / "b.txt").write_text("later", encoding="utf-8")
+        aa.refresh_holds(self.box)
+        fresh = aa.holding(self.box)[0]
+        self.assertNotEqual(fresh["ticket"], old)
+        self.assertTrue(fresh.get("stale"))
+        self.assertFalse(aa.choose(self.box, hold["id"], "release", old))
+        self.assertTrue(aa.choose(self.box, fresh["id"], "release", fresh["ticket"]))
+
+    def test_ignored_directory_artifacts_are_counted_per_file(self):
+        self.repository()
+        (self.app / ".gitignore").write_text("out/\n", encoding="utf-8")
+        self.git("add", ".gitignore")
+        self.git("commit", "-m", "ignore")
+        out = self.app / "out"
+        out.mkdir()
+        stale = out / "old.bin"
+        stale.write_text("old", encoding="utf-8")
+        past = datetime.now().timestamp() - 60
+        os.utime(stale, (past, past))
+        os.utime(out, (past, past))
+        first = self.dispatch("先")
+        self.shell(PUSH, cwd=self.app)
+        self.assertTrue(next(row for row in aa.waiting(self.box) if row["job_id"] == first).get("released"))
+        self.assertTrue(runner.finish(self.box, first, "failed", "x", state="dispatched"))
+        ident = self.dispatch("成果物")
+        stale.write_text("from-job", encoding="utf-8")
+        os.utime(out, (past, past))
+        self.shell(PUSH, cwd=self.app, sid="s2")
+        held = next(row for row in aa.waiting(self.box) if row["job_id"] == ident)
+        self.assertFalse(held.get("released"))
+        runner.submit(self.box, "次", to=str(self.app))
+        self.assertIsNone(runner.claim_next(self.box))
+
+    def test_ignored_inspection_failure_is_unknown(self):
+        self.repository()
+        ident = self.dispatch()
+        real = aa._git
+
+        def fake(cwd, *args, **kwargs):
+            if "--ignored" in args:
+                return None
+            return real(cwd, *args, **kwargs)
+
+        with patch.object(aa, "_git", fake):
+            self.shell(PUSH, cwd=self.app)
+            state = aa.inspect_folder(self.app, aa._job_since(self.box, ident))
+        self.assertTrue(state["unknown"])
+        held = next(row for row in aa.waiting(self.box) if row["job_id"] == ident)
+        self.assertFalse(held.get("released"))
+
+    def quoting_git(self):
+        return patch.dict(os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.quotepath",
+                                       "GIT_CONFIG_VALUE_0": "true"})
+
+    def test_inspect_folder_reads_quoted_japanese_paths(self):
+        self.repository()
+        (self.app / "日本語.txt").write_text("one", encoding="utf-8")
+        (self.app / "a b.txt").write_text("space", encoding="utf-8")
+        with self.quoting_git():
+            first = aa.inspect_folder(self.app)
+            self.assertFalse(first["unknown"])
+            self.assertEqual(first["changes"], 2)
+            (self.app / "日本語.txt").write_text("two", encoding="utf-8")
+            second = aa.inspect_folder(self.app)
+        self.assertFalse(second["unknown"])
+        self.assertNotEqual(first["fingerprint"], second["fingerprint"])
+
+    def test_hold_display_uses_shown_saved_with_ticket(self):
+        self.repository()
+        (self.app / "b.txt").write_text("x", encoding="utf-8")
+        self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        self.expire_waiting()
+        self.sync()
+        hold = aa.holding(self.box)[0]
+        shown = hold["shown"]["changes"]
+        ticket = hold["ticket"]
+        (self.app / "c.txt").write_text("later", encoding="utf-8")
+        text = "\n".join(aa.render(self.box))
+        live = aa.inspect_folder(self.app, hold.get("since"))
+        self.assertEqual(live["changes"], shown + 1)
+        self.assertIn(f"変更 {shown} 件", text)
+        self.assertNotIn(f"- 現在: ブランチ main ／ HEAD {hold['shown']['head'][:12]} ／ 変更 {shown + 1} 件", text)
+        self.assertEqual(aa.holding(self.box)[0]["ticket"], ticket)
+        real, seen = aa.inspect_folder, {"n": 0}
+
+        def fake(folder, since=None):
+            seen["n"] += 1
+            state = dict(real(folder, since))
+            if seen["n"] > 1:
+                state["changes"] = (state.get("changes") or 0) + 9
+            return state
+
+        listing = io.StringIO()
+        with patch.object(aa, "inspect_folder", fake), contextlib.redirect_stdout(listing):
+            self.assertEqual(goalie.main(["system", "jobs", "approvals", "--dir", str(self.ws)]), 0)
+        self.assertIn(f"変更 {shown + 1} 件", listing.getvalue())
+        self.assertNotIn(f"変更 {shown + 10} 件", listing.getvalue())
+
+    def test_unborn_repository_counts_changes_and_clean_does_not_hold(self):
+        self.git("init", "-b", "main")
+        empty = aa.inspect_folder(self.app)
+        self.assertFalse(empty["unknown"])
+        self.assertEqual(empty["changes"], 0)
+        self.assertTrue(empty["fingerprint"])
+        ident = self.dispatch("初回前")
+        self.shell(PUSH, cwd=self.app)
+        self.assertTrue(next(row for row in aa.waiting(self.box) if row["job_id"] == ident).get("released"))
+        self.expire_waiting()
+        self.sync()
+        self.assertTrue((self.box / "results" / f"{ident}.md").exists())
+        self.assertEqual(aa.holding(self.box), [])
+        later = runner.submit(self.box, "次", to=str(self.app))
+        self.assertEqual(runner.claim_next(self.box), later)
+        self.assertTrue(runner.finish(self.box, later, "failed", "x"))
+        (self.app / "b.txt").write_text("x", encoding="utf-8")
+        dirty = aa.inspect_folder(self.app)
+        self.assertFalse(dirty["unknown"])
+        self.assertEqual(dirty["changes"], 1)
+        (self.app / "b.txt").write_text("y", encoding="utf-8")
+        changed = aa.inspect_folder(self.app)
+        self.assertNotEqual(dirty["fingerprint"], changed["fingerprint"])
+        ident = self.dispatch("未追跡")
+        self.shell(PUSH, cwd=self.app, sid="s2")
+        self.assertFalse(next(row for row in aa.waiting(self.box) if row["job_id"] == ident).get("released"))
+        self.expire_waiting()
+        self.sync()
+        self.assertEqual(len(aa.holding(self.box)), 1)
+        self.assertIsNone(runner.claim_next(self.box))
+
+    def use_folder(self, folder):
+        data = json.loads((self.box / runner.TARGETS).read_text(encoding="utf-8"))
+        data["targets"]["app"]["dir"] = str(folder)
+        (self.box / runner.TARGETS).write_text(json.dumps(data), encoding="utf-8")
+
+    def nested_repository(self):
+        self.repository()
+        pkg = self.app / "pkg"
+        pkg.mkdir()
+        (pkg / "n.txt").write_text("1", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-m", "pkg")
+        self.use_folder(pkg)
+        return pkg
+
+    def test_expired_dirty_subfolder_stays_held_and_old_release_fails(self):
+        pkg = self.nested_repository()
+        (pkg / "b.txt").write_text("x", encoding="utf-8")
+        ident = self.dispatch(to=pkg)
+        self.shell(PUSH, cwd=pkg)
+        self.assertFalse(next(row for row in aa.waiting(self.box) if row["job_id"] == ident).get("released"))
+        self.expire_waiting()
+        self.sync()
+        self.assertEqual(len(aa.holding(self.box)), 1)
+        self.assertIn("## 解放可能（1 件）", self.note())
+        hold = aa.holding(self.box)[0]
+        first = aa.inspect_folder(pkg, hold.get("since"))
+        self.assertFalse(first["unknown"])
+        self.assertGreaterEqual(first["changes"], 1)
+        (pkg / "b.txt").write_text("changed", encoding="utf-8")
+        second = aa.inspect_folder(pkg, hold.get("since"))
+        self.assertNotEqual(first["fingerprint"], second["fingerprint"])
+        self.assertFalse(aa.choose(self.box, hold["id"], "release", hold["ticket"]))
+        later = runner.submit(self.box, "次", to=str(pkg))
+        self.assertIsNone(runner.claim_next(self.box))
+        self.assertTrue((self.box / "pending" / f"{later}.md").exists())
+
+    def test_subfolder_ignores_changes_outside_the_work_folder(self):
+        pkg = self.nested_repository()
+        (self.app / "a.txt").write_text("outside", encoding="utf-8")
+        (self.app / "other.txt").write_text("sibling", encoding="utf-8")
+        state = aa.inspect_folder(pkg)
+        self.assertFalse(state["unknown"])
+        self.assertEqual(state["changes"], 0)
+        ident = self.dispatch(to=pkg)
+        self.shell(PUSH, cwd=pkg)
+        self.assertTrue(next(row for row in aa.waiting(self.box) if row["job_id"] == ident).get("released"))
+        self.expire_waiting()
+        self.sync()
+        self.assertEqual(aa.holding(self.box), [])
+        later = runner.submit(self.box, "次", to=str(pkg))
+        self.assertEqual(runner.claim_next(self.box), later)
+
+    def test_inspect_folder_reads_subdirectory_japanese_paths(self):
+        pkg = self.nested_repository()
+        (pkg / "日本語.txt").write_text("one", encoding="utf-8")
+        with self.quoting_git():
+            first = aa.inspect_folder(pkg)
+            self.assertFalse(first["unknown"])
+            self.assertEqual(first["changes"], 1)
+            (pkg / "日本語.txt").write_text("two", encoding="utf-8")
+            second = aa.inspect_folder(pkg)
+        self.assertFalse(second["unknown"])
+        self.assertNotEqual(first["fingerprint"], second["fingerprint"])
+
+    def test_escaping_symlink_is_unknown_and_held(self):
+        pkg = self.nested_repository()
+        vendor = pkg / "vendor"
+        vendor.mkdir()
+        (vendor / "lib.py").write_text("in", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-m", "vendor")
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "lib.py").write_text("OUT", encoding="utf-8")
+        try:
+            (vendor / "lib.py").unlink()
+            vendor.rmdir()
+            vendor.symlink_to(outside)
+        except OSError:
+            self.skipTest("symlink")
+        state = aa.inspect_folder(pkg)
+        self.assertTrue(state["unknown"])
+        ident = self.dispatch(to=pkg)
+        self.shell(PUSH, cwd=pkg)
+        self.assertFalse(next(row for row in aa.waiting(self.box) if row["job_id"] == ident).get("released"))
+        self.expire_waiting()
+        self.sync()
+        self.assertEqual(len(aa.holding(self.box)), 1)
+        note = self.note()
+        self.assertIn("## 変更の有無不明（1 件）", note)
+        self.assertNotIn("## 解放可能", note)
+        self.assertIn("変更の有無不明", note)
+        listing = io.StringIO()
+        with contextlib.redirect_stdout(listing):
+            self.assertEqual(goalie.main(["system", "jobs", "approvals", "--dir", str(self.ws)]), 0)
+        self.assertIn("変更の有無が分からない作業先:", listing.getvalue())
+        self.assertNotIn("解放可能な作業先:", listing.getvalue())
+        later = runner.submit(self.box, "次", to=str(pkg))
+        self.assertIsNone(runner.claim_next(self.box))
+
+    def test_escaping_file_symlink_is_unknown(self):
+        pkg = self.nested_repository()
+        outside = self.root / "secret.txt"
+        outside.write_text("OUT", encoding="utf-8")
+        link = pkg / "leak.txt"
+        try:
+            link.symlink_to(outside)
+        except OSError:
+            self.skipTest("symlink")
+        kind, path = aa._work_path(pkg.resolve(), self.app.resolve(), "pkg/leak.txt")
+        self.assertEqual(kind, "unknown")
+        self.assertIsNone(path)
+        state = aa.inspect_folder(pkg)
+        self.assertTrue(state["unknown"])
+        ident = self.dispatch(to=pkg)
+        self.shell(PUSH, cwd=pkg)
+        self.assertFalse(next(row for row in aa.waiting(self.box) if row["job_id"] == ident).get("released"))
+        self.expire_waiting()
+        self.sync()
+        self.assertEqual(len(aa.holding(self.box)), 1)
+        later = runner.submit(self.box, "次", to=str(pkg))
+        self.assertIsNone(runner.claim_next(self.box))
+
+    def test_inside_file_symlink_stays_readable(self):
+        pkg = self.nested_repository()
+        target = pkg / "n.txt"
+        link = pkg / "alias.txt"
+        try:
+            link.symlink_to(target)
+        except OSError:
+            self.skipTest("symlink")
+        kind, path = aa._work_path(pkg.resolve(), self.app.resolve(), "pkg/alias.txt")
+        self.assertEqual(kind, "ok")
+        self.assertEqual(path, link)
+        state = aa.inspect_folder(pkg)
+        self.assertFalse(state["unknown"])
+        self.assertGreaterEqual(state["changes"], 1)
+
+    @unittest.skipIf(os.name == "nt", "POSIX")
+    def test_posix_backslash_directory_name_detects_changes(self):
+        self.repository()
+        folder = self.app / "a\\b"
+        folder.mkdir()
+        (folder / "n.txt").write_text("1", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-m", "backslash")
+        self.use_folder(folder)
+        (folder / "b.txt").write_text("x", encoding="utf-8")
+        self.assertEqual(aa._git_rel_parts("a\\b/b.txt"), ["a\\b", "b.txt"])
+        state = aa.inspect_folder(folder)
+        self.assertFalse(state["unknown"])
+        self.assertGreaterEqual(state["changes"], 1)
+        ident = self.dispatch(to=folder)
+        self.shell(PUSH, cwd=folder)
+        self.assertFalse(next(row for row in aa.waiting(self.box) if row["job_id"] == ident).get("released"))
+        runner.submit(self.box, "次", to=str(folder))
+        self.assertIsNone(runner.claim_next(self.box))
+
+    @unittest.skipIf(os.name == "nt", "POSIX")
+    def test_posix_colon_filename_detects_changes(self):
+        self.repository()
+        (self.app / "a:report.txt").write_text("1", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-m", "colon")
+        (self.app / "a:report.txt").write_text("2", encoding="utf-8")
+        self.assertEqual(aa._git_rel_parts("a:report.txt"), ["a:report.txt"])
+        state = aa.inspect_folder(self.app)
+        self.assertFalse(state["unknown"])
+        self.assertGreaterEqual(state["changes"], 1)
+        ident = self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        self.assertFalse(next(row for row in aa.waiting(self.box) if row["job_id"] == ident).get("released"))
+        runner.submit(self.box, "次", to=str(self.app))
+        self.assertIsNone(runner.claim_next(self.box))
+
+    def test_unknown_hold_does_not_offer_or_accept_release(self):
+        ident = self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        self.expire_waiting()
+        self.sync()
+        hold = aa.holding(self.box)[0]
+        self.assertTrue((hold.get("shown") or {}).get("unknown"))
+        note = self.note()
+        self.assertIn("## 変更の有無不明（1 件）", note)
+        self.assertNotIn("片付けを確認して作業先を解放する", note)
+        self.assertNotIn(":release", note)
+        listing = io.StringIO()
+        with contextlib.redirect_stdout(listing):
+            self.assertEqual(goalie.main(["system", "jobs", "approvals", "--dir", str(self.ws)]), 0)
+        text = listing.getvalue()
+        self.assertIn("変更の有無が分からない作業先:", text)
+        self.assertNotIn("--decision release", text)
+        self.assertFalse(aa.choose(self.box, hold["id"], "release", hold["ticket"]))
+        failed = io.StringIO()
+        with contextlib.redirect_stderr(failed):
+            self.assertNotEqual(goalie.main(["system", "jobs", "approvals", "--dir", str(self.ws),
+                                             "--id", hold["id"], "--decision", "release"]), 0)
+        self.assertEqual(len(aa.holding(self.box)), 1)
+        self.assertTrue((self.box / "results" / f"{ident}.md").exists())
+        later = runner.submit(self.box, "次", to=str(self.app))
+        self.assertIsNone(runner.claim_next(self.box))
+        self.assertTrue((self.box / "pending" / f"{later}.md").exists())
+
+    def test_absolute_and_parent_git_paths_are_unknown(self):
+        self.repository()
+        self.assertEqual(aa._work_path(self.app.resolve(), self.app.resolve(), "../secret")[0], "unknown")
+        self.assertEqual(aa._work_path(self.app.resolve(), self.app.resolve(), "/etc/passwd")[0], "unknown")
+        real = aa._git
+
+        def fake(cwd, *args, **kwargs):
+            if args[:2] == ("status", "--porcelain") and "--ignored" not in args:
+                return "?? ../outside.txt\0"
+            return real(cwd, *args, **kwargs)
+
+        with patch.object(aa, "_git", fake):
+            state = aa.inspect_folder(self.app)
+        self.assertTrue(state["unknown"])
 
 
 if __name__ == "__main__":

@@ -26,7 +26,7 @@ def configure(hub: Path, public=(), private=(), me=None, sources=None) -> Path:
     if me is not None:
         block["me"] = list(me)
     block["sources"] = dict(SHARED_SOURCES if sources is None else sources)
-    # 本体の既定は「非共有も Copilot に渡す」。渡さない設定でも漏れないことを見るため、テストの既定は「渡さない」にする。
+    # 本体の未設定は「渡さない」。渡す試験は allow_private_copilot: true を明示する。
     block.setdefault("allow_private_copilot", False)
     data["posts"] = block
     path.parent.mkdir(parents=True, exist_ok=True)

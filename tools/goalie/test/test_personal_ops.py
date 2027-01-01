@@ -136,6 +136,9 @@ class PersonalOpsTest(unittest.TestCase):
         code, output = self.cli("system", "doctor", "--dir", self.hub)
         self.assertIn("警告 共有する取得元：未登録", output)
         self.assertIn("goalie system setup を対話で開いて保存を確定", output)
+        self.assertIn("既定の移行：", output)
+        self.assertIn("未設定（渡さない）", output)
+        self.assertIn("未設定（消さない）", output)
         self.assertEqual(path.read_bytes(), before)
         self.assertNotEqual(code, 0)   # ほかの未設定項目で不合格。未登録そのものは合否に数えない
 

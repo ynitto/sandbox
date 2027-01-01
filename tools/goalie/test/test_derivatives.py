@@ -406,7 +406,7 @@ class JustInTimeUnionTests(Base):
     def test_shared_job_stops_when_its_post_turns_private_even_if_private_goes_to_copilot(self):
         path = self.hub / posts.CONFIG
         data = json.loads(path.read_text(encoding="utf-8"))
-        del data["posts"]["allow_private_copilot"]   # 既定（非共有も渡す）
+        data["posts"]["allow_private_copilot"] = True   # 非共有も渡す明示
         path.write_text(json.dumps(data), encoding="utf-8")
         a, b = self.post("a"), self.post("b")
         stopped, kept = self.guarded_job(a), self.guarded_job(b)

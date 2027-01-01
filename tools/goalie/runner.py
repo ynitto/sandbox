@@ -902,8 +902,8 @@ def _holder_destination(box: Path, state: str, path: Path, hub: str) -> "str | N
     return destination
 
 
-def busy_targets(box: Path, hub: str | None, *, ignore: "set[str] | None" = None) -> "set[str]":
-    """取りかかり中か、振ったまま終わっていない依頼の振り先。"""
+def busy_targets(box: Path, hub: str | None, *, ignore: "set[str] | None" = None) -> "set[str] | None":
+    """取りかかり中か、振ったまま終わっていない依頼の振り先。保留が読めないときは None。"""
     import action_approvals
 
     hub = norm(hub or box.parent)
@@ -916,6 +916,10 @@ def busy_targets(box: Path, hub: str | None, *, ignore: "set[str] | None" = None
             destination = _holder_destination(box, state, path, hub)
             if destination is not None:
                 out.add(destination)
+    held = action_approvals.held_folders(box)   # 期限切れのあと、片付け待ちの作業先
+    if held is None:
+        return None                             # 保留が分からないときは、取得側で新しい依頼を渡さない
+    out |= held
     return out
 
 
@@ -943,6 +947,15 @@ def queue_blockers(box: Path, hub: str | None = None, now: "float | None" = None
             holders.append({"id": path.stem, "state": state, "destination": destination, "age": age,
                             "held_unknown": (box / "held" / "unknown" / path.name).exists(), "waiting": 0,
                             "approval": path.stem in held})
+    try:
+        holds = action_approvals.holding(box)
+    except (OSError, ValueError):
+        holds = []
+    for row in holds:
+        folder = row.get("folder") or row.get("cwd")
+        if folder:
+            holders.append({"id": row["id"], "state": "hold", "destination": norm(folder), "age": 0,
+                            "held_unknown": False, "waiting": 0, "approval": False})
     busy = {row["destination"] for row in holders if row["destination"] is not None}
     waiting: dict = {}
     folder = box / "pending"
@@ -1481,6 +1494,8 @@ def claim_available(box: Path, stale_sec: float, now: float, dispatch_stale: flo
         except FileNotFoundError:
             continue
     busy = busy_targets(box, hub, ignore=ignore_busy)
+    if busy is None:
+        return None                             # 片付け待ちの作業先が読めない。分かるまで新しい依頼は取らない
     pending = sorted((box / "pending").glob("*.md"), key=lambda p: _pending_order(p, now))
     for path in pending:
         if path.stem in skip:

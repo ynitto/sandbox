@@ -711,6 +711,13 @@ def doctor(args):
             print(f"警告 {line}")
         else:
             print(line)
+        # 未設定の既定と #1543 後の実績。合否には数えず、設定も書き換えない。
+        try:
+            line = post_store.defaults_doctor_line(hub)
+        except (OSError, ValueError, TypeError) as error:
+            print(f"警告 既定の移行 — 状態を読めません（{type(error).__name__}）。渡し=不明、共有化=不明、削除=不明")
+        else:
+            print(line)
         # 読まないキー（旧設定の archive_shared など）はキー名だけ。表示だけで設定は書き換えず、合否にも数えない。
         unknown = post_store.unknown_config_keys(block)
         if unknown:
@@ -1748,7 +1755,7 @@ def stuck_causes(box, hub, state, path, meta, busy):
     to = meta.get("to")
     if runner.valid_destination(to) and to != runner.AUTO:
         destination = runner.norm(to or hub)
-        if destination in busy:
+        if busy is None or destination in busy:
             causes.insert(0, "同じ振り先の先行依頼が実行中")
     if runner.engine_choice(box, meta)[2] in ("engine_config_invalid", "ambiguous_target_config"):
         causes.append("エンジンまたは振り先の設定不備")

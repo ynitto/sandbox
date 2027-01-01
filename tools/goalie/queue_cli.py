@@ -46,9 +46,10 @@ def jobs_parser() -> argparse.ArgumentParser:
     approvals = sub.add_parser("approvals", help="承認待ちで止まった作業と止めた操作を見る・選ぶ（既定は一覧のみ）")
     _box(approvals)
     approvals.add_argument("--id", help="一覧に出た番号")
-    approvals.add_argument("--decision", choices=("once", "always", "reject", "ack", "revoke"),
+    approvals.add_argument("--decision", choices=("once", "always", "reject", "ack", "revoke", "release"),
                            help="once: 1 回だけ許可 / always: 90日間許可 / reject: 却下して依頼を終える / "
-                                "ack: 止めた操作を確認した / revoke: 90日間の操作許可を取り消す")
+                                "ack: 止めた操作を確認した / revoke: 90日間の操作許可を取り消す / "
+                                "release: 期限切れのあと作業先を解放する")
 
     sync = sub.add_parser("sync-approvals", help="承認待ちの選択を取り込み、再開と通知を行う（goalie run が呼ぶ）")
     _box(sync)

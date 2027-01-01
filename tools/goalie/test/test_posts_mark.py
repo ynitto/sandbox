@@ -185,6 +185,35 @@ class PostsMarkTests(unittest.TestCase):
         self.mark_all()
         self.assertEqual(posts_mark.load_ledger(self.hub)["marks"]["teams:general:m-1"]["visibility"], "private")
 
+    def test_mixed_post_prompt_requires_explicit_private_opt_in(self):
+        private = self.base / "private-aggregated"
+        private.mkdir()
+        fixtures.post_file(self.root, "public.md", id="public", body="PUBLIC-POST-MARKER")
+        fixtures.post_file(private, "private.md", id="private", visibility="private",
+                           body="PRIVATE-POST-MARKER", author="PRIVATE-AUTHOR-MARKER")
+        for flag in (None, False, True):
+            with self.subTest(flag=flag):
+                hub = self.base / f"hub-{flag}"
+                config = fixtures.configure(hub, public=[self.root], private=[private], me=["山田"])
+                data = json.loads(config.read_text(encoding="utf-8"))
+                if flag is None:
+                    data["posts"].pop("allow_private_copilot")
+                else:
+                    data["posts"]["allow_private_copilot"] = flag
+                config.write_text(json.dumps(data), encoding="utf-8")
+                result = posts_mark.run(hub, now=NOW)["submitted"]
+                self.assertEqual(result["state"], "submitted")
+                self.assertEqual(result["items"], 2 if flag is True else 1)
+                pending = posts_mark.load_ledger(hub)["pending"]
+                expected = ["teams:general:public"]
+                if flag is True:
+                    expected.append("teams:general:private")
+                self.assertCountEqual([item["identity"] for item in pending["items"]], expected)
+                prompt = (runner.box_of(hub) / "pending" / f"{pending['job_id']}.md").read_text(encoding="utf-8")
+                self.assertIn("PUBLIC-POST-MARKER", prompt)
+                for marker in ("PRIVATE-POST-MARKER", "PRIVATE-AUTHOR-MARKER"):
+                    self.assertEqual(marker in prompt, flag is True)
+
     def test_invalid_answer_values(self):
         for row in ({"id": []}, {"id": "i1", "why": float("nan")}):
             with self.subTest(row=row), self.assertRaises(ValueError):
