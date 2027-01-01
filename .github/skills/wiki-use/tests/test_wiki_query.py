@@ -68,6 +68,36 @@ class PageReadingTests(unittest.TestCase):
             self.assertEqual((fields["title"], fields["aliases"]), ("題", ["別名"]))
             self.assertEqual(wq.get_page_snippet(page), "本文")
 
+    def test_frontmatter_forms_written_by_other_tools(self):
+        cases = (
+            ("aliases:\n- 自己注意\n- \"A, B\"\n", "aliases", ["自己注意", "A, B"]),
+            ("aliases: [\"A, B\", C]\n", "aliases", ["A, B", "C"]),
+            ("summary: >-\n  要約の文\n  続き\n", "summary", "要約の文 続き"),
+            ("tags: [2026, 設計]\n", "tags", ["2026", "設計"]),
+            ("tags: [3.10, 007]\n", "tags", ["3.10", "007"]),
+            ("tags:\n-\n", "tags", []),
+            ("読めない行\naliases:\n- 別名\n", "aliases", ["別名"]),   # 読めない行があっても、ほかの欄は使う
+        )
+        with tempfile.TemporaryDirectory() as d:
+            page = Path(d) / "p.md"
+            for fields, key, expected in cases:
+                with self.subTest(fields=fields):
+                    page.write_text(f"---\ntitle: 題\n{fields}---\n本文\n", encoding="utf-8")
+                    found = wq.get_page_fields(page)
+                    self.assertEqual((found["title"], found[key]), ("題", expected))
+
+    def test_obsidian_search_accepts_numeric_title_and_tags(self):
+        with tempfile.TemporaryDirectory() as d:
+            notes = []
+            for name, fields in (("a", "title: 2026\n"), ("b", "title: 題\ntags: [2026]\naliases:\n- 7\n")):
+                page = Path(d) / f"{name}.md"
+                page.write_text(f"---\n{fields}---\n設計\n", encoding="utf-8")
+                notes.append({"path": str(page), "title": name})
+            with mock.patch.object(wq, "store_call", return_value=notes):
+                scored, fields, _ = wq.search_obsidian({}, "atoms", {"2026"})
+        self.assertEqual([row[3].stem for row in scored], ["a", "b"])
+        self.assertEqual([fields[row[3]]["title"] for row in scored], ["2026", "題"])
+
     def test_index_counts_only_sources(self):
         cases = (("tags:\n  - a\n  - b\nsources:\n  - s1\n", 1), ("sources: [s1, s2]\n", 2), ("tags: [a]\n", 0))
         with tempfile.TemporaryDirectory() as d:

@@ -143,11 +143,25 @@ def _strip_scalar(val: str) -> str:
 
 
 def parse_frontmatter(text: str) -> tuple:
-    """YAML frontmatter を簡易解析して (dict, body) を返す。
+    """YAML frontmatter を解析して (dict, body) を返す。
 
-    PyYAML に依存せず、wiki-use の規約で使うフィールド（scalar / インラインリスト /
-    ブロックリスト）だけを解釈する軽量パーサ。
+    読み方は共通ノート（knowledge_store）に合わせる。手書きの崩れた行などで読めないときだけ、
+    読める行を拾う簡易解析にする（1 行の崩れで題や別名まで失わない）。
     """
+    try:
+        meta, body = parse_note(text)
+    except ValueError:
+        return _parse_lenient(text)
+    numeric = [key for key, val in meta.items()
+               if any(isinstance(item, (int, float)) for item in (val if isinstance(val, list) else [val]))]
+    if numeric:   # 3.10 や 007 は数値にすると綴りが変わるので、書かれたとおりの文字列を使う
+        written = _parse_lenient(text)[0]
+        meta.update({key: written[key] for key in numeric if key in written})
+    return meta, body
+
+
+def _parse_lenient(text: str) -> tuple:
+    """読めない行を飛ばし、scalar / インラインリスト / ブロックリストだけを拾う。"""
     if not text.startswith("---"):
         return {}, text
     end = text.find("\n---", 3)
@@ -173,8 +187,8 @@ def parse_frontmatter(text: str) -> tuple:
             # ブロックリスト（  - item）を収集する
             items = []
             j = i + 1
-            while j < len(lines) and re.match(r"^\s+-\s+", lines[j]):
-                items.append(_strip_scalar(re.sub(r"^\s+-\s+", "", lines[j])))
+            while j < len(lines) and re.match(r"^\s*-\s+", lines[j]):
+                items.append(_strip_scalar(re.sub(r"^\s*-\s+", "", lines[j])))
                 j += 1
             data[key] = items if items else ""
             i = j if items else i + 1
@@ -188,12 +202,13 @@ def parse_frontmatter(text: str) -> tuple:
     return data, body
 
 
+def _as_text(val) -> str:
+    """数値や真偽値として読まれた値も、検索と表示では文字列で扱う。"""
+    return "" if val is None else str(val)
+
+
 def _as_list(val) -> list:
-    if isinstance(val, list):
-        return val
-    if val:
-        return [val]
-    return []
+    return [_as_text(item) for item in (val if isinstance(val, list) else [val]) if item not in (None, "")]
 
 
 def get_page_fields(page_path: Path) -> dict:
@@ -201,7 +216,7 @@ def get_page_fields(page_path: Path) -> dict:
     text = page_path.read_text(encoding="utf-8-sig")
     fm, body = parse_frontmatter(text)
 
-    title = fm.get("title") or ""
+    title = _as_text(fm.get("title"))
     if not title:
         m = re.search(r"^#\s+(.+)", body, re.MULTILINE)
         title = m.group(1).strip() if m else page_path.stem
@@ -210,7 +225,7 @@ def get_page_fields(page_path: Path) -> dict:
         "title": title,
         "aliases": _as_list(fm.get("aliases")),
         "tags": _as_list(fm.get("tags")),
-        "summary": fm.get("summary") or "",
+        "summary": _as_text(fm.get("summary")),
         "body": body,
         "raw": text,
     }
@@ -364,8 +379,8 @@ def store_fields(note: dict, text: str | None = None) -> dict:
     """
     if text is None:
         text = Path(note["path"]).read_text(encoding="utf-8-sig")
-    meta, body = parse_note(text)
-    return {"title": meta.get("title") or note["title"], "summary": meta.get("summary") or "",
+    meta, body = parse_frontmatter(text)
+    return {"title": _as_text(meta.get("title")) or _as_text(note["title"]), "summary": _as_text(meta.get("summary")),
             "tags": _as_list(meta.get("tags")), "aliases": _as_list(meta.get("aliases")),
             "body": body}
 
