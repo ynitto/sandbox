@@ -1,0 +1,1 @@
+- change-watch / goalie で Teams のチーム・チャンネルとタグからフォルダとステートマシンを指定し、元投稿の ID と回答を SharePoint 同期先に書き出せるようになりました。Dagu の設定生成、README 回答例、Power Automate の返信手順を追加しました。

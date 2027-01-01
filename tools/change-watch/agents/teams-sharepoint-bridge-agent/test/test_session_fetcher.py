@@ -31,7 +31,7 @@ class SessionFetcherTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        root = Path(temporary.name)
+        root = Path(temporary.name).resolve()
         self.source = root / "source"
         self.dest = root / "dest"
         self.source.mkdir()

@@ -1,5 +1,11 @@
 # teams-sharepoint-bridge-agent
 
+**Teams → 指定フォルダのステートマシン → Teams** は [導入手順](../../../../docs/guides/teams-machine-reply.md) を参照してください。
+[宛先表](examples/targets.json) の `teams_machines` でチーム・チャンネル・タグごとに振り先とマシンを固定し、
+[設定生成](examples/configure.py) で受付と結果出力の DAG を用意します。[復路フロー](power-automate/reply/result.md) は SharePoint の結果を元の投稿に返します。
+
+## GitLab の通知メールを使う方式
+
 Teams の投稿から Power Automate が SharePoint に作った依頼 JSON を、同期先のフォルダから受け取る。
 このエージェントは依頼を検証して宛先を決め、Copilot アプリのハブの受け箱へ相関マーカー付きの依頼文を提出する。
 ハブの自動実行は宛先のフォルダでセッションを起こして依頼を渡し、そのセッションが GitLab に結果を上げる。

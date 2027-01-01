@@ -1,0 +1,10 @@
+{
+  "targets": {
+    "app": {"dir": "C:/work/app", "mode": "result"},
+    "docs": {"dir": "C:/work/docs", "mode": "result"}
+  },
+  "teams_machines": {
+    "app": {"team_id": "TEAM_ID", "channel_id": "CHANNEL_ID", "target": "app", "machine": "teams-readme"},
+    "docs": {"team_id": "TEAM_ID", "channel_id": "CHANNEL_ID", "target": "docs", "machine": "teams-readme"}
+  }
+}

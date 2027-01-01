@@ -1,0 +1,26 @@
+name: teams-readme
+initial_state: inspect
+config:
+  max_steps: 4
+states:
+  inspect:
+    description: README に根拠があるか確認する
+    action_file: actions/inspect.md
+    output_validator: "startswith:OK,FAILED"
+  reply:
+    description: 投稿者に回答する
+    action_file: actions/reply.md
+    output_validator: "startswith:回答,FAILED"
+    terminal: true
+  unavailable:
+    description: 回答できない場合は失敗として終了する
+    terminal: true
+transitions:
+  - from: inspect
+    to: reply
+    condition_rule: "startswith:last_output:OK"
+    priority: 1
+  - from: inspect
+    to: unavailable
+    condition_rule: "startswith:last_output:FAILED"
+    priority: 2

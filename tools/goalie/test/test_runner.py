@@ -931,6 +931,13 @@ class ExportResultsTest(unittest.TestCase):
                 self.assertFalse(self.outbox.exists())
                 self.assertFalse(self.export_ledger.exists())
 
+    def test_mismatched_teams_thread_is_not_exported(self):
+        self.write_result()
+        self.write_ledger({"request-1": {"job": "job-1", "message_id": "first",
+                                        "teams": {"team_id": "team", "channel_id": "channel", "message_id": "second"}}})
+        self.assertEqual(self.run_export()[0], job.EXIT_USAGE)
+        self.assertFalse(self.result.exists())
+
     def test_ledger_read_errors_are_io_failures(self):
         self.write_result()
         for path in (self.ledger, self.export_ledger):

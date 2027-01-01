@@ -1,4 +1,6 @@
 # Teams → SharePoint → Dagu → Copilot App セットアップ
+> **フォルダとマシンを固定し、結果を Teams の元投稿に返す場合は [固定マシンの設定手順](teams-machine-reply.md) を使用してください。** 以下は以前のハブ選択方式の設計記録です。未実装の記載は当時の版についてのものです。
+
 確認した版: [ynitto/sandbox main 6c3676b](https://github.com/ynitto/sandbox/tree/6c3676bbe88e79264086a7ec9d567d4ceff0ca88)
 
 ```text
