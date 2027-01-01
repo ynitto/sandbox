@@ -40,6 +40,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import wiki_utils
 from knowledge_store import parse_note, render_note
+try:
+    from knowledge_store import tokens, without_comment
+except ImportError:
+    # 既存のストアを保持したまま検索スクリプトだけ更新する場合にも動作する。
+    tokens = None
+
+    def without_comment(value):
+        return value
 from wiki_utils import resolve_wiki_root
 
 # goalie は検索スクリプトだけを更新し、既存の wiki_utils.py は保持する。
@@ -156,7 +164,16 @@ def parse_frontmatter(text: str) -> tuple:
                if any(isinstance(item, (int, float)) for item in (val if isinstance(val, list) else [val]))]
     if numeric:   # 3.10 や 007 は数値にすると綴りが変わるので、書かれたとおりの文字列を使う
         written = _parse_lenient(text)[0]
-        meta.update({key: written[key] for key in numeric if key in written})
+        for key in numeric:
+            original, raw = meta[key], written.get(key)
+            # 簡易解析で取得できた数値の綴りだけを採用する。既に正しく
+            # 読めている文字列やリストの形・件数を置き換えない。
+            if isinstance(original, list):
+                if isinstance(raw, list) and len(original) == len(raw):
+                    meta[key] = [spelling if isinstance(value, (int, float)) else value
+                                 for value, spelling in zip(original, raw)]
+            elif isinstance(raw, str):
+                meta[key] = raw
     return meta, body
 
 
@@ -182,20 +199,38 @@ def _parse_lenient(text: str) -> tuple:
         if not m:
             i += 1
             continue
-        key, val = m.group(1), m.group(2).strip()
+        key, val = m.group(1), without_comment(m.group(2)).strip()
         if val == "":
             # ブロックリスト（  - item）を収集する
             items = []
             j = i + 1
-            while j < len(lines) and re.match(r"^\s*-\s+", lines[j]):
-                items.append(_strip_scalar(re.sub(r"^\s*-\s+", "", lines[j])))
+            while j < len(lines):
+                line = lines[j]
+                if not line.strip() or line.lstrip().startswith("#"):
+                    j += 1
+                    continue
+                if not re.match(r"^\s*-\s+", line):
+                    break
+                items.append(_strip_scalar(without_comment(re.sub(r"^\s*-\s+", "", line))))
                 j += 1
             data[key] = items if items else ""
             i = j if items else i + 1
             continue
         if val.startswith("[") and val.endswith("]"):
             inner = val[1:-1].strip()
-            data[key] = [_strip_scalar(x) for x in inner.split(",") if x.strip()] if inner else []
+            start, items = 0, []
+            # 旧ストアでは厳密な引用符解析を利用できないため、
+            # 上の形・件数の照合で厳密解析の値を壊さない。
+            parts = (tokens(inner, flow_items=True) if tokens is not None
+                     else ((i, i + 1, char) for i, char in enumerate(inner)))
+            for begin, end, token in parts:
+                if token == ",":
+                    if inner[start:begin].strip():
+                        items.append(_strip_scalar(inner[start:begin]))
+                    start = end
+            if inner[start:].strip():
+                items.append(_strip_scalar(inner[start:]))
+            data[key] = items
         else:
             data[key] = _strip_scalar(val)
         i += 1
