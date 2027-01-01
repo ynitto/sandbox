@@ -722,6 +722,191 @@ class HubRoutingTest(Base):
         self.assertEqual(call("route", "--dir", str(self.hub), "--id", out.strip(), "--to", "other")[0], 0)
         self.assertIn("登録されていません", self.result(out.strip()))
 
+    def routed(self, prompt="マニュアル", hand=False):
+        ident = self.enqueue(prompt)[1].strip()
+        self.next()
+        self.assertEqual(call("route", "--dir", str(self.hub), "--id", ident, "--to", "other")[0], 0)
+        if hand:
+            self.handed(ident)
+        return ident
+
+    def feature_stats(self, learning, candidate="other"):
+        now = job.datetime.now(job.timezone.utc)
+        agg = learning.aggregate(learning.load(self.hub), "routing", now)
+        return agg.get(candidate, {}).get("kw:マニュアル", {"pos": 0.0, "neg": 0.0, "n": 0, "ops": {}, "env": 0})
+
+    def test_dispatch_failure_is_env_not_route_neg(self):
+        import learning
+        self.write_config()
+        ident = self.routed()
+        before = self.feature_stats(learning)
+        self.assertEqual(call("dispatched", "--dir", str(self.hub), "--id", ident, "--failed", "起動できなかった")[0], 0)
+        row, = [r for r in learning.load(self.hub) if r["subject"]["id"] == ident and r["op"] == "dispatch_failure"]
+        self.assertEqual((row["outcome"], row["op"], row["evidence"]), ("unknown", "dispatch_failure", "execution"))
+        stats = self.feature_stats(learning)
+        self.assertEqual((stats["neg"], stats["n"], stats["env"]), (before["neg"], before["n"], before["env"] + 1))
+
+        ident = self.routed()
+        before = self.feature_stats(learning)
+        meta = job.job_meta(self.box, "running", ident)
+        self.assertTrue(job.record_route(self.box, ident, meta, "failure"))
+        fail = [r for r in learning.load(self.hub) if r["subject"]["id"] == ident][-1]
+        self.assertEqual((fail["outcome"], fail["op"]), ("failure", "finish"))
+        stats = self.feature_stats(learning)
+        self.assertGreater(stats["neg"], before["neg"])
+        self.assertEqual(stats["env"], before["env"])
+        self.assertGreaterEqual(stats["n"], before["n"])
+
+    def test_human_pick_survives_later_dispatch_failure(self):
+        import learning
+        self.write_config()
+        ident = self.routed()
+        self.assertTrue(job.record_pick(self.box, ident, "other", "マニュアル"))
+        before = self.feature_stats(learning)
+        self.assertGreater(before["pos"], 0)
+        meta = job.job_meta(self.box, "running", ident)
+        self.assertTrue(job.record_route(self.box, ident, meta, "failure", failure_kind="dispatch_failure"))
+        stats = self.feature_stats(learning)
+        self.assertGreater(stats["pos"], 0)
+        self.assertEqual((stats["neg"], stats["n"], stats["env"]), (before["neg"], before["n"], before["env"] + 1))
+        self.assertEqual(stats["ops"], before["ops"])
+        self.assertGreater(stats["ops"].get("pick", 0), 0)
+        self.assertNotIn("route", stats["ops"])
+        human = [r for r in learning.load(self.hub) if r["subject"]["id"] == ident and r["evidence"] == "human"]
+        self.assertEqual([(r["outcome"], r["op"]) for r in human], [("adopted", "pick")])
+
+    def test_score_basis_includes_env_when_samples_suffice(self):
+        import learning
+        self.write_config()
+        features = None
+        for _ in range(learning.MIN_SAMPLES):
+            ident = self.routed(hand=True)
+            self.assertEqual(self.finish(ident), 0)
+            features = job.job_meta(self.box, "done", ident)["route_features"]
+        ident = self.routed()
+        now = job.datetime.now(job.timezone.utc)
+        before, _ = learning.score(learning.aggregate(learning.load(self.hub), "routing", now), "other", features)
+        self.assertEqual(call("dispatched", "--dir", str(self.hub), "--id", ident, "--failed", "起動できなかった")[0], 0)
+        agg = learning.aggregate(learning.load(self.hub), "routing", now)
+        score, basis = learning.score(agg, "other", features)
+        self.assertEqual(score, before)
+        self.assertTrue(basis)
+        self.assertTrue(all(row.get("env") == 1 for row in basis))
+
+    def test_dispatch_failure_resume_keeps_env_attribution(self):
+        import learning
+        self.write_config()
+        ident = self.routed()
+        before = self.feature_stats(learning)
+        with patch.object(job, "record_route", side_effect=RuntimeError("止まった")):
+            with self.assertRaises(RuntimeError):
+                call("dispatched", "--dir", str(self.hub), "--id", ident, "--failed", "起動できなかった")
+        self.assertTrue((self.box / "results" / f"{ident}.md").exists())
+        self.assertTrue((self.box / "running" / f"{ident}.md").exists())
+        self.assertTrue(job.job_meta(self.box, "running", ident).get("dispatch_failed"))
+        self.assertFalse(any(r["subject"]["id"] == ident and r.get("op") == "dispatch_failure"
+                             for r in learning.load(self.hub)))
+        job._write_result(self.box, ident, None, "")
+        row, = [r for r in learning.load(self.hub) if r["subject"]["id"] == ident and r["op"] == "dispatch_failure"]
+        self.assertEqual((row["outcome"], row["op"], row["evidence"]), ("unknown", "dispatch_failure", "execution"))
+        stats = self.feature_stats(learning)
+        self.assertEqual((stats["neg"], stats["n"], stats["env"]), (before["neg"], before["n"], before["env"] + 1))
+
+    def test_normal_failure_resume_still_counts_as_neg(self):
+        import learning
+        self.write_config()
+        ident = self.routed(hand=True)
+        before = self.feature_stats(learning)
+        with patch.object(job, "record_route", side_effect=RuntimeError("止まった")):
+            with self.assertRaises(RuntimeError):
+                self.finish(ident, "failed")
+        self.assertTrue((self.box / "results" / f"{ident}.md").exists())
+        self.assertTrue((self.box / "dispatched" / f"{ident}.md").exists())
+        self.assertIsNot(job.job_meta(self.box, "dispatched", ident).get("dispatch_failed"), True)
+        job._write_result(self.box, ident, None, "", state="dispatched")
+        row, = [r for r in learning.load(self.hub) if r["subject"]["id"] == ident and r["outcome"] == "failure"]
+        self.assertEqual((row["outcome"], row["op"]), ("failure", "finish"))
+        stats = self.feature_stats(learning)
+        self.assertGreater(stats["neg"], before["neg"])
+        self.assertEqual(stats["env"], before["env"])
+
+    def test_saved_normal_failure_resume_with_dispatch_flag_stays_neg(self):
+        # 確定済み結果の帰属は印だけで決める。再開時に起動失敗の印が渡っても
+        # 保存済みの通常失敗を env に化けさせない。
+        import learning
+        self.write_config()
+        ident = self.routed(hand=True)
+        before = self.feature_stats(learning)
+        with patch.object(job, "record_route", side_effect=RuntimeError("止まった")):
+            with self.assertRaises(RuntimeError):
+                self.finish(ident, "failed")
+        job._write_result(self.box, ident, "failed", "起こせなかった", state="dispatched",
+                          dispatch_failure=True)
+        row, = [r for r in learning.load(self.hub) if r["subject"]["id"] == ident and r["outcome"] == "failure"]
+        self.assertEqual((row["outcome"], row["op"]), ("failure", "finish"))
+        stats = self.feature_stats(learning)
+        self.assertGreater(stats["neg"], before["neg"])
+        self.assertEqual(stats["env"], before["env"])
+
+    def test_requeue_clears_dispatch_failed_mark(self):
+        self.write_config()
+        ident = self.routed()
+        path = self.box / "running" / f"{ident}.md"
+        meta, body = job.split_meta(path.read_text(encoding="utf-8"))
+        meta["tool_directives"] = [{"required": True}]
+        path.write_text(job.meta_line(meta) + body, encoding="utf-8")
+        with patch("tool_directives.verify", return_value=("failed", "no proof", ["test"])):
+            self.assertTrue(job._write_result(self.box, ident, "failed", "起動できなかった",
+                                              dispatch_failure=True))
+        retry = job.job_meta(self.box, "pending", ident)
+        self.assertEqual(retry["attempt"], 2)
+        self.assertNotIn("dispatch_failed", retry)
+
+    def test_aggregate_env_requires_unknown_dispatch_failure_and_dedupes_keys(self):
+        import learning
+        now = job.datetime.now(job.timezone.utc)
+        features = ["kw:マニュアル"]
+
+        def env_row(ident, *, key="k", outcome="unknown", op="dispatch_failure"):
+            row = {"domain": "routing", "scope": "", "subject": {"type": "job", "id": ident},
+                   "features": features, "candidate": "other", "outcome": outcome, "op": op,
+                   "at": now.isoformat(), "weight": 1}
+            if key is not None:
+                row["key"] = key
+            return row
+
+        trial = learning.aggregate([env_row("t", outcome="trial")], "routing", now)
+        self.assertEqual(trial.get("other", {}).get("kw:マニュアル", {}).get("env", 0), 0)
+
+        dup = env_row("d", key="same")
+        agg = learning.aggregate([dup, dict(dup)], "routing", now)
+        self.assertEqual(agg["other"]["kw:マニュアル"]["env"], 1)
+
+        nokey = env_row("n", key=None)
+        agg = learning.aggregate([nokey, dict(nokey)], "routing", now)
+        self.assertEqual(agg["other"]["kw:マニュアル"]["env"], 2)
+
+        only = learning.aggregate([env_row("e")], "routing", now)
+        stats = only["other"]["kw:マニュアル"]
+        self.assertEqual((stats["n"], stats["env"]), (0, 1))
+        self.assertEqual(learning.score(only, "other", features), (0, []))
+
+    def test_invalid_failure_kind_is_not_recorded(self):
+        import learning
+        self.write_config()
+        ident = self.routed()
+        meta = job.job_meta(self.box, "running", ident)
+        before = learning.load(self.hub)
+        self.assertFalse(job.record_route(self.box, ident, meta, "failure", failure_kind="timeout"))
+        self.assertFalse(job.record_route(self.box, ident, meta, "success", failure_kind="dispatch_failure"))
+        self.assertFalse(job.record_route(self.box, ident, meta, "adopted", failure_kind="dispatch_failure"))
+        self.assertEqual(learning.load(self.hub), before)
+        self.assertTrue(job.record_route(self.box, ident, meta, "failure", failure_kind="dispatch_failure"))
+        self.assertFalse(job.record_route(self.box, ident, meta, "failure"))
+        rows = [r for r in learning.load(self.hub) if r["subject"]["id"] == ident]
+        self.assertEqual([(r["outcome"], r["op"]) for r in rows],
+                         [("adopted", "route"), ("unknown", "dispatch_failure")])
+
 
 if __name__ == "__main__":
     unittest.main()

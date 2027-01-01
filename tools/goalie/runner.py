@@ -1681,7 +1681,12 @@ def _write_result(box: Path, job_id: str, status: str | None, report: str, state
             # 結果を書いた直後に中断した場合も、先に確定した結果を保持する。
             saved = report_outcome(result)
             if saved in ("ok", "failed"):
-                record_route(box, job_id, job_meta(box, state, job_id), "success" if saved == "ok" else "failure")
+                meta = job_meta(box, state, job_id)
+                # 確定済み結果の帰属は、結果より前に残した印だけで決める。
+                # 再開時の呼び出し引数で通常の失敗を起動失敗に化けさせない。
+                kind = "dispatch_failure" if meta.get("dispatch_failed") is True and saved == "failed" else ""
+                record_route(box, job_id, meta,
+                             "success" if saved == "ok" else "failure", failure_kind=kind)
             os.replace(running, done)
             return False
         if status is None:
@@ -1693,6 +1698,10 @@ def _write_result(box: Path, job_id: str, status: str | None, report: str, state
                 raise ValueError("作業セッションは既に開始されています。起動失敗として終了せず、OK と報告してください")
             if dispatch_ticket:
                 _stamp(box, state, job_id, "dispatch", dispatch_ticket)
+            marked, body = split_meta(running.read_text(encoding="utf-8-sig"), strict=True)
+            if marked.get("dispatch_failed") is not True:
+                marked["dispatch_failed"] = True
+                store_engine_job(box, running, marked, body)
         paths = declared_artifacts(artifacts or [])
         manifest = artifact_manifest(box, job_id)
         tmp = box / "tmp" / f"{job_id}.result.md"
@@ -1724,7 +1733,9 @@ def _write_result(box: Path, job_id: str, status: str | None, report: str, state
             os.replace(tmp, result)
         finally:
             tmp.unlink(missing_ok=True)
-        record_route(box, job_id, meta, "success" if status == "ok" else "failure")
+        marked = dispatch_failure or meta.get("dispatch_failed") is True
+        kind = "dispatch_failure" if marked and status != "ok" else ""
+        record_route(box, job_id, meta, "success" if status == "ok" else "failure", failure_kind=kind)
         os.replace(running, done)
         return True
 
@@ -1890,7 +1901,8 @@ def record_pick(box: Path, job_id: str, name: str, prompt: str) -> bool:
     return key in confirmed
 
 
-def record_route(box: Path, job_id: str, meta: dict, outcome: str, corrected_to: str = "") -> bool:
+def record_route(box: Path, job_id: str, meta: dict, outcome: str, corrected_to: str = "",
+                 failure_kind: str = "") -> bool:
     features = meta.get("route_features")
     name = meta.get("routed")
     if (not isinstance(features, list) or not features or not isinstance(name, str)
@@ -1901,6 +1913,8 @@ def record_route(box: Path, job_id: str, meta: dict, outcome: str, corrected_to:
 
     if not learning.enabled(box.parent, "routing"):
         return False
+    if failure_kind and (failure_kind != "dispatch_failure" or outcome != "failure"):
+        return False
     correction = outcome == "corrected"
     execution = outcome in ("success", "failure")
     attempt = meta.get("attempt", 1) if execution else None
@@ -1908,11 +1922,13 @@ def record_route(box: Path, job_id: str, meta: dict, outcome: str, corrected_to:
         return False
     phase = f"result:{attempt}" if execution else outcome
     key = f"routing:{hashlib.sha256(job_id.encode()).hexdigest()}:{phase}"
+    recorded = "unknown" if failure_kind else outcome
+    op = "dispatch_failure" if failure_kind else "fix" if correction else "finish" if execution else "route"
     row = learning.feedback(
         "routing", learning.subject("job", job_id, attempt=attempt), features,
-        name, outcome, key=key, now=datetime.now(timezone.utc),
+        name, recorded, key=key, now=datetime.now(timezone.utc),
         evidence="human" if correction else "execution", corrected_to=corrected_to,
-        op="fix" if correction else "finish" if execution else "route")
+        op=op)
     confirmed = set()
     learning.record(box.parent, [row], confirmed=confirmed)
     return key in confirmed
@@ -3250,7 +3266,8 @@ def engine_report(meta: dict, report: str) -> str:
 def store_engine_job(box: Path, running: Path, meta: dict, body: str, *, requeue: bool = False) -> None:
     if requeue:
         # 意図された再キュー（工程切替・明示的な検査再試行）だけ、次の引き渡しを許す。
-        for key in ("handoff_issued", "handoff_target", "hub_worker", "worker_started", "worker_ready"):
+        for key in ("handoff_issued", "handoff_target", "hub_worker", "worker_started", "worker_ready",
+                    "dispatch_failed"):
             meta.pop(key, None)
     tmp = box / "tmp" / f"{running.stem}.engine.md"
     tmp.write_text(meta_line(meta) + body, encoding="utf-8")
