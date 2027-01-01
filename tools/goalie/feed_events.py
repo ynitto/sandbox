@@ -1165,6 +1165,7 @@ def take_choices(hub: Path, g, roots: list[Path], events: dict, members, scanned
         else:
             line = "自分でやる"
         event["card_done"], event["card_choice"], event["card_at"] = row["version"], choice, stamp(now)
+        feed_cards.record(event, card, choice, stamp(now))
         if line:
             logs.setdefault(event_id, []).append(line)
     return used, skipped
@@ -1191,7 +1192,11 @@ def write_cards(hub: Path, base: Path, events: dict, members, scanned: dict, ver
         late = (now - created).total_seconds() >= feed_cards.WAIT_HOURS * 3600
         if card or (strong and due and (verdict or late or not post_store.allowed(hub, event, *rows))):
             event.setdefault("card_shown_at", stamp(now))
+            if card and feed_cards.uses_past(card):
+                event["card_used_past"] = True
             shown_card = {key: value for key, value in card.items() if key != "sources"} if card else {}
+            if card:
+                shown_card["precedent"] = ob.safe(feed_cards.precedent(card))
             if event["propose"].get("status") == FAILED:
                 shown_card["problem"] = ob.safe(event["propose"].get("reason", ""))
             cards.append({**shown_card, "event": event_id, "version": shown, "title": title_of(rows), "due": due,
@@ -1212,7 +1217,10 @@ def write_cards(hub: Path, base: Path, events: dict, members, scanned: dict, ver
     rest.sort(key=lambda row: (row["at"], row["event"]), reverse=True)
     path = layout.at(hub, feed_cards.CARDS)
     listed = (base / feed_cards.LIST_NOTE).relative_to(base.parent).with_suffix("").as_posix()
-    data = {"version": 1, "cards": cards, "waiting": waiting, "rest": len(rest), "list": listed}
+    recent = [event for event in events.values() if (at := parse_time(event.get("card_shown_at", "")))
+              and now - at <= dt.timedelta(days=feed_cards.USED_DAYS)]
+    data = {"version": 1, "cards": cards, "waiting": waiting, "rest": len(rest), "list": listed,
+            "recent": len(recent), "used_past": sum(event.get("card_used_past") is True for event in recent)}
     if ob.read(path) != data:
         ob.save(path, data)
     note_path, text = base / feed_cards.LIST_NOTE, feed_cards.list_text(rest)
@@ -1338,7 +1346,10 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         if note is None:
             continue
         event, f = events[event_id], note.fields
+        card = (current(event, verdicts, event_id, pin(event, scanned)) or {}).get("card")
         if f.get("dismiss") == "true":
+            if event["status"] == OPEN and event["propose"].get("status") not in (WORKING, READY):
+                feed_cards.record(event, card, "skip", stamp(now))
             dismiss(event_id, event)
         p = event["propose"]
         if f.get("propose") == "true":
@@ -1353,6 +1364,7 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
             elif p.get("status") == READY and p.get("pinned") == pin(event, scanned):
                 logs.setdefault(event_id, []).append("提案は作成済み")
             else:
+                feed_cards.record(event, card, "other", stamp(now), text or event["direction"])
                 logs.setdefault(event_id, []).append(request_draft(
                     hub, g, roots, event_id, event, members(event), scanned, state,
                     options["max_drafts_per_day"], text, now))
@@ -1589,10 +1601,11 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
 
 
 def prune(state: dict, now: dt.datetime) -> None:
-    """完了してから日が経った出来事だけを台帳から外す。見送りは同じ出来事を出し直さないため残す。"""
+    """完了してから日が経った出来事だけを台帳から外す。見送りは同じ出来事を出し直さないため、
+    本人の答えがあるものは次の判断の材料にするため残す。"""
     limit = now - dt.timedelta(days=RECURRENCE_DAYS)
     for event_id in [k for k, e in state["events"].items()
-                     if e["status"] == DONE and (t := parse_time(e.get("ended_at", ""))) and t < limit]:
+                     if e["status"] == DONE and not e.get("answers") and (t := parse_time(e.get("ended_at", ""))) and t < limit]:
         event = state["events"].pop(event_id)
         key = event["key"]
         state["pruned"][key] = state["pruned"].get(key, 0) + 1

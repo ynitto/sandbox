@@ -117,7 +117,10 @@ def render(service, requests=None, *, note=None):
     except (OSError, ValueError, layout.Migrating):
         line, warning = "", "状態を読めません"
     if line or warning:
-        text += ["- ナレッジ: " + "。".join(filter(None, (line, warning and "警告 " + warning))), ""]
+        shelf = feed_cards.load(service.hub)
+        used = (f"直近 {feed_cards.USED_DAYS} 日のカード {shelf['recent']} 枚のうち {shelf['used_past']} 枚で使用"
+                if shelf.get("recent") else "")
+        text += ["- ナレッジ: " + "。".join(filter(None, (line, used, warning and "警告 " + warning))), ""]
     try:
         import knowledge_curate
         counts, curate = knowledge_curate.today_status(service.hub)
@@ -288,6 +291,8 @@ def card_lines(card, now, *, buttons):
     if card.get("ask"):
         lines += ["**背景**　" + plain(card["background"]), "",
                   "**おすすめ**　" + plain(card["recommend"]) + "（" + plain(card["why"]) + "）"]
+        if card.get("precedent"):
+            lines += ["", "**前回の判断**　" + plain(card["precedent"])]
         if card["unknown"]:
             lines += ["", "**不明な点**　" + plain(card["unknown"])]
         lines += ["", "出典 " + sources]

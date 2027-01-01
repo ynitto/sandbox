@@ -172,6 +172,109 @@ class CardTests(unittest.TestCase):
         rows, hashes = fc.context(event, [i for i in pool if i["title"] == "plan"], pool, {"works": [], "pages": []})
         self.assertEqual((rows, hashes), ([], {}))
 
+    def later(self, body="山田さん、移行を B 案で進めてよいですか", thread="u", **extra):
+        """翌日に届いた、別の会話の似た依頼。"""
+        self.post("again", thread, body, author="佐藤", posted=self.at(60 * 24), **extra)
+        self.sync(NOW + dt.timedelta(minutes=60 * 24 + 10))
+
+    def test_past_answer_is_offered_and_shown_when_cited(self):
+        self.scene()
+        self.assertNotIn("前回の判断]", self.judge({"plan": (CARD, 4)}))
+        self.today()
+        self.click("自分でやる")
+        self.later()
+        prompt = self.judge({"again": ({**CARD, "sources": ["s0"]}, 4)}, minute=60 * 24 + 11)
+        self.assertRegex(prompt, r"\[s\d+ 前回の判断\] .*「田中さんに、移行を B 案で進めてよいと返しますか？」に「自分でやる」と答えました"
+                                 r"（そのときのおすすめ: B 案で進める）")
+        self.assertNotIn("**前回の判断**", self.today(60 * 24 + 12))   # 根拠に挙げていなければ出さない
+        self.post("more", "u", "どうでしょうか", author="佐藤", posted=self.at(60 * 26))
+        self.sync(NOW + dt.timedelta(minutes=60 * 26 + 5))
+        prompt = self.judge({"again": ({**CARD, "sources": ["s0", "s3"]}, 4)}, minute=60 * 26 + 6)
+        number = prompt.split(" 前回の判断]")[0].rsplit("[", 1)[1]
+        card = fc.load(self.ws)["cards"][0]
+        self.assertEqual(bool(card["precedent"]), number == "s3")
+        self.assertEqual(number, "s3")
+        page = self.today(60 * 26 + 8)
+        self.assertIn("**前回の判断**　", page)
+        self.assertIn("「自分でやる」と答えました", page)
+        self.assertEqual((fc.load(self.ws)["recent"], fc.load(self.ws)["used_past"]), (2, 1))
+
+    def test_other_answer_from_the_note_is_remembered_with_its_words(self):
+        self.scene()
+        self.judge({"plan": (CARD, 4)})
+        note = ob.Note(self.events()[0])
+        note.update(dict(propose=True, propose_note="内訳を確認してから返す"))
+        self.sync(NOW + dt.timedelta(minutes=5))
+        [answer] = self.event("plan")["answers"]
+        self.assertEqual((answer["choice"], answer["note"], answer["ask"]), ("other", "内訳を確認してから返す", CARD["ask"]))
+        self.later()
+        prompt = self.judge({"again": (None, 2)}, minute=60 * 24 + 11)
+        self.assertIn("「別の答え: 内訳を確認してから返す」と答えました", prompt)
+
+    def shelf(self, visibility):
+        row = dict(id="x", kind="", locations=[], at="2026-12-01T00:00:00+09:00", summary="移行を B 案で進めてよいか",
+                   visibility=visibility, hashes={"teams:g:old": "h"}, recommend="進める", said="答えの記録")
+        page = dict(title="移行計画", aliases=[], body="手順", path=self.ws / "p.md", visibility=visibility)
+        return {"works": [], "pages": [page], "answers": [row], "answer_limit": 3}
+
+    def test_private_past_reaches_only_private_events(self):
+        self.scene()
+        member = next(item for item in posts.scan(self.ws) if item["title"] == "plan")
+        member = {**member, "body": "移行計画を B 案で進めてよいですか"}
+        event = self.event("plan")
+        kinds = lambda event, item, shelf: [row["kind"] for row in fc.context(event, [item], [], shelf)[0]]
+        self.assertEqual(kinds(event, member, self.shelf("private")), [])
+        self.assertEqual(kinds(event, member, self.shelf("public")), ["Wiki", "前回の判断"])
+        hidden = {**member, "visibility": "private"}
+        self.assertEqual(kinds({**event, "visibility": "private"}, hidden, self.shelf("private")), ["Wiki", "前回の判断"])
+        # 送る直前の確認に、答えの元になった投稿も含める。
+        self.assertEqual(fc.context(event, [member], [], self.shelf("public"))[1], {"teams:g:old": "h"})
+
+    def test_answer_is_dropped_when_its_post_is_gone_or_hidden(self):
+        self.scene()
+        self.judge({"plan": (CARD, 4)})
+        self.today()
+        self.click("自分でやる")
+        events = fe.load(self.ws)["events"]
+        scanned = {item["identity"]: item for item in posts.scan(self.ws)}
+        self.assertEqual([row["visibility"] for row in fc.judgments(self.ws, events, scanned)["answers"]], ["public"])
+        ident = self.event("plan")["identities"][0]
+        hidden = {**scanned, ident: {**scanned[ident], "visibility": "private"}}
+        self.assertEqual([row["visibility"] for row in fc.judgments(self.ws, events, hidden)["answers"]], ["private"])
+        for lost in ({k: v for k, v in scanned.items() if k != ident},
+                     {**scanned, ident: {**scanned[ident], "deleted": True}}):
+            self.assertEqual(fc.judgments(self.ws, events, lost)["answers"], [])
+
+    def test_digest_topic_brings_posts_from_other_channels(self):
+        self.scene()
+        pool = posts.scan(self.ws)
+        ids = {item["title"]: item["identity"] for item in pool}
+        import knowledge_digest as kd
+        key = "public|teams:x|kw:移行計画"
+        topic = dict(label="移行計画", file="digest/移行計画.md", visibility="public", deleted=[],
+                     posts=["public|" + ids["noise"]])
+        ledger = {"version": 2, "posts": {}, "topics": {key: topic}, "units": {}}
+        kd.save_ledger(self.ws, ledger)
+        pool = [{**item, "channel": "別の場所", "scope": "別",
+                 "posted_at": (NOW - dt.timedelta(days=20)).isoformat()} if item["title"] == "noise" else item for item in pool]
+        plan = next(item for item in pool if item["title"] == "plan")
+        shelf = {"works": [], "pages": [], "topics": fc.topics(self.ws)}
+        rows = lambda member: [row for row in fc.context(self.event("plan"), [member], pool, shelf)[0] if row["kind"] == "同じ話題"]
+        self.assertEqual(rows(plan), [])
+        [row] = rows({**plan, "body": "移行計画の件です"})   # まだ話題に入っていない会話は話題名で探す
+        self.assertEqual(row["ref"], {"identity": ids["noise"], "via": "topic"})
+
+    def test_approved_criterion_is_given_whole_and_linked(self):
+        self.scene()
+        card = {"title": "内訳を確認する", "条件": "費用が増えた", "decision": "確認する", "例外": "1 万円以下", "未確認": "なし"}
+        shelf = {"works": [], "pages": [], "criteria": lambda query, private: [{"id": "jc-1", "card": card}]}
+        member = next(item for item in posts.scan(self.ws) if item["title"] == "plan")
+        [row] = fc.context(self.event("plan"), [member], [], shelf)[0]
+        self.assertIn("例外: 1 万円以下", row["text"])
+        self.assertEqual(fc.links(self.base, {"sources": [row["ref"]]}, {}), ["判断基準「内訳を確認する」"])
+        card["条件"] = "長い" * fc.MAX_CRITERION
+        self.assertEqual(fc.context(self.event("plan"), [member], [], shelf)[0], [])   # 切って渡さない
+
     def test_untouched_old_home_gets_the_new_sections(self):
         self.scene()
         old = ("## あなたの番\n\n![[agent/feed.base#あなたの番]]\n\n![[agent/feed.base#方向性あり]]\n")
