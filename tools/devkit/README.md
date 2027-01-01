@@ -431,6 +431,7 @@ devkit hash --algo sha256 hello
 
 ```sh
 devkit json --path user.name '{"user":{"name":"sample"}}'
+devkit json --jsonl --path status --file events.jsonl --minify
 ```
 
 JSON を整形・検証し、指定したパスから値を抽出します。パスが見つからない場合は終了コード 1 を返します。
@@ -442,6 +443,7 @@ JSON を整形・検証し、指定したパスから値を抽出します。パ
 | `--indent N` | インデント幅を 0〜10 で指定します。既定は 2。 |
 | `--minify` | 空白を除きます。 |
 | `--check` | 構文が正しければ `valid` を出力します。 |
+| `--jsonl` | JSON Lines（1行1値）を読み、配列に変換します。`--path` は各レコードに適用します。空行・先頭 BOM は無視し、不正な行やパスの欠落は行番号で通知します（途中の出力はしません）。 |
 | `--path PATH` | ドット区切りのパスで値を抽出します。配列は 0 始まりです。 |
 | `--file FILE` | 入力ファイルを指定します。 |
 
