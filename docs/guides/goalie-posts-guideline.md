@@ -91,7 +91,7 @@ python goalie.py posts check --dir C:/work/hub
 
 ### 種類（kind）
 
-`kind` は非共有に狭める目印として読みます。`dm` と未知の種類は常に非共有です。`meeting` は既定で非共有で、`goalie.json` の `posts` に `"kinds": {"meeting": "public"}` を書くと、取得元の登録・置き場所・`visibility` に従います。既知の種類も、種類だけでは共有になりません。過去に非共有と記録した投稿は、設定を変えても自動で共有に戻りません。
+`kind` は非共有に狭める目印として読みます。`dm` と未知の種類は常に非共有です。`meeting` は既定で非共有で、`goalie.json` の `posts` に `"kinds": {"meeting": "public"}` を書くと、取得元の登録・置き場所・`visibility` に従います。既知の種類も、種類だけでは共有になりません。過去に非共有と記録した投稿は、設定を変えても自動で共有に戻りません。会議は `goalie posts check --release-meetings` で候補を確かめてから戻せます。
 
 同じ `visibility` を 2 回書いても、大文字小文字を変えて重ねても、ファイルと投稿の両方に書いても、最も厳しい値（`private`）が効きます。
 
