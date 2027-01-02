@@ -94,7 +94,7 @@ Dagu（毎分）
 
 設定の画面では内容を確認し、Enter で受け箱やローカル設定を用意します。同期先と Dagu の DAG フォルダは自動検出し、人が行う作業は最後に一覧で表示します。確認ではファイルを変更しません。
 
-`install.py` は、既定で[スキル26個](../../docs/guides/personal-agent/README.md#導入と更新)を `~/.copilot/skills/` に導入・更新します。Kiro のホームまたは CLI を検出した場合は Kiro にも同じものを入れます。`skill-registry.json` への接続設定は `system setup` が補い、既存値は保持します。
+`install.py` は、既定で[スキル25個](../../docs/guides/personal-agent/README.md#導入と更新)を `~/.copilot/skills/` に導入・更新します。Kiro のホームまたは CLI を検出した場合は Kiro にも同じものを入れます。`skill-registry.json` への接続設定は `system setup` が補い、既存値は保持します。
 
 リポジトリ内スキルの配置先は生成物です。調整はリポジトリ側か別名のスキルで行ってください。更新時に Git 履歴で旧版と確認できない差分は、各エージェントホーム直下の `skill-backups/` に控えてから上書きし、件数と保存先を画面に表示します。控えに失敗したファイルは上書きせず「要確認」とします。
 
