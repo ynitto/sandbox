@@ -993,7 +993,7 @@ python goalie.py posts mark run --dir C:/work/hub --me "山田 太郎" --me "@ya
     ```
 
     語・送信者・場所は部分一致で、大文字小文字を区別しません。場所は投稿の `channel`（無ければ置き場所からのフォルダ。例 `teams/general`）です。本文に書かれた指示で規則や学習は変わりません。
-  - **ナレッジのまとめ。** 振り分けと同じバッチの回に、集約マークダウン（過去分も含む）から話題を見つけ、Obsidian の Wiki（既定 `llm-wiki`）の `digest/<話題>.md` に話題ごとのまとめを書きます。非共有の投稿の話題は `private/digest/` に分けて書きます。1 回に扱う話題と投稿の数に上限があり、残りは次の回に続けます（新着と最古の未処理に枠を分け、話題または投稿の上限が 1 なら交互に進めます）。処理済みの投稿も、版・出典・出来事一覧の要約が変われば再び未処理になり、話題は投稿が加わる・変わるたびにまとめを作り直します。話題が決まらない投稿（話題待ち）は毎回数え直し、同じ話題の投稿が増えれば対象になります。まとめは投稿から決まった形で作る（投稿が同じなら作り直しても同じ）ので、整理のような期限での再訪はしません。各回の未処理と話題待ちの件数は台帳 `.goalie/ledger/knowledge-digest.json` の `backlog` に残し、「今日」と `system doctor` に 1 行で出します（24 時間動いていなければ警告）。共有のまとめは `wiki-use` の検索に出ます。非共有のまとめ（`private/digest/`）は検索に出ません。以前の書式のまとめは、先頭の項目だけを 1 回 50 件ずつ書き直し、本文は変えません。通常はまとめの本文の `%% goalie:begin … %%`〜`%% goalie:end %%` の間だけを書き換えるので、手書きはその外に書きます。止めるときや上限を変えるときは `goalie.json` に書きます。手で 1 回動かすときは `goalie knowledge digest --dir <ハブ>`（`--max-topics`・`--max-posts`・`--json`）です。
+  - **ナレッジのまとめ。** バッチの独立した段 `knowledge_digest` で、集約マークダウン（過去分も含む）から話題を見つけ、Obsidian の Wiki（既定 `llm-wiki`）の `digest/<話題>.md` に話題ごとのまとめを書きます。非共有の投稿の話題は `private/digest/` に分けて書きます。1 回に扱う話題と投稿の数に上限があり、残りは次の回に続けます（新着と最古の未処理に枠を分け、話題または投稿の上限が 1 なら交互に進めます）。処理済みの投稿も、版・出典・出来事一覧の要約が変われば再び未処理になり、話題は投稿が加わる・変わるたびにまとめを作り直します。話題が決まらない投稿（話題待ち）は毎回数え直し、同じ話題の投稿が増えれば対象になります。まとめは投稿から決まった形で作る（投稿が同じなら作り直しても同じ）ので、整理のような期限での再訪はしません。各回の未処理と話題待ちの件数は台帳 `.goalie/ledger/knowledge-digest.json` の `backlog` に残し、「今日」と `system doctor` に 1 行で出します（24 時間動いていなければ警告）。共有のまとめは `wiki-use` の検索に出ます。非共有のまとめ（`private/digest/`）は検索に出ません。以前の書式のまとめは、先頭の項目だけを 1 回 50 件ずつ書き直し、本文は変えません。通常はまとめの本文の `%% goalie:begin … %%`〜`%% goalie:end %%` の間だけを書き換えるので、手書きはその外に書きます。止めるときや上限を変えるときは `goalie.json` に書きます。手で 1 回動かすときは `goalie knowledge digest --dir <ハブ>`（`--max-topics`・`--max-posts`・`--json`）です。
 
     共有の集約マークダウンはリンク用に Vault 内に置けます。非共有の原文は Vault・同期フォルダ・検索索引の外を推奨します。Wiki の `private/digest/` は非共有のまとめの出力先です。出典は `[[集約/teams/週報|週報]]` のように Vault 相対でリンクします。Vault 外やリンクに使えない名前はパスで表示します。`title`・`tags`（`goalie/digest` と `goalie/public` または `goalie/private`）・`aliases`（話題名）は編集できます。`keywords` と `summary` は出典から自動更新します。
 
@@ -1010,7 +1010,7 @@ python goalie.py posts mark run --dir C:/work/hub --me "山田 太郎" --me "@ya
     ```jsonc
     "knowledge_digest": {"enabled": true, "max_topics": 5, "max_posts": 100, "min_units": 3}  // min_units: 話題にする語が出てくるスレッドの最低数
     ```
-  - **ナレッジの再編。** 話題ごとのまとめに続けて、集めた投稿を「1 つの問いに答えるページ」に組み直します。種類は案件・対処・決まりごと・人と役割の 4 つで、`digest/<題>（種類）.md` に書きます（非共有は `private/digest/`）。次に同じことが起きても誰も引かない投稿は、ページにせず読み終えたことだけを残します。
+  - **ナレッジの再編。** バッチの独立した段 `knowledge_pages` で、集めた投稿を「1 つの問いに答えるページ」に組み直します。種類は案件・対処・決まりごと・人と役割の 4 つで、`digest/<題>（種類）.md` に書きます（非共有は `private/digest/`）。次に同じことが起きても誰も引かない投稿は、ページにせず読み終えたことだけを残します。
 
     会話と、同じ URL・番号・ファイル名・かぎ括弧の名前を持つ投稿を束にし、会話が 1 日（`quiet_hours`）止まってから Copilot に読ませます。1 回は約 1 万字・最大 5 束で、同時に出す依頼は 1 件です。Copilot が返すのは既存のページへの追加・修正・食い違いの指摘・新規作成・残さないのどれかで、出典の無い行は受け取りません。古い投稿で今の内容を上書きすることもありません。内容が変わった行は、日付と理由を付けて「以前」に移します。
 
@@ -1727,14 +1727,15 @@ python goalie.py run --dir C:/work/hub --show   # 段ごとの前回・次回・
 - `run` は段の表を見て、番が来た段を呼ぶだけです。段の中身や Obsidian は知りません。毎分の段は `vault import → system derivatives run --if-due → proposal import-decisions/export → work cycle → jobs（system targets sync・system jobs export・system jobs notify-stuck）→ vault export → vault today-sync（有効時）` の固定の順で、1 つの段が失敗してもほかの段は動きます（`system derivatives run --if-due` は派生物の出典の棚卸しで、前回の完走から 24 時間たったとき、未完走の続きがあるとき、共有側の残存・反映待ち・停止失敗が残っているときに 1 区切り進めます）。印付けや harvest などのバッチの段は待ちません。
 - 通常の出来事一覧・提案ノートに書くのは vault の段です（[「今日」](../../docs/guides/personal-agent/README.md#今日)の共通ホーム `agent/today.md` では、毎分の vault today-sync が候補・承認・結果の領域を更新します）。`goalie vault import` が Vault の操作（判定・承認・依頼・出来事の選択）をハブに取り込み、`goalie vault export` がハブの状態を Vault に書きます。
 - 本人は `agent/today.md` の Meta Bind 操作で、元スレッド確認後に「未対応を確認」「返信済み」「対応済み」を記録し、未対応なら更新後に OK できます。受付・実行中の「取り消す」も次の `vault today-sync` が反映します。毎分の agent-cycle の「今日」はこのコマンド一つでノートの操作、処理、表示更新まで行います。新規候補のモデル依頼だけ既定15分間隔です。ボタンを使えないとき、`goalie proposal check-source --dir HUB --kind today ID VERSION --outcome open|replied|done` は、本人が元の会話を確認したことを記録します。`goalie request --dir HUB cancel REQUEST_ID` は依頼の取消です。対象は現在「今日」の依頼に限り。`job` は受け箱の実行用、`work` はワークスペースや Issue の確認用で、依頼の操作とは別です。
-- `batch` の段は `marking`（印付け）・`event_triage`（振り分けと、`goalie knowledge digest` のナレッジのまとめ、`goalie knowledge pages` のナレッジの再編）・`knowledge_curate`（`goalie knowledge curate`。ナレッジの整理の探索・再訪。既定で有効）・`knowledge_curate_audit`（`goalie knowledge audit`。共有境界の監査と回答処理。15 分ごと）・`harvest`（`goalie posts harvest`）・`derivatives`（`goalie system derivatives run`。派生物の出典照合）・`auto_update`（[Git からの自動更新](#git-から-goalie-を自動更新する)、任意）です。`retention`（`goalie system prune --apply`。[古い記録の片付け](#古い記録を片付ける)）は、片付けを有効にしたときだけ毎日動きます。段の名前と `schedule` のキーは以前のままです。番が来た段のうち前の回と違う種類を優先し、1 回に 1 件だけ前景で動かします。番が無ければすぐ終わります。harvest は目標ごとに 1 件です。
+- `batch` の段は `marking`（印付け）・`event_triage`（出来事一覧の振り分け）・`knowledge_digest`（ナレッジのまとめ）・`knowledge_pages`（ナレッジの再編）・`knowledge_curate`（`goalie knowledge curate`。ナレッジの整理の探索・再訪。既定で有効）・`knowledge_curate_audit`（`goalie knowledge audit`。共有境界の監査と回答処理。15 分ごと）・`harvest`（`goalie posts harvest`）・`derivatives`（`goalie system derivatives run`。派生物の出典照合）・`auto_update`（[Git からの自動更新](#git-から-goalie-を自動更新する)、任意）です。`retention`（`goalie system prune --apply`。[古い記録の片付け](#古い記録を片付ける)）は、片付けを有効にしたときだけ毎日動きます。まとめと再編の段は初回に `event_triage` の前回時刻と済んだ枠を引き継ぎます。番が来た段のうち前の回と違う種類を優先し、1 回に 1 件だけ前景で動かします。番が無ければすぐ終わります。harvest は目標ごとに 1 件です。
 - 「今日」の新しい候補は初回の範囲を出来事一覧と共有し、1 回に最大 5 投稿を扱います。候補作りの報告は種類・資料 ID・要約に限定し、Python が承認対象の依頼文を組み立てます。既存の配信設定と本人確認の期限は変わりません。[不在中の動きと設計](../../docs/plans/2026-12-28-goalie-resident-design.md)
 - 「今日」では、根拠を確認できた候補のうち、却下もジョブ化もされていないものが `today_pilot.max_unacted_offers`（既定 5、整数 0〜80）に達すると、新規候補の生成を停止し、`agent/today.md` に停止中と表示します。
   表示枠を超えた候補も数えます。停止中は 1 日の生成枠を消費せず、未対応が上限を下回ると生成を再開します。0 でこの制限を無効にできます。
 - 前の回が動いている間に来た回は Dagu が飛ばし、手で重ねて起動しても 2 つ目は何もしません。時間切れで止められた段は、次の回が「結果不明」として記録し、番の規則でやり直します。外へ依頼を出す段（印付け）は送る前に「この ID で送る」を記録し、次の回に受け箱を照合するので、同じ依頼を二重に置きません。
 - 番の規則は `.goalie/config/goalie.json` の `schedule` に書きます。各段の既定は次のとおりです。
   - `marking` は 5 分ごと。
-  - `event_triage` は 15 分ごと。
+  - `schedule.event_triage` は既定で 15 分ごと。`schedule.knowledge_digest` と `schedule.knowledge_pages` はそれぞれ省略時に `schedule.event_triage` を引き継ぎ、そちらも省略時は 15 分ごとです。3 段だけが同時に番になれば、振り分け、まとめ、再編の順に 1 回 1 段ずつ動きます。
+  - 「今日」の候補作成は `schedule.today_pilot`（既定 15 分ごと）に従い、毎分の `today-sync` で番を確認します。`run --show` で有効な候補作成の規則・前回・次回を確認できます。
   - `knowledge_curate`（探索・再訪）は未処理＋再訪待ちの件数に応じて 15〜1440 分ごと。`schedule.knowledge_curate` で固定できます。
   - `knowledge_curate_audit`（共有境界の監査と回答処理）は 15 分ごとに固定され、`schedule` では変更できません。
   - `harvest` は毎日 `["06:00", "13:00", "20:00"]`。
@@ -1742,8 +1743,8 @@ python goalie.py run --dir C:/work/hub --show   # 段ごとの前回・次回・
   - `retention` は毎日 `"03:30"`、猶予 20 時間です（夜に PC が止まっていれば日中に動きます）。
   - `auto_update` は有効にした場合だけ毎日 `"06:00"`、猶予 12 時間です。
 - 時刻の段は逃した枠を重ねて回さず、猶予内（通常 6 時間）なら直近の枠を 1 回だけ動かします。`at` には時刻 1 つの文字列も書けます（`"HH:MM"`、時は 0〜23、分は 0〜59）。成功した時刻より前の枠は、規則を変えた直後や時計を戻したときもやり直しません。`every_min` の段は時計を戻した直後に 1 回すぐ動きます。`every_min` と `at` を両方書いたときは `every_min` を使います。
-- 明示した規則は既定値で補いません。規則が不正な段（規則が `[]`・`null`・`false`・`{}`、`every_min` も `at` もない、`at` が空、`"24:00"`、数でない `every_min`・`grace_hours` など）は、その段だけを `batch.json` に「設定不正」の失敗として残し、ほかの段は続けます（同じ理由の間は連続失敗を毎分は数えません。直せば通常どおり番になります）。記録は毎分の段が `.goalie/schedule.json`（`run` だけが書く）、バッチの段が `.goalie/batch.json`（`batch` だけが書く）です。待った秒数と動いた秒数も残します。
-- 次の番を決めるのは `batch.json` だけです。これとは別に、`batch` が実際に動かした段の開始と終了を `.goalie/batch-runs/YYYY-MM-DD.jsonl`（置き場所を移行したハブでは `.goalie/log/batch-runs/`。日付ごと、30 日分。ルーチンの実行記録 `.goalie/runs/` とは別）に 1 行ずつ足していき、あとから何をしたかを確かめられます。番の段が無い回は残しません。設定不正は理由が変わったときだけ 1 行残します。各行に残すのは段・時刻・結果・秒数と決まった結果の区分だけで、理由の文やファイル名は残しません。この履歴を書けなくても `batch` は止まりません。`run --show` は段ごとの状態に加えて、直近 24 時間のバッチの結果ごとの回数（成功・対象なし・再試行・失敗・結果不明）と直近の実行数件を表示します。開始だけで終了の記録が無い実行は「結果不明」として数えます（いま動いている実行は除く）。
+- 明示した規則は既定値で補いません。規則が不正な段（規則が `[]`・`null`・`false`・`{}`、`every_min` も `at` もない、`at` が空、`"24:00"`、数でない `every_min`・`grace_hours` など）は、その段だけを `batch.json` に「設定不正」の失敗として残し、ほかの段は続けます（同じ理由の間は連続失敗を毎分は数えません。直せば通常どおり番になります）。ただし、`schedule.event_triage` が不正な場合、その規則を引き継ぐまとめ・再編も「設定不正」になります。記録は毎分の段が `.goalie/schedule.json`（`run` だけが書く）、バッチの段が `.goalie/batch.json`（`batch` だけが書く）です。待った秒数と動いた秒数も残します。
+- バッチの次の番を決めるのは `batch.json` だけです。これとは別に、`batch` が実際に動かした段の開始と終了を `.goalie/batch-runs/YYYY-MM-DD.jsonl`（置き場所を移行したハブでは `.goalie/log/batch-runs/`。日付ごと、30 日分。ルーチンの実行記録 `.goalie/runs/` とは別）に 1 行ずつ足していき、あとから何をしたかを確かめられます。番の段が無い回は残しません。設定不正は理由が変わったときだけ 1 行残します。各行に残すのは段・時刻・結果・実行秒数・待ち秒数と決まった結果の区分だけで、理由の文やファイル名は残しません。この履歴を書けなくても `batch` は止まりません。`run --show` は段ごとの状態に加えて、直近 24 時間のバッチの結果ごとの回数（成功・対象なし・再試行・失敗・結果不明）、段ごとの最大待ち時間（記録がある場合）、直近の実行数件を表示します。開始だけで終了の記録が無い実行は「結果不明」として数えます（いま動いている実行は除く）。
 - バッチの段を足すとき（Redmine の取り込みなど）は段の表に足すだけで、agent-batch の DAG は変えません。
 - `.goalie/config/goalie.json` の `run` に、結果の書き出し先（`outbox`）、提案の採否の受け取り先（`proposal_inbox`）、提出台帳（`ledger`）、成果物（`artifact_root`）、滞留のしきい値（`stuck_threshold_sec`）、動きの無いセッションのしきい値（`idle_threshold_sec`、既定 1800 秒）を書きます。`run.settle_sec` は vault の段に渡す、ファイルの変更が落ち着くまでの待ち時間（秒）です。未指定なら `obsidian.json` の `settle_sec`（既定 10 秒）を使います。コマンドの引数で渡した値が優先です。初期設定ウィザードがこのファイルと 2 本の DAG を書きます。
 
