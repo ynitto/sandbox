@@ -112,15 +112,6 @@ class PostsCacheTests(unittest.TestCase):
         items = self.assert_same_as_full([])   # 一度非共有になった投稿は、控えの「共有」に戻らない
         self.assertEqual({i["identity"]: i["visibility"] for i in items}["teams:general:3"], "private")
 
-    def test_shared_ceiling_change_discards_everything(self):
-        self.load()
-        configure(self.hub, [self.public], [self.private], sources={"teams": "private"})
-        items = self.assert_same_as_full(["b.md", "c.md", "thread.md"])
-        self.assertEqual([item["identity"] for item in items], ["teams:general:4"])
-        configure(self.hub, [self.public], [self.private], sources={})
-        self.assert_same_as_full(["b.md", "c.md", "thread.md"])
-        self.assert_same_as_full([])
-
     def test_parser_change_discards_everything(self):
         self.load()
         with patch.object(posts, "__file__", __file__):   # posts.py の中身が変わったのと同じ

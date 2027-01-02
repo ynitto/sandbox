@@ -26,7 +26,7 @@ class PostsDoctorTests(unittest.TestCase):
         self.hub = self.base / "hub"
         self.private = self.base / "private"
         self.private.mkdir()
-        configure(self.hub, private=[self.private], sources={"teams-chat": "private"})
+        configure(self.hub, private=[self.private])
 
     def write(self, source, body="非公開の本文"):
         path = post_file(self.private, source + ".md", source=source, scope="非公開の範囲", id="非公開のID",
@@ -125,7 +125,7 @@ class PostsDoctorTests(unittest.TestCase):
         data["today_pilot"] = {"enabled": True, "private_hub": True, "sources": ["teams"]}
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         warned = self.diagnose()
-        self.assertIn("「今日」の取得元が、共有区分の登録および実在する取得元と一致しません", warned)
+        self.assertIn("「今日」の取得元が、実在する取得元と一致しません", warned)
         self.assertNotIn("custom-source", warned)
 
     def test_today_check_reuses_the_direct_scan(self):
@@ -140,26 +140,24 @@ class PostsDoctorTests(unittest.TestCase):
         self.assertEqual(scan.call_count, 1)
         self.assertEqual(output.count("「今日」の取得元が"), 1)
 
-    def test_today_sources_scan_only_when_registration_cannot_decide(self):
-        def check(wanted, registered, present=()):
-            configure(self.hub, private=[self.private], sources=dict.fromkeys(registered, "private"))
+    def test_today_sources_are_compared_with_existing_sources(self):
+        def check(wanted, present):
             today = {"enabled": True, "sources": wanted}
-            items = [{"source": name} for name in present]
-            with patch.object(posts, "read_places", return_value=(items, [])) as scan:
+            with patch.object(posts, "read_places", return_value=([{"source": name} for name in present], [])):
                 result = posts.today_sources_unmatched(self.hub, today)
-                self.assertEqual(posts.today_sources_unmatched(self.hub, today, known=set(present)), result)
-            return result, scan.call_count
+            self.assertEqual(posts.today_sources_unmatched(self.hub, today, known=set(present)), result)
+            return result
 
-        self.assertEqual(check(["teams-chat", "mail"], ["mail"]), (False, 0))
-        self.assertEqual(check(["teams", "mail"], ["teams"], ["teams-chat"]), (False, 0))
-        self.assertEqual(check(["teams-chat"], ["mail"], ["teams-chat"]), (False, 1))
+        self.assertFalse(check(["teams-chat", "mail"], ["mail"]))
+        self.assertFalse(check(["teams-chat"], ["teams-chat"]))
+        self.assertTrue(check(["teams-chat"], ["mail"]))
+        self.assertFalse(check(["teams-chat"], []))   # 投稿がまだ無ければ決めない
         # 旧名が残り実名しか無ければ、mail が一致していても不一致。旧名の投稿が実在すれば一致。
         for name in ("teams-chat", "teams-channel", "teams-meeting"):
             with self.subTest(name=name):
-                self.assertEqual(check(["teams", "mail"], ["mail", name], ["mail"]), (True, 1))
-                self.assertEqual(check(["teams", "mail"], ["mail"], ["mail", name]), (True, 1))
-                self.assertEqual(check(["teams", "mail"], ["mail", name], ["teams"]), (False, 1))
-        self.assertEqual(check(["teams", "mail"], ["mail"], ["mail"]), (False, 1))
+                self.assertTrue(check(["teams", "mail"], ["mail", name]))
+                self.assertFalse(check(["teams", "mail"], ["teams", name]))
+        self.assertFalse(check(["teams", "mail"], ["mail"]))
 
     def test_no_ledger_or_unreadable_ledger(self):
         self.assertIn("版台帳がありません", self.diagnose(1))

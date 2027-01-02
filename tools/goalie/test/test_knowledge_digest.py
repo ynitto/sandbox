@@ -820,8 +820,7 @@ class DigestTests(unittest.TestCase):
         self.post("same", "デプロイの公開分")
         self.run_digest()
         self.assertIn("公開分", self.shared_text())
-        bad = fixtures.post_file(self.shared, "teams/chat/person/same.md", id="same",
-                                 scope="general", channel="teams/chat/person")
+        bad = fixtures.post_file(self.shared, "other/same.md", id="same", visibility="private")
 
         def check(removed):
             result = self.run_digest()
@@ -881,15 +880,13 @@ class DigestTests(unittest.TestCase):
         for token in ("same", "公開分", "機密"):
             self.assertNotIn(token, self.shared_text())
 
-    def test_forced_private_sources_never_reach_shared_notes(self):
+    def test_private_declarations_never_reach_shared_notes(self):
         self.configure(min_units=1)
-        self.post("c1", "デプロイの雑談", scope="chat")
-        fixtures.post_file(self.shared, "teams/chat/person/c2.md", id="c2", body="デプロイの雑談", scope="person",
+        fixtures.post_file(self.shared, "a/c1.md", id="c1", body="デプロイの雑談", visibility="private")
+        fixtures.post_file(self.private, "b/c2.md", id="c2", body="デプロイの会議", visibility="public",
                            posted_at="2026-12-02T09:00:00+09:00")
-        fixtures.post_file(self.shared, "meeting/m1.md", id="m1", body="デプロイの会議", source="teams-meeting",
-                           posted_at="2026-12-03T09:00:00+09:00")
         self.run_digest()
-        for token in ("c1", "c2", "m1", "雑談", "会議"):
+        for token in ("c1", "c2", "雑談", "会議"):
             self.assertNotIn(token, self.shared_text())
         self.assertFalse(list((self.wiki / "digest").glob("*.md")) if (self.wiki / "digest").exists() else [])
 

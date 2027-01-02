@@ -697,23 +697,17 @@ def doctor(args):
     except (OSError, ValueError, layout.Migrating) as error:
         print(f"警告 派生物の出典照合 — 状態を読めません（{type(error).__name__}）")
 
-    # 共有する取得元の登録状態は常に 1 行出す。未設定は安全側なので合否には数えない。表示だけでは設定を書かない。
     import posts as post_store
     try:
         block = post_store.read_config(hub)
-        state = post_store.sources_state(block)
-        line = post_store.sources_line(block, doctor=True)
+        post_store.read_roots(hub)
     except (OSError, ValueError, TypeError) as error:
         failed = True
-        print(f"警告 共有する取得元 — 設定を読めません（{error}）。goalie.json の読み込み設定を直してください")
+        print(f"警告 集約マークダウン — 設定を読めません（{error}）。goalie.json の読み込み設定を直してください")
     else:
-        if state == "unset":
-            print(f"警告 {line}")
-        elif state == "invalid":
-            failed = True
-            print(f"警告 {line}")
-        else:
-            print(line)
+        if any(key in block for key in post_store.RETIRED_KEYS):
+            print("共有の登録（posts の sources・kinds）は廃止しました。読まないので、消してかまいません。"
+                  "共有かどうかは置き場所と visibility で決まります")
         try:
             unmatched = post_store.today_sources_doctor_line(hub)
         except (OSError, ValueError, TypeError, RecursionError):
@@ -724,15 +718,14 @@ def doctor(args):
         try:
             line = post_store.defaults_doctor_line(hub)
         except (OSError, ValueError, TypeError) as error:
-            print(f"警告 既定の移行 — 状態を読めません（{type(error).__name__}）。渡し=不明、共有化=不明、削除=不明")
+            print(f"警告 既定の移行 — 状態を読めません（{type(error).__name__}）。渡し=不明、削除=不明")
         else:
             print(line)
         # 読まないキー（旧設定の archive_shared など）はキー名だけ。表示だけで設定は書き換えず、合否にも数えない。
         unknown = post_store.unknown_config_keys(block)
         if unknown:
             print(f"警告 集約マークダウンの読み込み設定に読まれないキーがあります（{'、'.join(unknown)}）。"
-                  "これらは読みません。未登録の取得元は非共有のままで、共有の範囲は広がりません。"
-                  "共有したい取得元は goalie system setup の「Teams・メールの読み込み」で登録し直してください")
+                  "これらは読みません。共有かどうかは置き場所と visibility で決まります")
         # 書式の棚卸しは置き場所があるときだけ 1 行（件数だけ）。走査できなくても合否は変えない。
         try:
             report = post_store.inventory(hub)
@@ -944,8 +937,7 @@ def events_e2e(root, cli, run, stage):
     config["events"] = {"events": True, "notes": "all"}   # 全部の出来事のノートで振り分けと学習を確かめる
     ob.save(path, config)
     runner.write_export_json(hub / stages.CONFIG, {
-        # 共有として扱うのは共有の上限を public で登録したソースだけ（Teams のチャット・DM は常に非共有、会議は既定で非共有）。
-        "posts": {"public": [str(shared)], "private": [str(private)], "sources": {"teams": "public"},
+        "posts": {"public": [str(shared)], "private": [str(private)],
                   "allow_private_copilot": False},
         "event_triage": {"learning": True},
         "knowledge_digest": {"min_units": 1, "max_topics": 10},   # 投稿が少ないので、1 スレッドの語からでもまとめを作る
@@ -993,8 +985,8 @@ def events_e2e(root, cli, run, stage):
     leaked.write_text("---\nschema_version: 1\nsource: teams\nscope: dm\nvisibility: private\nid: 漏れ\n"
                       f"posted_at: {clock[0].isoformat(timespec='seconds')}\nauthor: 合成\n---\n非共有の本文\n",
                       encoding="utf-8")
-    # 共有の置き場に紛れた Teams のチャットは、visibility: public と書かれていても読まない（宣言の誤りでも送らない）。
-    post("漏れたDM", "チャットの本文", "chat-leak", "teams/chat/person")
+    # 取得元やチャネルの名前では区分を決めない。共有の置き場所のチャットは共有として読む。
+    post("共有チャット", "チャットの本文", "chat", "teams/chat/person")
 
     def snapshot():
         return {p: p.read_bytes() for folder in (shared, private) for p in folder.rglob("*.md")}
@@ -1025,14 +1017,13 @@ def events_e2e(root, cli, run, stage):
 
     stage("出来事一覧生成・提案の方向性 (run)")
     expected = {"案内": "", "期限": "予定に入れる", "連絡": "", "返信": "返信案", "相談": "", "通知": "",
-                "Deploy": "", "deploy": ""}
+                "Deploy": "", "deploy": "", "共有チャット": ""}
     # 同期クライアントが入力を開いたままでも、読むだけの run は止まらない。
     before = snapshot()
     notes = sync(expected, hold=[crlf_item])
     require(snapshot() == before, "goalie が集約マークダウンを書き換えました")
     events_text = "".join(p.read_text(encoding="utf-8-sig") for p in (vault / "agent/events").rglob("*.md"))
     require("非共有の本文" not in events_text, "共有の置き場所にある非共有のファイルを出来事一覧に出しました")
-    require("チャットの本文" not in events_text, "共有の置き場所にある Teams のチャットを出来事一覧に出しました")
     for title, level in (("期限", "4"), ("返信", "4"), ("連絡", "2")):
         require(notes[title].fields["triage_level"] == level, f"{title}: 初期判定が L{level} ではありません")
     batch(hold=[crlf_item])

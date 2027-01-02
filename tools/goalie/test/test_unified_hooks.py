@@ -204,19 +204,19 @@ class UnifiedHooks(unittest.TestCase):
             return discipline.g0(self.state, self.ws, "bash", {"command": command})
 
         for command in (
-            "python tools/goalie/goalie.py posts check --dir hub --release-meetings --confirm-release tok",
+            "python tools/goalie/goalie.py posts check --dir hub --release-all --confirm-release tok",
             "goalie posts check --dir hub --release-source teams --confirm-release tok",
-            'python "C:\\work\\tools\\goalie\\goalie.py" posts check --dir hub --release-meetings --confirm-release=tok',
-            "python tools/goalie/goalie.py posts --dir hub check --release-meetings --confirm-release tok",
-            """bash -c 'python tools/goalie/goalie.py posts check --dir hub --release-meetings --confirm-release tok'""",
+            'python "C:\\work\\tools\\goalie\\goalie.py" posts check --dir hub --release-all --confirm-release=tok',
+            "python tools/goalie/goalie.py posts --dir hub check --release-all --confirm-release tok",
+            """bash -c 'python tools/goalie/goalie.py posts check --dir hub --release-all --confirm-release tok'""",
             'powershell -Command "python tools/goalie/goalie.py posts check --dir hub --release-source teams --confirm-release=tok"',
-            "python tools/goalie/goalie.py posts check --dir hub --release-meetings --confirm-rel tok",
-            "python tools/goalie/goalie.py posts check --dir hub --release-meetings --confirm-rel=tok",
+            "python tools/goalie/goalie.py posts check --dir hub --release-all --confirm-rel tok",
+            "python tools/goalie/goalie.py posts check --dir hub --release-all --confirm-rel=tok",
         ):
             with self.subTest(denied=command):
                 self.assertIn("人が実行", g0(command) or "")
         for command in (
-            "python tools/goalie/goalie.py posts check --dir hub --release-meetings",
+            "python tools/goalie/goalie.py posts check --dir hub --release-all",
             "python tools/goalie/goalie.py posts check --dir hub --release-source teams",
             "python tools/goalie/goalie.py posts check --dir hub --reconcile-source teams --confirm-reconcile tok",
             "python tools/goalie/goalie.py posts check --dir hub --reconcile-source teams --confirm-rec tok",

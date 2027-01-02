@@ -4,22 +4,17 @@ goalie は読むだけで、集約マークダウンへ書き戻さない。判�
 置き場所はハブの .goalie/config/goalie.json の posts に書く:
 
     "posts": {"public": ["<絶対パス>", ...], "private": ["<絶対パス>", ...],
-               "sources": {"teams": "public", ...}, "kinds": {"meeting": "public"}, "me": ["呼び名", ...]}
+               "me": ["呼び名", ...]}
 
-sources はソースごとの共有の上限。未登録のソースは非共有として読む。キーが無い（未設定）ときも
-非共有として読むが、空の {}（すべて非共有として記録済み）とは区別する。Teams のチャット・DM は
-設定・宣言にかかわらず常に非共有。会議は既定で非共有で、取得元（teams-meeting など）は sources に、種類
-（kind: meeting）と Teams の会議の位置は kinds の meeting に public を書いたときだけ共有になりうる。
-非共有のものが共有の置き場にあれば読まずに警告する（forced_private）。
+共有か非共有かは、置き場所（public・private）と visibility だけで決める。取得元・チャネル・scope・フォルダ名・
+種類（kind）では判定しない。以前の設定 sources・kinds は読み飛ばす。
 
 ファイルの frontmatter（必須）: schema_version・source・scope。
-visibility（public か private）は任意。省略時は置き場所に従い、共有には取得元の public 登録も必要。
+visibility（public か private）は任意。省略時は置き場所に従う。非共有に狭める方向にだけ効き、非共有の置き場の投稿を
+共有にはしない。
 任意: title・thread_id（ファイル単位の所属）・channel・updated_at（版の日時の既定値）・count（属性行の複数投稿では必須、明示された JSON の投稿境界では任意）・
-kind（投稿の種類。投稿の属性でも書け、無ければファイルから継ぐ）。kind が DM か、kinds で共有可にしていない会議・未知の
-種類なら、取得元・visibility・posts.sources にかかわらず常に非共有（共有の置き場にあれば読まずに警告する）。
-既知の共有 kind（channel・mail など）と kind: chat・group-chat は種類だけで非共有にせず、置き場所・
-visibility・取得元の上限に従う。kind の無いファイルは従来どおり。kind は共有化の根拠にしない。
-visibility・kind は重複キー・大文字小文字の違うキーで重ねても、ファイルと投稿の両方にあっても、最も厳しい値
+kind（投稿の種類。読み飛ばす）。
+visibility は重複キー・大文字小文字の違うキーで重ねても、ファイルと投稿の両方にあっても、最も厳しい値
 を効かせる。投稿の緩い値でファイルの値を上書きしない。
 
 check コマンドは警告の一覧の後に書式の棚卸し（inventory。件数・種別・キー名だけ）を出す。
@@ -87,12 +82,9 @@ FILE_KEYS = ("schema_version", "source", "scope")
 # frontmatter の任意項目（必須の FILE_KEYS・投稿の属性・版の日時と合わせて「既知のキー」とする。棚卸しで使う）。
 FILE_OPTIONAL_KEYS = ("title", "thread_id", "channel", "updated_at", "count", "kind", "posts")
 # goalie.json の posts で読むキー。これ以外（旧設定の archive_shared・teams・wiki など）は読まない。
-CONFIG_KEYS = frozenset({"public", "private", "sources", "kinds", "me", "allow_private_copilot"})
-# 投稿の種類（kind）。KINDS は共有の上限に従う既知の種類。DM・会議は既知の集合に
-# 入れず private_class で見分ける（DM は常に非共有）。未知の値は安全側で非共有として扱う。会議と未知の値は
-# posts.kinds で共有可にできる。kind は共有化しない。
-KINDS = frozenset({"channel", "mail", "email", "thread", "post", "announcement", "task", "ticket", "document",
-                   "chat", "group-chat", "groupchat", "チャット", "グループチャット"})
+CONFIG_KEYS = frozenset({"public", "private", "me", "allow_private_copilot"})
+# 廃止した共有の登録（取得元ごと・種類ごと）。残っていても読み飛ばし、未知のキーとしても扱わない。
+RETIRED_KEYS = frozenset({"sources", "kinds"})
 UNRESOLVED_IDS = {"未確定", "id未確定", "unresolved", "undetermined", "unknown", "tbd", "?"}
 # 資格情報らしい名前のファイル・フォルダは走査しない（discovery と同じ考え方）。
 PRIVATE_NAME = re.compile(
@@ -123,101 +115,8 @@ INBOX_IGNORE = ("/*", "!/.gitignore")
 WIKI_IGNORE = ("/private/",)
 
 
-# 読み手の最低限の契約として非共有にするもの（宣言の誤りでも共有側に出さない）。
-# チャット・DM は設定でも緩められない。会議は既定で非共有だが、本人が明示的に登録したときだけ共有になりうる
-# （取得元は posts.sources、種類と Teams の会議の位置は posts.kinds の meeting）。
-# 取得元・種類の名前に含まれていたら該当する語（表記ゆれ: CamelCase・区切り文字・大文字小文字・全角を同じに扱う）。
-FIXED_PRIVATE_WORDS = frozenset({"chat", "chats", "dm", "dms"})
-FIXED_PRIVATE_TEXT = ("チャット",)
-MEETING_WORDS = frozenset({"meeting", "meetings"})
-MEETING_TEXT = ("会議", "ミーティング")
-# Teams の channel・scope・フォルダの区切りに現れたら該当する語。
-FIXED_PRIVATE_PLACES = frozenset({"chat", "chats", "dm"})
-
-
-class Ceilings(dict):
-    """取得元ごとの共有の上限（read_sources の結果）。kinds は posts.kinds で共有可にした種類。"""
-
-    kinds = frozenset()
-
-
 def _source_name(source: str) -> str:
     return source.strip().casefold().replace("_", "-")
-
-
-def source_words(source: str) -> set[str]:
-    """取得元の名前を語に分ける（「MeetingNotes」→ meeting・notes、「Teams-DM」→ teams・dm）。
-
-    区切り文字で分けた語、CamelCase の境目でも分けた語、隣り合う語をつないだ語（「DMs」→ d・ms・dms）を返す。"""
-    text = unicodedata.normalize("NFKC", str(source or ""))
-    words = {part for part in re.split(r"[^0-9a-z]+", text.casefold()) if part}
-    camel = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text))
-    parts = [part for part in re.split(r"[^0-9a-z]+", camel.casefold()) if part]
-    words.update(parts)
-    words.update(a + b for a, b in zip(parts, parts[1:]))
-    return words
-
-
-def private_class(name: str) -> str:
-    """取得元・種類の名前の区分。fixed はチャット・DM（設定でも共有にできない）、meeting は会議（既定は非共有で、
-    設定で共有にできる）、"" はどちらでもない。両方の語を含む名前は fixed。"""
-    text = unicodedata.normalize("NFKC", str(name or ""))
-    words = source_words(name)
-    if FIXED_PRIVATE_WORDS & words or any(word in text for word in FIXED_PRIVATE_TEXT):
-        return "fixed"
-    if MEETING_WORDS & words or any(word in text for word in MEETING_TEXT):
-        return "meeting"
-    return ""
-
-
-def forced_private(source: str, *places: str, sources: dict[str, str] | None = None) -> str:
-    """取得元か位置で非共有と決まる理由（なければ ""）。places は channel・scope・フォルダ（「teams/chat/…」
-    「chat/…」の形を見る）。sources は read_sources の結果で、省略時は会議も非共有として扱う。"""
-    name, group = _source_name(source), private_class(source)
-    if group == "fixed":
-        return FIXED_REASON
-    if group == "meeting" and (sources or {}).get(name) != "public":
-        return "会議の取得元。共有するには goalie.json の posts.sources に public で登録します"
-    if name != "teams" and group != "meeting":
-        return ""
-    parts = {part for place in places for part in str(place or "").casefold().replace("\\", "/").split("/")}
-    if FIXED_PRIVATE_PLACES & parts:
-        return FIXED_REASON
-    if name == "teams" and MEETING_WORDS & parts and "meeting" not in getattr(sources, "kinds", ()):
-        return f"Teams の会議。{MEETING_HINT}"
-    return ""
-
-
-def kind_name(kind: str) -> str:
-    return unicodedata.normalize("NFKC", str(kind or "")).strip().casefold().replace("_", "-")
-
-
-def kind_state(kind: str, sources: dict[str, str] | None = None) -> str:
-    """投稿の種類（kind）の扱い。"" は記載なし、known は既知、private は DM（常に非共有）、meeting は共有可に
-    していない会議（非共有）、unknown は未知の値（安全側で非共有として扱う）。posts.kinds で共有可にした会議・
-    未知の種類は known。複数の種類（merged_kind）なら最も厳しい扱い。kind は共有化の根拠にしない。"""
-    shared = getattr(sources, "kinds", frozenset())
-
-    def state(text):
-        # 種類の明示と公開範囲は別。既知の chat は取得元・配置・visibility の判定に委ねる。
-        if kind_name(text) in KINDS:
-            return "known"
-        group = private_class(text)
-        if group == "fixed":
-            return "private"
-        if group == "meeting":
-            return "known" if "meeting" in shared else "meeting"
-        return "known" if kind_name(text) in shared else "unknown"
-
-    found = {state(text) for text in str(kind or "").splitlines() if text.strip()}
-    return next((name for name in ("private", "meeting", "unknown", "known") if name in found), "")
-
-
-FIXED_REASON = "Teams のチャット・DM"
-MEETING_HINT = "共有するには goalie.json の posts.kinds で meeting を public にします"
-KIND_REASONS = {"private": "種類がチャット・DM", "meeting": f"種類が会議。{MEETING_HINT}",
-                "unknown": "未知の種類（kind）のため安全側で非共有。共有するには goalie.json の posts.kinds に"
-                           "その種類を public で登録します"}
 
 
 def _strictness(value) -> int:
@@ -235,27 +134,12 @@ def strictest(*values) -> str:
     return best
 
 
-def merged_kind(*values) -> str:
-    """重ねて書かれた kind の宣言を、違う種類をすべて残して改行でつなぐ（無ければ ""）。
-
-    どの種類を共有にしてよいかは設定で変わるので、設定を見ない段階では 1 つに絞らない。kind_state が全部を見て、
-    最も厳しい扱いにする。"""
-    found = {}
-    for value in values:
-        for text in str(value or "").splitlines():
-            if text.strip():
-                found.setdefault(kind_name(text), text.strip())
-    return "\n".join(found.values())
-
-
 def _put(fields: dict, name: str, value: str, *, first: bool = False) -> None:
-    """属性を 1 つ貯める。visibility・kind は同じ名前で重ねても厳しい扱いになるよう残し、それ以外は first なら先、
+    """属性を 1 つ貯める。visibility は同じ名前で重ねても厳しい扱いになるよう残し、それ以外は first なら先、
     でなければ後の値を使う。"""
     key = _key(name)
     if key == "visibility":
         fields[name] = strictest(fields.get(name, ""), value) or value
-    elif key == "kind":
-        fields[name] = merged_kind(fields.get(name, ""), value) or value
     elif first:
         fields.setdefault(name, value)
     else:
@@ -350,7 +234,7 @@ def config_block(data: dict, *, migrate=False) -> dict:
     if not isinstance(old, dict):
         raise ValueError("goalie.json の intake はオブジェクトにしてください")
     if "posts" not in data:
-        keys = CONFIG_KEYS if migrate else ("sources", "me")
+        keys = CONFIG_KEYS if migrate else ("me",)
         return {k: v for k, v in old.items() if k in keys}
 
     merged = dict(current)
@@ -373,14 +257,6 @@ def config_block(data: dict, *, migrate=False) -> dict:
             if key == "private" or normalized in prior_keys:
                 paths.setdefault(normalized, value)
         merged[key] = list(paths.values())
-    if "sources" in old or "sources" in current:
-        a, b = read_sources(current), read_sources(old)
-        merged["sources"] = {k: "public" if a.get(k) == b.get(k) == "public" else "private"
-                             for k in dict.fromkeys([*a, *b])}
-    if "kinds" in old or "kinds" in current:
-        a, b = read_kinds(current), read_kinds(old)
-        merged["kinds"] = {k: "public" if a.get(k) == b.get(k) == "public" else "private"
-                           for k in dict.fromkeys([*a, *b])}
     flag = "allow_private_copilot"
     if flag in current or flag in old:   # 明示した側だけで止める。未設定は明示 false にしない
         merged[flag] = all(block[flag] is True for block in (current, old) if flag in block)
@@ -400,97 +276,12 @@ def read_roots(hub: Path, *, migrate=False) -> dict[str, list[Path]] | None:
         places[place] = list(dict.fromkeys(Path(value) for value in values))
     if not places["public"] and not places["private"]:
         return None
-    read_sources(block)
     for shared in places["public"]:
         for private in places["private"]:
             shared, private = shared.resolve(), private.resolve()
             if shared == private or shared.is_relative_to(private) or private.is_relative_to(shared):
                 raise ValueError("集約マークダウンの共有と非共有の置き場所は重ねられません（別のフォルダにしてください）")
     return places
-
-
-def read_kinds(block: dict) -> dict[str, str]:
-    """種類ごとの共有の上限（posts.kinds: {"meeting": "public", "whiteboard": "public"}）。省略した種類は非共有。
-
-    書けるのは会議（meeting）と、goalie が知らない種類。DM などは共有にできず、既知の種類は取得元の上限に従うので拒否する。"""
-    kinds = block.get("kinds", {})
-    if not isinstance(kinds, dict) or any(value not in VISIBILITIES for value in kinds.values()):
-        raise ValueError("goalie.json の posts.kinds は {\"種類の名前\": \"public\" か \"private\"} にしてください")
-    out = {}
-    for name, ceiling in kinds.items():
-        key = kind_name(name)
-        if not key or len(key.splitlines()) != 1:
-            raise ValueError("goalie.json の posts.kinds に空か複数行の名前があります")
-        if key in KINDS:
-            raise ValueError(f"goalie.json の posts.kinds: {name} は既知の種類です（posts.sources の登録に従うので不要です）")
-        group = private_class(name)
-        if group == "fixed":
-            raise ValueError(f"goalie.json の posts.kinds: {name} は非共有に固定されています")
-        if group == "meeting" and key != "meeting":
-            raise ValueError(f"goalie.json の posts.kinds: {name} は meeting と書いてください（会議の種類をまとめて扱います）")
-        out[key] = "private" if out.get(key) == "private" else ceiling
-    return out
-
-
-def read_sources(block: dict) -> Ceilings:
-    """ソースごとの共有の上限（posts.sources: {"teams": "public", ...}）。未登録のソースは非共有として読む。
-
-    上限は厳しくする方向にだけ働く。常に非共有のソース（チャット・DM）を public で登録した設定は拒否する。
-    会議のソースは public で登録したときだけ共有になりうる。"""
-    sources = block.get("sources", {})
-    if not isinstance(sources, dict):
-        raise ValueError("goalie.json の posts.sources は {\"ソース名\": \"public\" か \"private\"} にしてください")
-    ceilings = Ceilings()
-    ceilings.kinds = frozenset(name for name, value in read_kinds(block).items() if value == "public")
-    for name, ceiling in sources.items():
-        if not isinstance(name, str) or not name.strip() or ceiling not in VISIBILITIES:
-            raise ValueError("goalie.json の posts.sources の値は public か private にしてください")
-        if ceiling == "public" and private_class(name) == "fixed":
-            raise ValueError(f"goalie.json の posts.sources: {name} は非共有に固定されています（public にできません）")
-        key = _source_name(name)
-        ceilings[key] = "private" if ceilings.get(key) == "private" else ceiling
-    return ceilings
-
-
-def sources_state(block) -> str:
-    """posts.sources の状態。unset（キーなし）と empty（明示の {}）を区別する。"""
-    if not isinstance(block, dict):
-        return "invalid"
-    if "sources" not in block:
-        return "unset"
-    sources = block["sources"]
-    if not isinstance(sources, dict):
-        return "invalid"
-    if not sources:
-        return "empty"
-    try:
-        read_sources(block)
-    except (TypeError, ValueError):
-        return "invalid"
-    return "registered"
-
-
-def sources_line(block, *, doctor: bool = False) -> str:
-    """ウィザードと診断で使う、共有する取得元の 1 行。doctor には保存操作が無いので直し方を分ける。"""
-    state = sources_state(block)
-    if state == "unset":
-        if doctor:
-            return ("共有する取得元：未登録（すべて非共有として扱います）。"
-                    "共有したい取得元は goalie system setup の「Teams・メールの読み込み」で登録してください。"
-                    "すべて非共有のままでよければ、goalie system setup を対話で開いて保存を確定すると記録され、"
-                    "この警告は出なくなります（Teams・メールの読み込みを使っていない場合は対応不要です）")
-        return ("共有する取得元：未登録（すべて非共有として扱います）。"
-                "共有したい取得元は goalie system setup の「Teams・メールの読み込み」で登録してください。"
-                "このまま保存を確定すると「すべて非共有」として記録され、警告は出なくなります")
-    if state == "empty":
-        return "共有する取得元：登録なし（すべて非共有として記録済み。共有の置き場の投稿も非共有で処理します）"
-    if state == "invalid":
-        return ("共有する取得元：登録エラーです。共有としては扱いません。"
-                "goalie system setup の「Teams・メールの読み込み」で共有区分を直してください")
-    ceilings = read_sources(block)
-    registered = "、".join(f"{key}={'共有可' if value == 'public' else '非共有'}" for key, value in ceilings.items())
-    kinds = "・".join(sorted(ceilings.kinds)) or "なし"
-    return registered + f"（未登録は非共有、チャット・DM は非共有固定、会議と未知の種類のうち共有可: {kinds}）"
 
 
 def all_roots(places: dict[str, list[Path]] | None) -> list[Path]:
@@ -619,9 +410,6 @@ def _normalize(fields: dict) -> dict:
         if key == "visibility":
             if picked := strictest(out.get(key, ""), value):
                 out[key] = "private" if picked.lower() == "private" else picked
-        elif key == "kind":
-            if picked := merged_kind(out.get(key, ""), value):
-                out[key] = picked
         elif key not in out and str(value).strip():
             out[key] = str(value).strip()
     return out
@@ -725,11 +513,11 @@ def _record_fields(raw) -> tuple[dict, bool]:
     if not isinstance(raw, _JsonPairs):
         return {}, False
     fields, valid = {}, True
-    ids, channels = [], []
+    ids = []
     for name, value in raw:
         key = _key(name)
         key = COMMENT_ALIASES.get(key, key)
-        if key not in POST_KEYS + VERSION_KEYS + ("to",):
+        if key == "kind" or key not in POST_KEYS + VERSION_KEYS + ("to",):
             continue
         if key == "author" and value is None:
             value = ""  # 書き手不明は正常。架空の名前は補わない。
@@ -750,8 +538,6 @@ def _record_fields(raw) -> tuple[dict, bool]:
             valid = False
             if key == "visibility":
                 _put(fields, key, "?")
-            elif key == "kind":
-                _put(fields, key, "?")   # 読めない種類は未知として非共有側へ
             continue
         value = value.strip()
         if key == "id" and value:
@@ -760,12 +546,10 @@ def _record_fields(raw) -> tuple[dict, bool]:
                 continue
             if value not in ids:
                 ids.append(value)
-        if key == "channel" and value and value not in channels:
-            channels.append(value)
         if key == "visibility":
             # share と visibility が重なれば、厳しい宣言を選ぶ。空値は省略ではない。
             value = value or "?"
-        if key in ("visibility", "kind"):
+        if key == "visibility":
             _put(fields, key, value)
         elif key in fields and fields[key] != value:
             valid = False
@@ -773,7 +557,6 @@ def _record_fields(raw) -> tuple[dict, bool]:
             fields[key] = value
     # 競合する識別子・場所を含む不正なコメントも、明示的な非共有宣言を見逃さないように保つ。
     fields["_comment_ids"] = ids
-    fields["_comment_channels"] = channels
     return fields, valid
 
 
@@ -1061,10 +844,9 @@ def model_items(hub: Path) -> list[dict]:
 class _FileReader:
     """1 ファイルの読み取り結果。ほかのファイルを見ずに決まることだけを記録する（そのまま控えに保存できる）。
 
-    ops はファイル内の順序のまま: warn（警告）・scope（取得範囲の存在）・unregistered（未登録の注意）・item（投稿）。"""
+    ops はファイル内の順序のまま: warn（警告）・scope（取得範囲の存在）・item（投稿）。"""
 
-    def __init__(self, sources: dict[str, str] | None = None):
-        self.sources = sources or {}
+    def __init__(self):
         self.ops: list[list] = []
         self.restricted: list[str] = []
         self.partial: list[tuple[str, str]] = []
@@ -1097,10 +879,6 @@ class _FileReader:
             self.restrict()
         self.ops.append(["warn", self.warning(kind, path, reason, post, **flags)])
 
-    def ceiling(self, source: str) -> str:
-        """ソースの共有の上限。未登録は非共有。"""
-        return self.sources.get(_source_name(source), "private")
-
     def record(self) -> dict:
         return {"ops": self.ops, "restricted": self.restricted, "partial": self.partial}
 
@@ -1108,15 +886,11 @@ class _FileReader:
 class _Collector:
     """ファイルごとの結果を、走査の順に重ねる。版・競合・区分はここで毎回、全投稿について決める。"""
 
-    def __init__(self, sources: dict[str, str] | None = None, *, all_private_declared: bool = False):
-        # 明示の {}（すべて非共有と記録済み）では、未登録の注意を出さない（本人の意図どおりのため）。
-        self.all_private_declared = all_private_declared
-        self.sources = sources or {}
+    def __init__(self):
         self.items: dict[str, tuple[tuple, dict]] = {}
         self.warnings: list[dict] = []
         self.scopes = {}
         self.conflicts = set()
-        self.unregistered = set()
         self.restricted = set()
         self.partial = set()
 
@@ -1132,11 +906,6 @@ class _Collector:
                 self.warnings.append(values[0])
             elif op == "scope":
                 self.scopes[tuple(values[0])] = None
-            elif op == "unregistered":
-                key = tuple(values[0])
-                if not self.all_private_declared and key not in self.unregistered:
-                    self.unregistered.add(key)
-                    self.warnings.append(values[1])
             else:
                 self._item(path, tuple(values[0]), values[1])
 
@@ -1201,7 +970,7 @@ def _read_file(path: Path, root: Path, place: str, out: _FileReader) -> None:
                     break
             text = "".join(header)
             if header and header[0].strip() == "---" and not closed:
-                # 上限内の完全な行だけで共有上限を判定し、投稿としては受理しない。
+                # 上限内の完全な行だけで共有区分を判定し、投稿としては受理しない。
                 # 投稿節の属性を frontmatter の値として読まないよう、最初の「## 見出し」の手前までで判定する。
                 end = next((i for i, line in enumerate(header) if SECTION.match(line)), len(header))
                 text = "".join(line for line in header[:end] if not BAD_TEXT.search(line))
@@ -1213,11 +982,10 @@ def _read_file(path: Path, root: Path, place: str, out: _FileReader) -> None:
                 else:
                     # frontmatter が不正でも、ID が特定できる非共有の宣言（ファイル・投稿節）は共有側のコピーを止める。
                     rest = (line for line in chain(header[end:], stream) if not BAD_TEXT.search(line))
-                    folder = _folder(path, root)
-                    if reason := misplaced_reason(meta, folder, out.sources):
+                    if reason := misplaced_reason(meta):
                         _warn_misplaced(path, out, meta, rest, reason)
                     elif "id" not in meta:
-                        _hold_declared(path, out, meta, folder, rest)
+                        _hold_declared(path, out, meta, rest)
                 out.identify(meta, meta.get("id", ""))
                 out.warn("frontmatter", path, "上限内に frontmatter の終端がありません")
                 return
@@ -1229,12 +997,11 @@ def _read_file(path: Path, root: Path, place: str, out: _FileReader) -> None:
                     _hold_private(out, meta, stream)
                 else:
                     rest = (line for line in stream if not BAD_TEXT.search(line))
-                    folder = _folder(path, root)
                     out.identify(meta, meta.get("id", ""))
-                    if reason := misplaced_reason(meta, folder, out.sources):
+                    if reason := misplaced_reason(meta):
                         _warn_misplaced(path, out, meta, rest, reason)
                     elif "id" not in meta:
-                        _hold_declared(path, out, meta, folder, rest)
+                        _hold_declared(path, out, meta, rest)
                 raise UnicodeError
             _check_text(text)
             raw_meta, _ = parse_frontmatter(text, strict_visibility=True)
@@ -1282,43 +1049,22 @@ def _folder(path: Path, root: Path) -> str:
     return "" if folder == "." else folder
 
 
-def misplaced_reason(meta: dict, folder: str, sources: dict[str, str]) -> str:
-    """共有の置き場で、本文を解析せずにファイルごと拒否する理由（なければ ""）。読み取りと棚卸しが同じ判定を使う。
-
-    判定は frontmatter だけで行う（visibility: private・非共有の取得元/channel/scope/フォルダ・
-    種類が非共有か未知・共有の上限が非共有のソース）。"""
+def misplaced_reason(meta: dict) -> str:
+    """共有の置き場で、本文を解析せずにファイルごと拒否する理由（なければ ""）。読み取りと棚卸しが同じ判定を使う。"""
     if meta.get("visibility", "").lower() == "private":
         return "共有の置き場に非共有（visibility: private）のファイルがあります。本文は取り込みません"
-    if reason := forced_private(meta.get("source", ""), meta.get("channel", ""), meta.get("scope", ""), folder,
-                                sources=sources):
-        return MISROUTED.format(reason)
-    kind = kind_state(meta.get("kind", ""), sources)
-    if kind in KIND_REASONS:
-        # 種類の明示は取得元の登録・visibility より強く、非共有に狭める方向にだけ効く。
-        return MISROUTED.format(KIND_REASONS[kind])
-    source = _source_name(meta.get("source", ""))
-    if source in sources and sources[source] == "private":
-        return MISROUTED.format(f"共有の上限が非共有のソース {meta['source']}")
     return ""
 
 
-def declared_private(meta: dict, post: dict, folder: str, sources: dict[str, str]) -> str:
-    """投稿の宣言（ファイルから継ぐ visibility・kind・非共有の取得元/channel/scope/フォルダ）で非共有と
-    決まる理由（なければ ""）。必須欄の検証より先に使い、不完全な投稿でも非共有の宣言を効かせる。
-    読み取りと棚卸しが同じ判定を使う。"""
+def declared_private(meta: dict, post: dict) -> str:
+    """投稿の visibility（ファイルから継ぐ）で非共有と決まる理由（なければ ""）。必須欄の検証より先に使い、
+    不完全な投稿でも非共有の宣言を効かせる。読み取りと棚卸しが同じ判定を使う。"""
     if strictest(post.get("visibility", ""), meta.get("visibility", "")).lower() == "private":
         return "共有の置き場に非共有（visibility: private）の投稿があります。読みません"
-    channel = post.get("channel") or meta.get("channel", "")
-    if reason := forced_private(meta.get("source", ""), channel, meta.get("scope", ""), folder, sources=sources):
-        return MISROUTED.format(reason)
-    # 投稿の種類はファイルの kind を継ぎ、両方あれば厳しい方。共有化には使わない。
-    kind = kind_state(merged_kind(post.get("kind", ""), meta.get("kind", "")), sources)
-    if kind in KIND_REASONS:
-        return MISROUTED.format(KIND_REASONS[kind])
     return ""
 
 
-def _hold_declared(path: Path, out: _FileReader, meta: dict, folder: str, lines) -> None:
+def _hold_declared(path: Path, out: _FileReader, meta: dict, lines) -> None:
     """共有の置き場でファイルごと保留するとき（frontmatter の不正・count の不一致など）も、投稿節で非共有を
     宣言し ID が確定している投稿は、共有側の既存のコピーと派生物を止める対象にする。ID が確定しなければ何もしない。"""
     text = "\n".join(line.rstrip("\r\n") for line in lines if not BAD_TEXT.search(line))
@@ -1326,11 +1072,7 @@ def _hold_declared(path: Path, out: _FileReader, meta: dict, folder: str, lines)
     front, _ = _front_records(meta)
     for heading, fields, _ in _sections(text, audit_comments=True) + comments + [("", record, "") for record in front]:
         post = _normalize(fields)
-        reason = declared_private(meta, post, folder, out.sources)
-        if not reason:
-            # container と channel が競合しても、片方が非共有の場所なら共有版を止める。
-            reason = next((r for channel in fields.get("_comment_channels", [])
-                           if (r := declared_private(meta, {**post, "channel": channel}, folder, out.sources))), "")
+        reason = declared_private(meta, post)
         if not reason:
             continue
         for ident in fields.get("_comment_ids", [post.get("id", "")]):
@@ -1356,12 +1098,12 @@ def _read_posts(path: Path, root: Path, place: str, out: _FileReader, raw_meta: 
             _hold_private(out, {}, stream)
         out.warn("frontmatter", path, "frontmatter がありません")
         if place == "public":
-            _hold_declared(path, out, {}, _folder(path, root), stream)
+            _hold_declared(path, out, {}, stream)
         return
     meta = _normalize(raw_meta)
     out.identify(meta, meta.get("id", ""))
     folder = _folder(path, root)
-    if place == "public" and (reason := misplaced_reason(meta, folder, out.sources)):
+    if place == "public" and (reason := misplaced_reason(meta)):
         _warn_misplaced(path, out, meta, stream, reason)
         return
     if "source" in meta:
@@ -1373,7 +1115,7 @@ def _read_posts(path: Path, root: Path, place: str, out: _FileReader, raw_meta: 
         out.warn(kind, path, reason)
         if place == "public" and ("id" not in meta or "posts" in meta):
             # 1 ファイル 1 投稿の宣言は misplaced_reason で判定済み。複数投稿は投稿節の宣言を見る。
-            _hold_declared(path, out, meta, folder, lines)
+            _hold_declared(path, out, meta, lines)
 
     missing = [key for key in FILE_KEYS if not meta.get(key)]
     if missing:
@@ -1393,7 +1135,7 @@ def _read_posts(path: Path, root: Path, place: str, out: _FileReader, raw_meta: 
         if place == "private":
             _hold_private(out, meta, body.splitlines())
         else:
-            _hold_declared(path, out, meta, folder, body.splitlines())
+            _hold_declared(path, out, meta, body.splitlines())
         raise
     # 取得範囲の存在を記録する。取得の稼働監視は集約側が担う。
     out.ops.append(["scope", [str(root), meta["source"], meta["scope"]]])
@@ -1481,12 +1223,12 @@ def _add(out: _FileReader, path: Path, place: str, base: dict, post: dict, body:
         return
     # ID が確定したら、必須欄の検証より先に共有区分を決める。非共有の宣言と不完全なデータが同時に来ても、
     # 共有側の既存のコピーと派生物を止める対象にする（欠落扱いで素通りさせない）。
-    if place == "public" and (reason := declared_private(base, post, base["folder"], out.sources)):
+    if place == "public" and (reason := declared_private(base, post)):
         out.warn("misplaced", path, reason, where, post_issue=True)
         return
     # 投稿の宣言はファイルの宣言を緩めない（厳しい方を効かせる）。
     # どちらにも宣言がなければ置き場所を継ぐ。宣言済みの非共有・不正値の検査はそのまま。
-    # 共有側でも、取得元の共有上限と過去の非共有台帳はこの後に適用する。
+    # 共有側でも、過去の非共有台帳はこの後に適用する。
     visibility = (strictest(post.get("visibility", ""), base["visibility"]) or place).lower()
     if visibility not in VISIBILITIES:
         invalid("visibility", "visibility は public か private です")
@@ -1525,13 +1267,6 @@ def _add(out: _FileReader, path: Path, place: str, base: dict, post: dict, body:
     channel = post.get("channel") or base["channel"]
     if place == "private":
         visibility = "private"
-    elif out.ceiling(base["source"]) == "private":
-        visibility = "private"   # 共有の上限が未登録のソースは非共有として読む
-        # 注意は取得元ごとに 1 回だけ出す（重ねるときに間引く）。
-        out.ops.append(["unregistered", [base["root"], _source_name(base["source"])], out.warning(
-            "unregistered", path, f"ソース {base['source'][:40]} は共有の上限が未登録のため、非共有として扱います"
-            "（goalie.json の posts.sources で登録できます）", heartbeat_only=True)
-            | {"identity": scoped_key(base["source"], "", "")}])
     identity = scoped_key(base["source"], base["scope"], ident)
     observed = _moment(version) if version else moment
     if not observed:
@@ -1596,18 +1331,17 @@ def connect_cache(path: Path):
     return connection
 
 
-def _cache_stamp(sources):
-    return _hash(json.dumps([_hash(Path(__file__).read_text(encoding="utf-8")), sorted(sources.items()),
-                             sorted(getattr(sources, "kinds", ()))]))
+def _cache_stamp():
+    return _hash(Path(__file__).read_text(encoding="utf-8"))
 
 
 class _Cache:
     """ファイルごとの読み取り結果（_FileReader.record）の控え。
 
     控えは速くするためだけのもの。壊れている・使用中・書けないときは、控えなしで全件を読む。
-    読み取りの規則（この posts.py）か共有の上限が変わったら、全部捨てて読み直す。"""
+    読み取りの規則（この posts.py）が変わったら、全部捨てて読み直す。"""
 
-    def __init__(self, hub: Path, sources: dict[str, str], *, refresh=False):
+    def __init__(self, hub: Path, *, refresh=False):
         self.refresh = refresh
         self.path = _cache_path(hub)
         self.rows: dict[bytes, tuple] = {}
@@ -1615,7 +1349,7 @@ class _Cache:
         self.used: set[bytes] = set()
         self.reset = True
         self.now = time.time()
-        self.stamp = _cache_stamp(sources)
+        self.stamp = _cache_stamp()
         if refresh or not self.path.is_file():
             return
         try:
@@ -1706,18 +1440,15 @@ class _Cache:
 
 
 def read_places(places: dict[str, list[Path]] | None, *, seen_scopes=None, held=None,
-                sources: dict[str, str] | None = None,
-                all_private_declared: bool = False, cache: _Cache | None = None,
+                cache: _Cache | None = None,
                 file_scopes: dict | None = None, compare_record=None) -> tuple[list[dict], list[dict]]:
     """置き場所の集約マークダウンを読み、(項目, 警告) を返す。印は重ねない。
 
-    held には保留した投稿の同一性ごとに共有上限と、判明した場合は版の順位を入れる。
-    sources はソースごとの共有の上限（read_sources）。
-    all_private_declared は明示の {}（すべて非共有と記録済み）で、未登録の注意だけを抑える。
+    held には保留した投稿の同一性ごとに共有区分と、判明した場合は版の順位を入れる。
     cache があれば、変わっていないファイルは開かずに前回の読み取り結果を使う。
     file_scopes は再受理の直接走査で警告の影響範囲を決めるためにだけ使う。
     compare_record は doctor の直接走査で、重ねる前の各ファイルを読み取り専用の控えと照合する。"""
-    out = _Collector(sources, all_private_declared=all_private_declared)
+    out = _Collector()
     for place in PLACES:
         for root in (places or {}).get(place, []):
             root = Path(root)
@@ -1733,7 +1464,7 @@ def read_places(places: dict[str, list[Path]] | None, *, seen_scopes=None, held=
                 if file_scopes is not None:   # 確認付き再受理ではキャッシュを使わない
                     record = None
                 if record is None:
-                    reader = _FileReader(out.sources)
+                    reader = _FileReader()
                     reader.track_scope = file_scopes is not None
                     _read_file(path, root, place, reader)
                     record = reader.record()
@@ -1844,9 +1575,9 @@ WARNING_LABELS = {
     "encoding": "文字コード不正", "frontmatter": "frontmatter 欠落", "fields": "必須項目不足",
     "schema": "未対応の形式", "visibility": "共有区分不正", "misplaced": "非共有の誤配置",
     "count": "投稿数不正", "empty": "投稿なし", "id": "ID 未確定", "deleted": "削除指定不正",
-    "date": "日時不正", "unregistered": "共有上限未登録", "conflict": "同一版の競合",
+    "date": "日時不正", "conflict": "同一版の競合",
     "root": "置き場所不正", "inactive": "集約ファイルなし",
-    "missing": "集約欠落", "stale": "古い版", "sources_unset": "共有する取得元が未登録",
+    "missing": "集約欠落", "stale": "古い版",
 }
 
 
@@ -1925,7 +1656,6 @@ WARNING_ADVICE = {
     "misplaced": "非共有の投稿を共有先から外し、集約先を確認してください。",
     "missing": "集約の同期と取得範囲を確認してください。",
     "root": "集約の置き場所と読み取り権限を確認してください。",
-    "sources_unset": "初期設定で共有する取得元を確認してください。",
 }
 
 
@@ -2003,21 +1733,9 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
         _remove(_cache_path(hub))   # 使うのをやめたら、原文の写しも残さない
         return [], [], set()
     seen_scopes, held = {}, {}
-    block = read_config(hub)
-    sources = read_sources(block)
-    cache = _Cache(hub, sources)
-    items, warnings = read_places(places, seen_scopes=seen_scopes, held=held, sources=sources,
-                                  all_private_declared=sources_state(block) == "empty", cache=cache)
+    cache = _Cache(hub)
+    items, warnings = read_places(places, seen_scopes=seen_scopes, held=held, cache=cache)
     cache.save()
-    if sources_state(block) == "unset":
-        # heartbeat_only は「走査自体は完了した」印（未登録の注意と同じ）。events の complete_scan を壊さず、
-        # 台帳の alerts が解消→再発の世代管理になる。置き場所が無い回は台帳を更新しない（既存の警告と同じ）。
-        warnings.append({
-            "path": str(Path(hub).resolve() / CONFIG), "post": "", "kind": "sources_unset",
-            "identity": "posts.sources", "heartbeat_only": True,
-            "reason": "共有する取得元が未登録のため、すべて非共有として扱います。"
-                      "共有したい取得元は goalie system setup の「Teams・メールの読み込み」で登録してください",
-        })
     # 本文は複製せず、過去に確認した版より古い投稿を欠落と同様に扱う。
     import runner
     path = Path(hub) / ".goalie/discovery/intake-versions.json"
@@ -2093,7 +1811,7 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
             elif (rank <= prior.get("rank", []) and item["deleted"] == prior["rank"][1]
                   and prior.get("hash") == item["content_hash"] and "reaccepted_deletion" not in prior):
                 # 古い日時でも、削除状態・本文・有効属性が受理済みの版と完全一致するなら変更ではない。
-                # 最高到達版と共有上限はそのまま。削除状態を変えた特例は固定版だけ受理する。
+                # 最高到達版と共有区分はそのまま。削除状態を変えた特例は固定版だけ受理する。
                 accepted.append(item)
                 record = _matched_record(prior, item)
             elif rank < prior.get("rank", []) or (rank == prior.get("rank") and current != rank):
@@ -2121,7 +1839,7 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
             derivatives.record_restricted(hub, restricted)
         if _record_warnings(ledger.setdefault("warnings", {}), warnings, places) or changed:
             _atomic_write(path, json.dumps(ledger, ensure_ascii=False).encode())
-    rows = overlay_marks(accepted, load_marks(hub), block.get("me") or [])
+    rows = overlay_marks(accepted, load_marks(hub), read_config(hub).get("me") or [])
     if restricted:
         _restricted(hub, restricted, rows, warnings, private_ids)
     return rows, warnings, private_ids
@@ -2155,10 +1873,8 @@ def _scope_candidates(hub: Path, ledger: dict) -> tuple[dict, set]:
     root_names = {str(root) for root in roots}
     for root in roots:
         _check_scope_path(root)
-    block = read_config(hub)
     seen, file_scopes = {}, {}
-    _, warnings = read_places(places, seen_scopes=seen, sources=read_sources(block),
-                              all_private_declared=sources_state(block) == "empty", file_scopes=file_scopes)
+    _, warnings = read_places(places, seen_scopes=seen, file_scopes=file_scopes)
     # 本文の不備や非共有の誤配置で読めなくても、ヘッダで範囲が分かるファイルは存在とみなす。
     # 範囲不明のファイル・列挙できないフォルダがあるルートは欠落と断定しない。
     blocked_roots = set()
@@ -2355,13 +2071,11 @@ def reconcile_versions(hub: Path, source: str, scope: str | None = None, confirm
             raise ValueError("集約の置き場所が未設定です")
         settings = _read_settings(hub)
         block = read_config(hub)
-        if "intake" in settings or block.keys() - CONFIG_KEYS:
+        if "intake" in settings or unknown_config_keys(block):
             raise ValueError("旧設定または未知の posts 設定があります。先に通常の posts check で確認してください")
         seen_scopes, held, file_scopes = {}, {}, {}
         # キャッシュではなく、今ある集約を毎回直接走査する。
-        items, warnings = read_places(places, seen_scopes=seen_scopes, held=held, sources=read_sources(block),
-                                      all_private_declared=sources_state(block) == "empty",
-                                      file_scopes=file_scopes)
+        items, warnings = read_places(places, seen_scopes=seen_scopes, held=held, file_scopes=file_scopes)
         block_ids, block_scopes, unknown, problems = _reconcile_blockers(
             source, scope, ledger, seen_scopes, held, warnings, file_scopes)
         _print_reconcile_problems(problems, block_ids, block_scopes, unknown)
@@ -2483,18 +2197,11 @@ def reconcile_versions(hub: Path, source: str, scope: str | None = None, confirm
     return 0
 
 
-def _without_meetings(sources: Ceilings) -> Ceilings:
-    """会議の共有設定だけを外した上限。今の設定で共有になる投稿のうち、会議の設定によるものを見分けるために使う。"""
-    strict = Ceilings({name: value for name, value in sources.items() if private_class(name) != "meeting"})
-    strict.kinds = sources.kinds - {"meeting"}
-    return strict
-
-
 def release_posts(hub: Path, confirm: str | None = None, *, source: str | None = None, scope: str | None = None) -> int:
     """以前に非共有と記録された投稿を、人が確認した場合だけ共有に戻す。
 
-    候補は、今の集約と設定では共有になり、版か印の台帳にだけ非共有の記録が残る投稿。source（と scope）を指定すると
-    その取得元の投稿、省略すると会議の投稿（会議の設定を外すと共有にならないもの）に絞る。
+    候補は、今の置き場所と visibility では共有になり、版か印の台帳にだけ非共有の記録が残る投稿。source（と scope）を
+    指定するとその取得元に絞り、省略するとすべての取得元を対象にする。
     今も非共有の写し・宣言がある投稿と、読み取りに異常がある取得範囲は戻さない。作成済みの出来事・提案は変えない。"""
     import posts_mark
     import runner
@@ -2503,7 +2210,6 @@ def release_posts(hub: Path, confirm: str | None = None, *, source: str | None =
         source = _source_name(source)
         if not source:
             raise ValueError("共有に戻す source を指定してください")
-    label = "会議の" if source is None else ""
     path = _scope_ledger_path(hub)
     _check_scope_path(path)
     with posts_mark.LedgerLock(hub), runner.result_export_lock(path.with_suffix(".lock"), blocking=True):
@@ -2515,21 +2221,15 @@ def release_posts(hub: Path, confirm: str | None = None, *, source: str | None =
         if places is None:
             raise ValueError("集約の置き場所が未設定です")
         block = read_config(hub)
-        if "intake" in _read_settings(hub) or block.keys() - CONFIG_KEYS:
+        if "intake" in _read_settings(hub) or unknown_config_keys(block):
             raise ValueError("旧設定または未知の posts 設定があります。先に通常の posts check で確認してください")
-        sources = read_sources(block)
         marks = posts_mark.load_ledger(hub)   # 新旧の印台帳が併存していれば止まる
         seen, held, file_scopes = {}, {}, {}
         # 控えではなく、今ある集約を直接走査する。
-        items, warnings = read_places(places, seen_scopes=seen, held=held, sources=sources, file_scopes=file_scopes)
-        if source is None:
-            strict, _ = read_places(places, sources=_without_meetings(sources))
-            closed = {item["identity"] for item in strict if item["visibility"] == "public"}
+        items, warnings = read_places(places, seen_scopes=seen, held=held, file_scopes=file_scopes)
 
         def wanted(item):
-            if source is None:
-                return item["identity"] not in closed
-            return _source_name(item["source"]) == source and scope in (None, item["scope"])
+            return source in (None, _source_name(item["source"])) and scope in (None, item["scope"])
 
         # ID まで分かった誤配置は held で除外済み。ほかの投稿は止めない。
         warnings = [w for w in warnings if not (w["kind"] == "misplaced" and w["identity"])]
@@ -2573,7 +2273,7 @@ def release_posts(hub: Path, confirm: str | None = None, *, source: str | None =
                                       set().union(*(b[1] for b in blockers.values())), False)
         token = _hash(json.dumps([str(hub.resolve()), "release", source, scope, block, candidates],
                                  ensure_ascii=False, sort_keys=True))
-        print(f"共有に戻せる{label}投稿: {len(candidates)} 件 / 競合・読み取りの異常で保留: {blocked} 件")
+        print(f"共有に戻せる投稿: {len(candidates)} 件 / 競合・読み取りの異常で保留: {blocked} 件")
         if not confirm:
             for name, count in sorted(files.items()):
                 print(f"  {name}: {count} 件")
@@ -2583,7 +2283,7 @@ def release_posts(hub: Path, confirm: str | None = None, *, source: str | None =
                 print("共有してよければ、取得・集約・goalie の定期処理を停止してから"
                       " --confirm-release に確認番号を指定してください。")
             elif not targets:
-                print(f"今の設定で共有になる{label}投稿はありません。posts.sources と posts.kinds を確認してください。")
+                print("今の置き場所と visibility で共有になる投稿はありません。")
             return int(bool(blocked))
         if confirm != token or not candidates:
             raise ValueError("確認番号が一致しないか対象が変わりました。再度確認してください")
@@ -2757,7 +2457,7 @@ def describe_warning(warning: dict) -> str:
 
 # ---------------------------------------------------------------- 書式の棚卸し（読むだけ・集計だけ）
 # 実物の集約マークダウンが想定の書式とどれだけ違うかを、件数・種別・キー名だけで見せる。
-# 題・投稿 ID・書き手・scope・パス・本文は出さない。source は登録済み（posts.sources）か既知の汎用名だけ、
+# 題・投稿 ID・書き手・scope・パス・本文は出さない。source は共有と確認できた分か既知の汎用名だけ、
 # schema_version は読める版だけ出す。未知のキー名と
 # .md 以外の拡張子は共有の置き場の分だけ名前を出し、非共有の置き場の分は区分の件数だけにする。投稿の属性の
 # 未知のキーは、投稿節の属性の並びを終わらせた 1 行だけを数える（空行・本文の行は数えない）。visibility の
@@ -2773,15 +2473,12 @@ SHAPES = {"single": "1ファイル1投稿", "multi": "複数投稿", "no_posts":
           "misplaced": "誤配置（本文は読まない）"}
 INVENTORY_LINE_CHARS = 64 * 1024   # 1 回に読む行の長さの上限（超える行は先頭だけで判定し、残りは読み流す）
 META_KEYS = frozenset({"id", "schema_version", "source", "scope", "channel", "visibility", "kind"})
-# source の名前を出すのは posts.sources に public で登録済みか、この既知の取得元のときだけ。どちらも非共有で
-# 登録したものは除く（「(非共有の取得元)」の件数）。ほかは「(未登録)」の件数。任意の未登録名は出さない。
+# source の名前を出すのは、共有と確認できたファイルか、この既知の取得元のときだけ。ほかは「(その他)」の件数。
 # 旧名 "teams" は既存の集約データ互換のため残す（「今日」の照合は完全一致なので既定には使わない）。
 KNOWN_SOURCES = frozenset({
     "teams", "teams-chat", "teams-channel", "teams-dm", "teams-meeting", "meeting", "mail",
 })
 OTHER_VALUE = "(その他)"
-UNREGISTERED_VALUE = "(未登録)"
-PRIVATE_SOURCE_VALUE = "(非共有の取得元)"
 # 実効的に共有でないファイル（非共有の置き場・共有側の誤配置・共有と確認できないもの）と、投稿節で非共有を
 # 宣言した投稿の未知のキー名、非共有の置き場の拡張子は名前を出さず、この区分の件数だけにする。
 PRIVATE_NAMES = "(非共有・未確認の分・名前は出しません)"
@@ -2826,23 +2523,19 @@ def _schema_label(value) -> str:
     return text if text in SCHEMA_VERSIONS else OTHER_VALUE
 
 
-def _source_label(value, sources: dict[str, str]) -> str:
-    """棚卸しに出す source。共有可（posts.sources に public で登録）か既知の汎用取得元で、かつ
-    非共有で登録していないものだけ正規化した名前を出す。非共有で登録した取得元は「(非共有の取得元)」、
-    それ以外は「(未登録)」（無ければ「(なし)」）。識別子の形でも未登録の名前は出さない（秘密でない保証がない）。"""
+def _source_label(value, shared: bool) -> str:
+    """棚卸しに出す source。共有と確認できたファイルのものか、既知の汎用取得元だけ正規化した名前を出す。
+    それ以外は「(その他)」（無ければ「(なし)」）。識別子の形でも、非共有・未確認の名前は出さない（秘密でない保証がない）。"""
     if not str(value or "").strip():
         return "(なし)"
     name = _source_name(str(value))
-    if sources.get(name) == "private":
-        return PRIVATE_SOURCE_VALUE
-    return _label(name) if sources.get(name) == "public" or name in KNOWN_SOURCES else UNREGISTERED_VALUE
+    return _label(name) if shared or name in KNOWN_SOURCES else OTHER_VALUE
 
 
-def shared_file(meta: dict, sources: dict[str, str]) -> bool:
-    """棚卸しに未知のキー名を出せるか（visibility: public の明示と取得元の public 登録が必要）。
-    誤配置（misplaced_reason）の判定は呼び出し側で先に行う。省略時は投稿を取り込むが、未知のキー名は秘匿する。"""
-    return (meta.get("visibility", "").lower() == "public"
-            and sources.get(_source_name(meta.get("source", ""))) == "public")
+def shared_file(meta: dict) -> bool:
+    """棚卸しに未知のキー名・取得元名を出せるか（visibility: public の明示が必要）。
+    誤配置（misplaced_reason）の判定は呼び出し側で先に行う。省略時は投稿を取り込むが、名前は秘匿する。"""
+    return meta.get("visibility", "").lower() == "public"
 
 
 def _name_label(name: str, shared: bool) -> str:
@@ -2884,7 +2577,7 @@ def _finish_run(run: dict, local: dict) -> int:
     return 1
 
 
-def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict[str, str]) -> int:
+def _inventory_stream(lines, place: str, local: dict) -> int:
     """行の並びから 1 ファイルを集計し、投稿の数を返す。集計は local に貯め、読み切れたときだけ呼び出し側が反映する。"""
     from collections import Counter
     first = next(lines, None)
@@ -2920,8 +2613,8 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
         local["shapes"][SHAPES["unclosed"]] += 1
         return 0
     meta = _normalize(fields)
-    misplaced = place == "public" and bool(misplaced_reason(meta, folder, sources))
-    shared = place == "public" and not misplaced and shared_file(meta, sources)
+    misplaced = place == "public" and bool(misplaced_reason(meta))
+    shared = place == "public" and not misplaced and shared_file(meta)
     for key, count in keys.items():
         if count > 1:
             local["duplicates"][_label(key) if key in KNOWN_FRONT_KEYS else _name_label(key, shared)] += 1
@@ -2929,7 +2622,7 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
     for name, count in unknown.items():
         local["unknown_front"][_name_label(name, shared)] += count
     local["schema"][_schema_label(meta.get("schema_version"))] += 1
-    local["sources"][_source_label(meta.get("source"), sources)] += 1
+    local["sources"][_source_label(meta.get("source"), shared)] += 1
     if misplaced:
         # 読み取りと同じく、共有区分が非共有と分かったファイルの本文（節・属性・投稿）は解析しない。
         local["shapes"][SHAPES["misplaced"]] += 1
@@ -2960,7 +2653,7 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
             # 「key: value の形の行」1 つだけ。空行・本文に入った後の行は数えない（本文の語をキー名として出さない）。
             # 投稿節で非共有を宣言した投稿（visibility: private）のキー名も出さない。
             if run["section"] and (generic := GENERIC_ATTRIBUTE.match(line)):
-                post_shared = shared and not declared_private(meta, _normalize(run["fields"]), folder, sources)
+                post_shared = shared and not declared_private(meta, _normalize(run["fields"]))
                 run["unknown"][_name_label(generic[1], post_shared)] += 1
             sections += _finish_run(run, local)
             run = None
@@ -2983,7 +2676,7 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
     return sections
 
 
-def _inventory_file(path: Path, root: Path, place: str, report: dict, sources: dict[str, str]) -> int:
+def _inventory_file(path: Path, place: str, report: dict) -> int:
     """1 ファイルを行単位で読みながら集計し、読み取れた投稿の数を返す（ファイル全体をメモリに載せない）。
 
     途中で読めない（UTF-8 でない・NUL を含む）と分かったファイルは、BOM・CRLF のほかは何も数えない。"""
@@ -2998,7 +2691,7 @@ def _inventory_file(path: Path, root: Path, place: str, report: dict, sources: d
             handle.seek(0)
             stream = io.TextIOWrapper(handle, encoding="utf-8-sig", newline="\n")
             lines = _stream_lines(stream, seen)
-            posts = _inventory_stream(lines, _folder(path, root), place, local, sources)
+            posts = _inventory_stream(lines, place, local)
             for _ in lines:   # 解析しない残りも、改行と文字コードだけは確かめる
                 pass
     except (OSError, UnicodeError):
@@ -3011,11 +2704,10 @@ def _inventory_file(path: Path, root: Path, place: str, report: dict, sources: d
     return posts
 
 
-def inventory_places(places: dict[str, list[Path]] | None, sources: dict[str, str] | None = None) -> dict:
+def inventory_places(places: dict[str, list[Path]] | None) -> dict:
     """置き場所の書式を集計する（読むだけ）。置き場所は「共有1」「非共有1」のような番号で示し、パスは持たない。
 
-    sources は read_sources の共有の上限。共有の置き場の誤配置ファイル（misplaced_reason）は本文を解析しない。"""
-    sources = sources or {}
+    共有の置き場の誤配置ファイル（misplaced_reason）は本文を解析しない。"""
     report = _new_inventory()
     for place in PLACES:
         for number, root in enumerate((places or {}).get(place, []), 1):
@@ -3031,7 +2723,7 @@ def inventory_places(places: dict[str, list[Path]] | None, sources: dict[str, st
                     report["other"][_name_label(_extension(path.name), place == "public")] += 1
                     continue
                 row["files"] += 1
-                row["posts"] += _inventory_file(path, root, place, report, sources)
+                row["posts"] += _inventory_file(path, place, report)
             if errors:
                 row["state"] = "一部を走査できない"
             report["files"] += row["files"]
@@ -3042,14 +2734,14 @@ def inventory_places(places: dict[str, list[Path]] | None, sources: dict[str, st
 def inventory(hub: Path) -> dict | None:
     """ハブの置き場所の棚卸し。置き場所が設定されていなければ None（設定の誤りは ValueError）。"""
     places = read_roots(hub)
-    return None if places is None else inventory_places(places, read_sources(read_config(hub)))
+    return None if places is None else inventory_places(places)
 
 
 def unknown_config_keys(block) -> list[str]:
     """goalie.json の posts で読まないキーの名前（旧設定の archive_shared・teams・wiki などを含む）。"""
     if not isinstance(block, dict):
         return []
-    return sorted(_label(key) for key in block.keys() - CONFIG_KEYS)
+    return sorted(_label(key) for key in block.keys() - CONFIG_KEYS - RETIRED_KEYS)
 
 
 def _tally(counter) -> str:
@@ -3120,11 +2812,8 @@ def refresh_cache(hub: Path) -> int:
     if not places:
         raise ValueError("集約の置き場所が未設定です")
     _check_scope_path(_cache_path(hub))
-    block = read_config(hub)
-    sources = read_sources(block)
-    cache = _Cache(hub, sources, refresh=True)
-    _, warnings = read_places(places, sources=sources, all_private_declared=sources_state(block) == "empty",
-                              cache=cache)
+    cache = _Cache(hub, refresh=True)
+    _, warnings = read_places(places, cache=cache)
     if any(w["kind"] == "root" for w in warnings):
         print("集約を走査できない置き場所があります。キャッシュは更新していません。")
         return 1
@@ -3171,56 +2860,6 @@ def _passed_private(hub: Path) -> str:
     return "不明"
 
 
-def _kind_narrowed_ids(hub: Path) -> tuple[set[str] | None, bool]:
-    """共有の置き場で kind により狭まる投稿 ID。読めなければ (None, False)。走査は読むだけ。"""
-    try:
-        places = read_roots(hub)
-        block = read_config(hub)
-        sources = read_sources(block)
-    except (OSError, ValueError, TypeError):
-        return None, False
-    if not places:
-        return set(), True
-    try:
-        items, warnings = read_places(places, sources=sources,
-                                      all_private_declared=sources_state(block) == "empty")
-    except (OSError, ValueError, TypeError, RecursionError):
-        return None, False
-    if any(warning.get("kind") in ("root", "encoding") for warning in warnings):
-        complete = False
-    else:
-        complete = True
-    narrowed = {warning["identity"] for warning in warnings
-                if warning.get("kind") == "misplaced" and warning.get("identity")
-                and any(reason in str(warning.get("reason") or "") for reason in KIND_REASONS.values())}
-    for item in items:
-        if kind_state(item.get("kind", ""), sources) in KIND_REASONS and item.get("identity"):
-            narrowed.add(item["identity"])
-    return narrowed, complete
-
-
-def _shared_by_kind(hub: Path) -> str:
-    """kind で狭める投稿が、版台帳で共有として残っているか。投稿単位の kind も見る。復元できなければ不明。"""
-    ledger = _read_json(Path(hub) / ".goalie/discovery/intake-versions.json")
-    if ledger is False:
-        return "不明"
-    versions = ledger.get("versions") if isinstance(ledger, dict) else None
-    if ledger is not None and not isinstance(versions, dict):
-        return "不明"
-    narrowed, complete = _kind_narrowed_ids(hub)
-    if narrowed is None or not complete:
-        if isinstance(versions, dict) and narrowed:
-            if any(isinstance(versions.get(key), dict) and versions[key].get("visibility") == "public"
-                   for key in narrowed):
-                return "あり"
-        return "不明"
-    if not isinstance(versions, dict):
-        return "不明"
-    if any(isinstance(versions.get(key), dict) and versions[key].get("visibility") == "public" for key in narrowed):
-        return "あり"
-    return "不明"
-
-
 def _deleted_records(hub: Path) -> str:
     """削除の実績。段の成功は対象なしでも起きるため、削除件数の記録が無い現状では常に不明。"""
     import layout
@@ -3240,13 +2879,13 @@ def _deleted_records(hub: Path) -> str:
 
 
 def defaults_doctor_line(hub: Path) -> str:
-    """未設定・未移行と、#1543 後の渡し・共有化・削除の実績を 1 行で返す。設定は書かない。"""
+    """未設定・未移行と、#1543 後の渡し・削除の実績を 1 行で返す。設定は書かない。"""
     hub = Path(hub)
     try:
         data = _read_settings(hub)
         block = config_block(data)
     except (OSError, ValueError, TypeError):
-        return "警告 既定の移行 — 設定を読めません。渡し=不明、共有化=不明、削除=不明"
+        return "警告 既定の移行 — 設定を読めません。渡し=不明、削除=不明"
     if "allow_private_copilot" not in block:
         copilot = "未設定（渡さない）"
     elif allow_private(block):
@@ -3265,7 +2904,7 @@ def defaults_doctor_line(hub: Path) -> str:
     unset = "allow_private_copilot" not in block or "enabled" not in retention
     days = retention.get("days") if isinstance(retention.get("days"), int) else 90
     line = (f"既定の移行：非共有のCopilot渡しは{copilot}、{days}日削除は{prune}。"
-            f"#1543後の実績：渡し={_passed_private(hub)}、共有化={_shared_by_kind(hub)}、削除={_deleted_records(hub)}")
+            f"#1543後の実績：渡し={_passed_private(hub)}、削除={_deleted_records(hub)}")
     today = data.get("today_pilot")
     if not allow_private(block) and isinstance(today, dict) and today.get("enabled") is True:
         line += "。非共有を渡さないため、「今日」に非共有の問い・おすすめは作られません"
@@ -3282,10 +2921,10 @@ def item_sources(items: list[dict]) -> set[str]:
 
 
 def today_sources_unmatched(hub: Path, today=None, *, known: set[str] | None = None) -> bool:
-    """「今日」の取得元が、登録済み posts.sources とも実在の source とも一つも重ならない。
+    """「今日」の取得元が、実在の source と一つも重ならない。
 
-    旧名 "teams" が残り、登録・実在には Teams の実名しか無いときも、ほかの取得元の一致にかかわらず不一致とする。
-    known は読み取り済みの実在の source。無ければ、登録だけで決まらないときに限り集約を全件読む。
+    旧名 "teams" が残り、実在には Teams の実名しか無いときも、ほかの取得元の一致にかかわらず不一致とする。
+    known は読み取り済みの実在の source。無ければ集約を全件読む。
     名前は返さない。today_pilot.sources への追加は共有の許可ではない。
     """
     data = _read_settings(hub)
@@ -3298,21 +2937,14 @@ def today_sources_unmatched(hub: Path, today=None, *, known: set[str] | None = N
         return False
     wanted = set(allowed)
     try:
-        block = config_block(data)
-        registered = read_sources(block)
-        # 旧名が登録に無ければ、実在するかを見るまで決められない。
-        old_name = OLD_TEAMS_SOURCE in wanted and OLD_TEAMS_SOURCE not in registered
-        if not old_name and not wanted.isdisjoint(registered):
-            return False
         if known is None:
             places = read_roots(hub)
-            items = read_places(places, sources=registered,
-                                all_private_declared=sources_state(block) == "empty")[0] if places else []
+            items = read_places(places)[0] if places else []
             known = item_sources(items)
     except (OSError, ValueError, TypeError, RecursionError):
         return False
-    names = known | set(registered)
-    if old_name and OLD_TEAMS_SOURCE not in names and not TEAMS_SOURCES.isdisjoint(names):
+    names = known
+    if OLD_TEAMS_SOURCE in wanted and OLD_TEAMS_SOURCE not in names and not TEAMS_SOURCES.isdisjoint(names):
         return True
     return bool(names) and wanted.isdisjoint(names)
 
@@ -3320,7 +2952,7 @@ def today_sources_unmatched(hub: Path, today=None, *, known: set[str] | None = N
 def today_sources_doctor_line(hub: Path, *, known: set[str] | None = None) -> str | None:
     """不一致なら 1 行。取得元の名前は出さない。合否には数えない。"""
     if today_sources_unmatched(hub, known=known):
-        return ("警告 「今日」の取得元が、共有区分の登録および実在する取得元と一致しません。"
+        return ("警告 「今日」の取得元が、実在する取得元と一致しません。"
                 "投稿が「今日」に載らないことがあります。today_pilot.sources を集約の source 名に合わせてください"
                 "（追加しても共有の許可にはなりません）")
     return None
@@ -3341,19 +2973,19 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--reconcile-older", action="store_true", help="外で再生成した現在の古い版も確認候補に含める（最高到達版は維持）")
     check.add_argument("--reconcile-deletion", action="store_true", help="例外: 削除状態の変更も再受理候補に含める（--reconcile-older 必須）")
     check.add_argument("--confirm-reconcile", help="再受理候補の確認番号を指定して適用する")
-    check.add_argument("--release-meetings", action="store_true",
-                       help="会議を共有にする設定の前に非共有と記録した会議の投稿を、共有に戻す候補を確認する（既定は確認のみ）")
-    check.add_argument("--release-source", help="指定した取得元の、以前に非共有と記録した投稿を共有に戻す候補を確認する（既定は確認のみ）")
+    check.add_argument("--release-all", action="store_true",
+                       help="以前に非共有と記録した投稿を、すべての取得元から共有に戻す候補として確認する（既定は確認のみ）")
+    check.add_argument("--release-source", help="共有に戻す候補を、指定した取得元だけに絞って確認する（既定は確認のみ）")
     check.add_argument("--release-scope", help="共有に戻す候補を指定 scope に限定する（--release-source と併用）")
     check.add_argument("--confirm-release", help="共有に戻す候補の確認番号を指定して適用する")
     for command in (listing, check):
         command.add_argument("--dir", required=True, help="ハブのフォルダ")
     args = parser.parse_args(argv)
     try:
-        if args.command == "check" and (args.release_meetings or args.release_source is not None
+        if args.command == "check" and (args.release_all or args.release_source is not None
                                         or args.release_scope is not None or args.confirm_release is not None):
-            if args.release_meetings == (args.release_source is not None):
-                parser.error("--release-meetings か --release-source のどちらか一方を指定してください")
+            if args.release_all == (args.release_source is not None):
+                parser.error("--release-all か --release-source のどちらか一方を指定してください")
             if args.release_scope is not None and args.release_source is None:
                 parser.error("--release-scope は --release-source と一緒に指定してください")
             if (args.refresh_cache or args.summary or args.reconcile_source is not None
@@ -3409,7 +3041,7 @@ def main(argv: list[str] | None = None) -> int:
             shown = [w for w in warnings if id(w) not in omitted]
         for warning in shown:
             print(warning["warning_id"], describe_warning(warning))
-        unknown = read_config(Path(args.dir)).keys() - CONFIG_KEYS
+        unknown = unknown_config_keys(read_config(Path(args.dir)))
         for key in sorted(unknown):
             print(f"goalie.json の posts に未知のキーがあります: {key!r}")
         # 警告だけを確認したいときは二度目の全ファイル走査も行わない。

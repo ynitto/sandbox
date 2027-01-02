@@ -130,36 +130,29 @@ class PersonalOpsTest(unittest.TestCase):
         path.write_text(json.dumps({"posts": posts}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return path
 
-    def test_doctor_reports_unset_sources_without_changing_files(self):
+    def test_doctor_reports_retired_sources_without_changing_files(self):
         path = self.write_intake({"public": [], "private": []})
         before = path.read_bytes()
         code, output = self.cli("system", "doctor", "--dir", self.hub)
-        self.assertIn("警告 共有する取得元：未登録", output)
-        self.assertIn("goalie system setup を対話で開いて保存を確定", output)
+        self.assertNotIn("共有の登録", output)
         self.assertIn("既定の移行：", output)
         self.assertIn("未設定（渡さない）", output)
         self.assertIn("未設定（消さない）", output)
         self.assertEqual(path.read_bytes(), before)
-        self.assertNotEqual(code, 0)   # ほかの未設定項目で不合格。未登録そのものは合否に数えない
 
-        path = self.write_intake({"sources": {}})
-        before = path.read_bytes()
-        _, output = self.cli("system", "doctor", "--dir", self.hub)
-        self.assertIn("共有する取得元：登録なし（すべて非共有として記録済み。共有の置き場の投稿も非共有で処理します）", output)
-        self.assertNotIn("共有する取得元：未登録", output)
-        self.assertEqual(path.read_bytes(), before)
-
-        path = self.write_intake({"sources": ["teams"]})
-        before = path.read_bytes()
-        code, output = self.cli("system", "doctor", "--dir", self.hub)
-        self.assertEqual(code, 1)
-        self.assertIn("警告 共有する取得元：登録エラー", output)
-        self.assertEqual(path.read_bytes(), before)
+        for block in ({"sources": {}}, {"sources": ["teams"]}, {"kinds": {"meeting": "public"}}):
+            path = self.write_intake(block)
+            before = path.read_bytes()
+            retired_code, output = self.cli("system", "doctor", "--dir", self.hub)
+            self.assertEqual(retired_code, code)   # 残っていても合否は変えない
+            self.assertIn("共有の登録（posts の sources・kinds）は廃止しました", output)
+            self.assertNotIn("読まれないキー", output)
+            self.assertEqual(path.read_bytes(), before)
 
         path.write_text("{", encoding="utf-8")
         code, output = self.cli("system", "doctor", "--dir", self.hub)
         self.assertEqual(code, 1)
-        self.assertIn("警告 共有する取得元 — 設定を読めません", output)
+        self.assertIn("警告 集約マークダウン — 設定を読めません", output)
         self.assertEqual(path.read_text(encoding="utf-8"), "{")
 
     def test_doctor_warns_when_today_sources_match_nothing(self):
@@ -178,7 +171,7 @@ class PersonalOpsTest(unittest.TestCase):
         os.utime(hidden, (time.time() - 60,) * 2)
         before = path.read_bytes()
         _, output = self.cli("system", "doctor", "--dir", self.hub)
-        self.assertIn("「今日」の取得元が、共有区分の登録および実在する取得元と一致しません", output)
+        self.assertIn("「今日」の取得元が、実在する取得元と一致しません", output)
         self.assertIn("追加しても共有の許可にはなりません", output)
         self.assertNotIn("secret-src", output)
         self.assertEqual(path.read_bytes(), before)
@@ -191,7 +184,7 @@ class PersonalOpsTest(unittest.TestCase):
         os.utime(mail, (time.time() - 60,) * 2)
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         _, matched = self.cli("system", "doctor", "--dir", self.hub)
-        self.assertNotIn("「今日」の取得元が、共有区分の登録および実在する取得元と一致しません", matched)
+        self.assertNotIn("「今日」の取得元が、実在する取得元と一致しません", matched)
 
     def test_doctor_shows_unknown_keys_inventory_and_curate_hold_without_changing_result(self):
         import knowledge_curate as kc
@@ -219,7 +212,7 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertEqual(code, baseline)
         self.assertEqual(path.read_bytes(), before)   # 表示だけで設定は書き換えない
         self.assertIn("警告 集約マークダウンの読み込み設定に読まれないキーがあります（archive_shared、wiki）", output)
-        self.assertIn("共有の範囲は広がりません", output)
+        self.assertIn("共有かどうかは置き場所と visibility で決まります", output)
         line = next(text for text in output.splitlines() if "集約マークダウンの棚卸し" in text)
         self.assertIn("ファイル 1 件・投稿 1 件・未知のキー 1 種・.md 以外 1 件", line)
         self.assertIn(f"警告 ナレッジの整理 — 反映を保留しています（{kc.HOLD_LABELS['journal']}", output)
@@ -249,7 +242,6 @@ class PersonalOpsTest(unittest.TestCase):
         with patch.object(personal_ops.shutil, "which", side_effect=lambda name: sys.executable if name == "dagu" else which(name)):
             code, output = self.cli("system", "doctor", "--dir", self.hub)
             self.assertEqual(code, 0, output)
-            self.assertIn("警告 共有する取得元：未登録", output)
             self.assertIn("正常 不可視指示", output)
             self.assertIn("正常 outbox秘密情報", output)
             self.assertIn("正常 作法フック", output)

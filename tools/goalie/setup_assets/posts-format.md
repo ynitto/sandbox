@@ -9,7 +9,7 @@
 | schema_version | 必須、1 |
 | source, scope | 必須、空でない文字列。取得元と ID の名前空間 |
 | updated_at | 任意。タイムゾーン付き ISO 8601、版の日時の既定値。省略・経過時間だけでは警告しない。0 件時も省略可 |
-| visibility | public / private。省略可。置き場所・共有上限・強制非共有に従う |
+| visibility | public / private。省略可。省略時は置き場所に従う |
 | thread_id, channel, title, observed_at | 任意。投稿の既定属性・版の日時として読む |
 | count | 投稿数。あれば投稿境界と照合する。JSONコメント・配列形式では省略可（0 件時は count: 0 または posts: []）。旧属性行形式の複数投稿は必須 |
 
@@ -114,8 +114,8 @@ count: 0
 ## 共有の境界
 
 - 外の集約側が共有・非共有を別フォルダに振り分ける。非共有原文は Git・共有同期・検索索引の外に置く。迷ったら非共有。visibility は明示を推奨するが省略可。
-- Goalie の `posts.sources` の public 登録が共有の上限。未登録は非共有。ファイル・投稿の区分が異なる場合は厳しい方、非共有置き場は常に非共有。
-- `teams-chat`・`teams-dm` のソース、Teams のチャット・DM の位置（scope/channel/フォルダ）は常に非共有。会議は既定で非共有で、`teams-meeting`・`meeting` のソースは `posts.sources`、`kind: meeting` と Teams の会議の位置は `posts.kinds` の `meeting` を `public` にしたときだけ共有になりうる。過去の非共有記録は自動的に共有へ戻さない。種類（kind）の `dm`、`posts.kinds` で共有にしていない `meeting` と未知の値は非共有に狭める。既知の共有の種類は、種類だけでは共有にしない。
+- 共有か非共有かは置き場所と visibility だけで決まる。共有の置き場は共有、非共有の置き場は常に非共有。ファイル・投稿の visibility が異なる場合は厳しい方。共有の置き場の `visibility: private` は読まずに警告する。
+- 取得元（source）・channel・scope・フォルダ名・種類（kind）では判定しない。チャット・DM・会議も共有の置き場に書けば共有になるので、共有しないものは必ず非共有の置き場に書き出す。過去の非共有記録は自動的に共有へ戻さない。
 - 書き出す前に振り分けを検査する。共有側に非共有が混入した回は失敗にする。非共有の投稿は `posts.allow_private_copilot: true` のときだけモデルへ渡す（未設定は渡さない）。
 - 原文の保存形式と要約生成は集約側の責務。Goalie は読んだ原文と既存属性を使用する。
 
