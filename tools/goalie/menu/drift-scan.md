@@ -1,11 +1,11 @@
 ## 目的
 
-doc-drift-detector と codd-gate の検査結果を整理し、乖離の一覧と対応優先度の下書きを作る。
+doc-drift-detector などの検査結果を整理し、乖離の一覧と対応優先度の下書きを作る。
 
 ## 入力
 
 - `doc_drift_results`（doc-drift-detector の結果ファイル）＝ `{{doc_drift_results}}`
-- `codd_gate_results`（codd-gate の結果ファイル）＝ `{{codd_gate_results}}`
+- `codd_gate_results`（任意。codd-gate の結果ファイル）＝ `{{codd_gate_results|指定なし}}`
 - `output`（作業フォルダからの成果物パス）＝ `{{output|drift-scan-draft.md}}`
 
 ## 期待成果物
