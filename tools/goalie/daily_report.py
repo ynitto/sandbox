@@ -52,7 +52,8 @@ def prune(base: Path, today: dt.date) -> None:
             path.unlink(missing_ok=True)
 
 
-def _put(base: Path, day: dt.date, text: str) -> None:
+def _put(base: Path, day: dt.date, text: str) -> bool:
+    """所有印が一致せず書き込みを見送った場合だけ False を返す。"""
     folder = base / FOLDER
     if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
         raise ValueError("reports にリンクは使えません")
@@ -63,12 +64,13 @@ def _put(base: Path, day: dt.date, text: str) -> None:
     header = MARKER + f"<!-- {hashlib.sha256(data).hexdigest()} -->\n".encode()
     if path.exists():
         if not _owned(path):
-            return
+            return False
         if text != RETRACTED:
             with path.open("rb", buffering=0) as stream:
                 if stream.read(len(header)) == header:
-                    return
+                    return True
     posts._atomic_write(path, header + data)
+    return True
 
 
 def reconcile(base: Path, state: dict, scanned: dict, today: dt.date, reveal: bool) -> None:
@@ -85,8 +87,13 @@ def reconcile(base: Path, state: dict, scanned: dict, today: dt.date, reveal: bo
         )
         try:
             if restricted:
-                if _owned(path_of(base, day)):
-                    _put(base, day, RETRACTED)
+                path = path_of(base, day)
+                if path.is_symlink() or path.parent.is_symlink() or (
+                    path.exists() and not _put(base, day, RETRACTED)
+                ):
+                    print(f"vault: {key} のレポートの所有印を確認できず、取り下げを保留しました。"
+                          "手元で確認してください。", file=sys.stderr)
+                    continue
                 del reports[key]
             elif day < today - dt.timedelta(days=KEEP_DAYS):
                 del reports[key]

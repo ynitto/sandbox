@@ -1,5 +1,6 @@
 """デイリーレポートの生成・件数照合・標本・保持・非共有・削除耐性。"""
 import datetime as dt
+import io
 import os
 import unittest
 from unittest import mock
@@ -175,6 +176,28 @@ class DailyReportTests(unittest.TestCase):
         daily_report.failed(case.base, cards.NOW)
         for path in paths:
             self.assertEqual(path.read_bytes(), b"personal")
+
+    def test_retraction_retries_after_marker_is_restored(self):
+        case = self.scene()
+        case.set_private_vault(True)
+        case.sync()
+        day = cards.NOW.date()
+        path = daily_report.path_of(case.base, day)
+        original = path.read_bytes()
+        row = event_list.load(case.ws)["daily_reports"][day.isoformat()]
+        path.write_bytes(b"personal")
+        case.set_private_vault(False)
+        tomorrow = cards.NOW + dt.timedelta(days=1)
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as warning:
+            case.sync(tomorrow)
+        self.assertEqual(path.read_bytes(), b"personal")
+        self.assertEqual(event_list.load(case.ws)["daily_reports"][day.isoformat()], row)
+        self.assertIn("手元で確認", warning.getvalue())
+
+        path.write_bytes(original)
+        case.sync(tomorrow)
+        self.assertTrue(self.report(case).endswith(daily_report.RETRACTED))
+        self.assertNotIn(day.isoformat(), event_list.load(case.ws)["daily_reports"])
 
     def test_retract_past_sample_on_private_or_deleted(self):
         for attrs in ({"visibility": "private"}, {"deleted": True}):
