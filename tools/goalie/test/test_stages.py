@@ -334,6 +334,8 @@ class SlowStageTests(unittest.TestCase):
         self.assertEqual(rules, {
             "marking": {"every_min": 5},
             "event_triage": {"every_min": 15},
+            "knowledge_digest": {"every_min": 15},
+            "knowledge_pages": {"every_min": 15},
             "knowledge_curate": stages.curate_rule(self.ws, config, now),
             "knowledge_curate_audit": {"every_min": 15, "max_every_min": 15, "reason": "共有境界の監査の"},
             "harvest": {"at": ["06:00", "13:00", "20:00"], "grace_hours": 6},
@@ -348,12 +350,16 @@ class SlowStageTests(unittest.TestCase):
                     self.configure(**config, schedule={key: bad})
                     with patch.object(stages, "call", return_value=0):
                         for minute in range(len(rules) - 1):
-                            self.assertEqual(self.quiet(stages.batch, self.ws, goalie,
-                                                       now + dt.timedelta(minutes=minute)), 0)
+                            tick = now + dt.timedelta(minutes=minute)
+                            with patch.object(stages, "now_iso", return_value=tick.isoformat()):
+                                self.assertEqual(self.quiet(stages.batch, self.ws, goalie, tick), 0)
                     rows = stages.load(self.ws, stages.BATCH)["stages"]
                     self.assertTrue(rows[key]["reason"].startswith("設定不正:"))
+                    invalid = {key}
+                    if key == "event_triage":
+                        invalid.update(("knowledge_digest", "knowledge_pages"))
                     for name in rules:
-                        self.assertEqual(rows[name]["state"], stages.FAILED if name == key else stages.OK)
+                        self.assertEqual(rows[name]["state"], stages.FAILED if name in invalid else stages.OK)
 
     def test_batch_runs_one_due_stage_and_records_it(self):
         self.configure(harvest={}, schedule={"harvest": {"every_min": 60}})
@@ -536,7 +542,7 @@ class SlowStageTests(unittest.TestCase):
         start, end = self.history_lines()
         run_id = stages.load(self.ws, stages.BATCH)["stages"]["harvest"]["run_id"]
         self.assertEqual(start, {"run_id": run_id, "stage": "harvest", "event": "start",
-                                 "at": now.isoformat(timespec="seconds")})
+                                 "at": now.isoformat(timespec="seconds"), "waited_sec": None})
         self.assertEqual({k: end[k] for k in ("run_id", "stage", "event", "state", "reason_code")},
                          {"run_id": run_id, "stage": "harvest", "event": "end", "state": "成功", "reason_code": "ok"})
         self.assertIsInstance(end["seconds"], float)
@@ -651,7 +657,7 @@ class SlowStageTests(unittest.TestCase):
         lines = self.history_lines()
         self.assertEqual({line["reason_code"] for line in lines if line["event"] == "end"},
                          {"failed", "config_error"})
-        allowed = {"run_id", "stage", "event", "at", "state", "seconds", "reason_code"}
+        allowed = {"run_id", "stage", "event", "at", "waited_sec", "state", "seconds", "reason_code"}
         for line in lines:
             self.assertLessEqual(set(line), allowed)
             if "reason_code" in line:
@@ -790,19 +796,20 @@ class SlowStageTests(unittest.TestCase):
         self.events()
         self.configure(posts={"me": ["にっと"]}, event_triage={"max_per_day": 50}, intake_cleanup={"days": 14})
         specs = {key: (commands, rule) for key, _name, commands, rule in self.configured_stages(self.ws, stages.read_config(self.ws))}
-        self.assertEqual(set(specs), {"event_triage"})   # 旧の片付けの設定は読まない
-        (triage, digest, pages), rule = specs["event_triage"]
+        self.assertEqual(set(specs), {"event_triage", "knowledge_digest", "knowledge_pages"})   # 旧の片付けの設定は読まない
+        (triage,), rule = specs["event_triage"]
+        (digest,), _ = specs["knowledge_digest"]
+        (pages,), _ = specs["knowledge_pages"]
         self.assertEqual(rule, {"every_min": 15})
         self.assertEqual(triage[:4], ["event_triage", "--dir", str(self.ws), "run"])
         self.assertIn("にっと", triage)
         self.assertEqual(triage[-2:], ["--max-per-day", "50"])
         self.assertIn("event_triage", stages.ALLOWED)
-        # ナレッジのまとめは新しい段にせず、振り分けと同じ回の 2 つ目のコマンドにする
         self.assertEqual(digest, ["goalie", "knowledge", "digest", "--dir", str(self.ws)])
         self.assertEqual(pages, ["goalie", "knowledge", "pages", "--dir", str(self.ws)])
         self.assertNotIn("knowledge_digest", stages.ALLOWED)
 
-    def test_digest_switches_in_one_slot(self):
+    def test_digest_switches(self):
         for listing in (True, False):
             self.events(listing)
             for events in (True, False):
@@ -814,18 +821,158 @@ class SlowStageTests(unittest.TestCase):
                         triage = listing and events
                         expected = ["event_triage"] if triage else []
                         if digest is True or (digest is None and triage):
-                            expected += ["goalie"] * (1 + triage)   # 再編は AI を使うので、振り分けが止まっていれば動かさない
-                        self.assertEqual(len(specs), int(bool(expected)))
-                        if specs:
-                            self.assertEqual([cmd[0] for cmd in specs[0][2]], expected)
-                            self.assertEqual(specs[0][3], {"every_min": 15})
+                            expected.append("knowledge_digest")
+                            if triage:
+                                expected.append("knowledge_pages")
+                        self.assertEqual([spec[0] for spec in specs], expected)
+                        for spec in specs:
+                            self.assertEqual(spec[3], {"every_min": 15})
+
+    def test_independent_knowledge_rules_without_triage(self):
+        self.events(False)
+        rules = {"event_triage": {"at": "10:00"}}
+        config = dict(schedule=rules, knowledge_digest={"enabled": True}, knowledge_pages={"enabled": True},
+                      knowledge_curate={"enabled": False})
+        def schedules():
+            return {key: rule for key, _, _, rule in self.configured_stages(self.ws, config)}
+        self.assertEqual(schedules(), {"knowledge_digest": rules["event_triage"], "knowledge_pages": rules["event_triage"]})
+        rules.update(knowledge_digest={"every_min": 7}, knowledge_pages={"at": "11:00"})
+        self.assertEqual(schedules(), {k: rules[k] for k in ("knowledge_digest", "knowledge_pages")})
+
+    def test_split_interval_first_due_and_no_overwrite(self):
+        self.events()
+        self.configure(event_triage={})
+        now = dt.datetime(2026, 12, 20, 9, tzinfo=dt.timezone.utc)
+        old = {"ended_at": (now - dt.timedelta(minutes=15)).isoformat()}
+        stages.save(self.ws, {"version": 1, "last_kind": "event_triage", "stages": {"event_triage": old}}, stages.BATCH)
+        with patch.object(stages, "call", return_value=0), patch.object(stages, "now_iso", return_value=now.isoformat()):
+            self.batch(now)
+            self.batch(now + dt.timedelta(minutes=1))
+        self.assertEqual([line["stage"] for line in self.history_lines() if line["event"] == "start"],
+                         ["event_triage", "knowledge_digest"])
+        self.assertEqual(stages.load(self.ws, stages.BATCH)["stages"]["knowledge_pages"]["ended_at"], old["ended_at"])
+
+    def test_split_interval_prioritizes_triage_without_starving_digest(self):
+        self.events()
+        self.configure(event_triage={}, knowledge_pages={"enabled": False},
+                       schedule={"event_triage": {"every_min": 1}, "knowledge_digest": {"every_min": 60}})
+        now = dt.datetime(2026, 12, 20, 9, tzinfo=dt.timezone.utc)
+        rows = {"event_triage": {"ended_at": now.replace(hour=8, minute=59).isoformat()},
+                "knowledge_digest": {"ended_at": now.replace(hour=7).isoformat(),
+                                     "next_at": now.replace(hour=8).isoformat()}}
+        stages.save(self.ws, {"version": 1, "stages": rows}, stages.BATCH)
+        for tick in (now, now + dt.timedelta(minutes=1)):
+            with patch.object(stages, "call", return_value=0), patch.object(stages, "now_iso", return_value=tick.isoformat()):
+                self.batch(tick)
+        self.assertEqual([line["stage"] for line in self.history_lines() if line["event"] == "start"],
+                         ["event_triage", "knowledge_digest"])
+
+    def test_split_every_minute_runs_pages_and_audit(self):
+        self.events()
+        self.configure(event_triage={}, schedule={"event_triage": {"every_min": 1}})
+        now = dt.datetime(2026, 12, 20, 12, tzinfo=dt.timezone.utc)
+        ages = {"knowledge_pages": 30, "knowledge_curate_audit": 20, "event_triage": 2, "knowledge_digest": 1}
+        rows = {key: {"ended_at": (now - dt.timedelta(minutes=age) + dt.timedelta(seconds=3)).isoformat()}
+                for key, age in ages.items()}
+        stages.save(self.ws, {"version": 1, "last_kind": "knowledge_digest", "stages": rows}, stages.BATCH)
+        for minute in range(4):
+            tick = now + dt.timedelta(minutes=minute)
+            with patch.object(stages, "call", return_value=0), patch.object(
+                    stages, "now_iso", return_value=(tick + dt.timedelta(seconds=3)).isoformat()):
+                self.assertEqual(self.quiet(stages.batch, self.ws, goalie, tick), 0)
+        starts = [line for line in self.history_lines() if line["event"] == "start"]
+        self.assertEqual((starts[0]["stage"], starts[0]["waited_sec"]), ("knowledge_pages", 29 * 60 - 3))
+        self.assertCountEqual([line["stage"] for line in starts], ages.keys())
+
+    def test_split_late_first_batch_waits_from_slot(self):
+        self.events()
+        self.configure(event_triage={}, schedule={"event_triage": {"at": "10:00"}})
+        now = dt.datetime(2026, 12, 20, 10, 5, tzinfo=dt.timezone.utc)
+        with patch.object(stages, "call", return_value=0):
+            self.batch(now)
+        rows = stages.load(self.ws, stages.BATCH)["stages"]
+        self.assertEqual(rows["event_triage"]["waited_sec"], 300)
+        self.assertEqual(rows["knowledge_pages"]["next_at"], now.replace(minute=0).isoformat())
+
+    def test_split_custom_slots_keep_times_only(self):
+        self.events()
+        self.configure(event_triage={}, schedule={"event_triage": {"at": "09:00"},
+                                                  "knowledge_digest": {"at": "10:00"},
+                                                  "knowledge_pages": {"at": "10:00"}})
+        now = dt.datetime(2026, 12, 20, 9, tzinfo=dt.timezone.utc)
+        old = dict(ended_at=now.isoformat(), last_success_at=now.isoformat(), last_success_slot="2026-12-20")
+        stages.save(self.ws, {"version": 1, "stages": {"event_triage": old}}, stages.BATCH)
+        self.assertEqual(self.batch(now)[1], [])
+        rows = stages.load(self.ws, stages.BATCH)["stages"]
+        for key in ("knowledge_digest", "knowledge_pages"):
+            self.assertNotIn("last_success_slot", rows[key])
+            self.assertEqual(rows[key]["ended_at"], old["ended_at"])
+            self.assertEqual(rows[key]["last_success_at"], old["last_success_at"])
+            self.assertEqual(rows[key]["next_at"], now.replace(hour=10).isoformat())
+
+    def test_split_slot_and_wait(self):
+        self.events()
+        self.configure(event_triage={}, schedule={"event_triage": {"at": ["09:00", "10:00"]}})
+        now = dt.datetime(2026, 12, 20, 9, tzinfo=dt.timezone.utc)
+        old = dict(ended_at=now.isoformat(), last_success_at=now.isoformat(), last_success_slot="2026-12-20T09:00",
+                   failures=2, reason="old", state=stages.FAILED)
+        stages.save(self.ws, {"version": 1, "last_kind": "event_triage", "stages": {"event_triage": old}}, stages.BATCH)
+        self.assertEqual(self.batch(now)[1], [])
+        rows = stages.load(self.ws, stages.BATCH)["stages"]
+        for key in ("knowledge_digest", "knowledge_pages"):
+            self.assertEqual(rows[key]["last_success_slot"], old["last_success_slot"])
+            self.assertEqual(rows[key]["ended_at"], old["ended_at"])
+            self.assertFalse({"failures", "reason", "state"} & rows[key].keys())
+        for minute, key in enumerate(("event_triage", "knowledge_digest", "knowledge_pages")):
+            tick = now.replace(hour=10, minute=minute)
+            with patch.object(stages, "call", return_value=0) as call, patch.object(stages, "now_iso", return_value=tick.isoformat()):
+                self.batch(tick)
+                call.assert_called_once()
+            start = self.history_lines()[-2]
+            self.assertEqual((start["stage"], start["waited_sec"]), (key, minute * 60))
+            self.assertEqual(stages.load(self.ws, stages.BATCH)["stages"][key]["waited_sec"], minute * 60)
+        self.assertIn("最大待ち 120 秒", self.show_text(tick))
+
+    def test_show_candidate_schedule_read_only(self):
+        import today_pilot
+        now = dt.datetime.now().astimezone().replace(microsecond=0)
+        cfg = dict(enabled=True, private_hub=True, prepare_candidates=True, copilot_dispatch=True)
+        self.configure(today_pilot=cfg)
+        path = today_pilot.Pilot(self.ws).dispatch
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(dict(batch=None, jobs={}, candidate_schedule=dict(started_at=now.isoformat()))))
+        for minutes in (15, 23):
+            if minutes == 23:
+                self.configure(today_pilot=cfg, schedule={"today_pilot": {"every_min": minutes}})
+            before = path.stat().st_mtime_ns
+            line = next(line for line in self.show_text(now).splitlines() if "today_pilot" in line)
+            self.assertIn(f"{minutes} 分ごと", line)
+            self.assertIn("前回 " + now.isoformat(), line)
+            self.assertIn("次回 " + (now + dt.timedelta(minutes=minutes)).isoformat(), line)
+            self.assertEqual(before, path.stat().st_mtime_ns)
+            self.assertFalse(layout.at(self.ws, stages.BATCH).exists())
+        for flag in ("prepare_candidates", "copilot_dispatch"):
+            self.configure(today_pilot=dict(cfg, **{flag: False}))
+            self.assertNotIn("today_pilot", self.show_text(now))
+
+    def test_show_candidate_schedule_read_errors(self):
+        import today_pilot
+        now = dt.datetime.now().astimezone()
+        self.configure(today_pilot=dict(enabled=True, private_hub=True, prepare_candidates=True, copilot_dispatch=True))
+        path = today_pilot.Pilot(self.ws).dispatch
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}")
+        warning = "「今日」候補作成の番を確認できません"
+        self.assertIn(warning, self.show_text(now))
+        (self.ws / stages.CONFIG).write_text("{")
+        self.assertNotIn(warning, self.show_text(now))
 
     def test_knowledge_digest_follows_event_triage_and_can_be_disabled(self):
         self.events()
         self.configure(event_triage={}, knowledge_digest={"enabled": False})
         specs = {key: commands for key, _name, commands, _rule in self.configured_stages(self.ws, stages.read_config(self.ws))}
         self.assertEqual([argv[0] for argv in specs["event_triage"]], ["event_triage"])
-        # 振り分けの設定がなくても、まとめの明示 ON なら同じ枠で単独実行する。
+        # 振り分けの設定がなくても、まとめの明示 ON なら単独実行する。
         specs = self.configured_stages(self.ws, {"knowledge_digest": {"enabled": True}})
         self.assertEqual([cmd[0] for cmd in specs[0][2]], ["goalie"])
         self.configure(knowledge_digest={})

@@ -276,21 +276,20 @@ def slow_stages(hub: Path, config: dict, now: dt.datetime | None = None) -> list
     # 各段の run と依頼の取り出しも同じ判定を使うので、ここで省いた段が別の経路で動くことはない。
     state = event_switch.effective(hub, config)
     triage = config.get("event_triage") if isinstance(config.get("event_triage"), dict) else {}
-    commands = []
+    triage_rule = rules.get("event_triage", {"every_min": 15})
     if state["triage"]:
         command = ["event_triage", "--dir", d, "run"]
         for name in block.get("me") or []:
             command += ["--me", name]
         if type(triage.get("max_per_day")) is int:
             command += ["--max-per-day", str(triage["max_per_day"])]
-        commands.append(command)
-    # 同じ枠で独立に実行する。未指定のまとめだけが振り分けに追随する。
+        specs.append(("event_triage", "event_triage", [command], triage_rule))
     if state["digest"]:
-        commands.append(["goalie", "knowledge", "digest", "--dir", d])
+        specs.append(("knowledge_digest", "knowledge_digest", [["goalie", "knowledge", "digest", "--dir", d]],
+                      rules.get("knowledge_digest", triage_rule)))
     if event_switch.pages(hub, config):
-        commands.append(["goalie", "knowledge", "pages", "--dir", d])
-    if commands:
-        specs.append(("event_triage", "event_triage", commands, rules.get("event_triage", {"every_min": 15})))
+        specs.append(("knowledge_pages", "knowledge_pages", [["goalie", "knowledge", "pages", "--dir", d]],
+                      rules.get("knowledge_pages", triage_rule)))
     # ナレッジの整理（Wiki の整理と記憶の昇華の提案）は少しずつ進める独立段。間隔は未処理＋再訪待ちの件数で決める
     # （多い・不明なら 15 分、少なければ 30 分、0 件が続けば 60 分→360 分→日次）。schedule.knowledge_curate を
     # 書けば探索だけ固定する。共有の撤回と回答は安定期も 15 分ごとに確かめる。無効でも共有の撤回・監査は続ける。
@@ -415,6 +414,33 @@ def watermark(row: dict, now: dt.datetime) -> dt.datetime | None:
     return dt.datetime.combine(day, dt.time(23, 59, 59))
 
 
+KNOWLEDGE_ORDER = ("event_triage", "knowledge_digest", "knowledge_pages")
+
+
+def _interval(rule: dict, row: dict, limits: dict) -> tuple[int, dt.datetime | None]:
+    low = max(1, int(limits.get("min_interval_min", 1)))
+    high = max(low, int(limits.get("max_interval_min", 24 * 60)))
+    every = min(max(int(_number(rule, "every_min", 0)), low), high)
+    every = min(every, max(1, int(_number(rule, "max_every_min", high))))
+    last = parse_time(row.get("ended_at")) or parse_time(row.get("started_at"))
+    return every, last
+
+
+def _due_at(rule: dict, row: dict, slot: str, now: dt.datetime, limits: dict) -> dt.datetime:
+    """番になった段が、選ばれるのを待ち始めた時刻。"""
+    if "every_min" in rule:
+        every, last = _interval(rule, row, limits)
+        if last is None:
+            # 初回は、前の batch で選ばれずに残った待ち始めを引き継ぐ。
+            return min(parse_time(row.get("next_at")) or now, now)
+        return min(last + dt.timedelta(minutes=every), now)
+    due = dt.datetime.fromisoformat(slot).replace(tzinfo=now.tzinfo)
+    if "T" not in slot:
+        hour, minute = _at_times(rule["at"])[0]
+        due = due.replace(hour=hour, minute=minute)
+    return due
+
+
 def decide(rule: dict, row: dict, now: dt.datetime, limits: dict) -> tuple[bool, str, str, str]:
     """番かどうかを決める。(番か, 予定枠, 次の予定, 理由)。将来はこの関数だけを差し替えて動的にする。
 
@@ -422,12 +448,8 @@ def decide(rule: dict, row: dict, now: dt.datetime, limits: dict) -> tuple[bool,
     """
     if not isinstance(rule, dict):
         raise ValueError(f"番の規則はオブジェクトで書いてください: {rule!r}")
-    low = max(1, int(limits.get("min_interval_min", 1)))
-    high = max(low, int(limits.get("max_interval_min", 24 * 60)))
     if "every_min" in rule:
-        every = min(max(int(_number(rule, "every_min", 0)), low), high)
-        every = min(every, max(1, int(_number(rule, "max_every_min", high))))
-        last = parse_time(row.get("ended_at")) or parse_time(row.get("started_at"))
+        every, last = _interval(rule, row, limits)
         slot = now.strftime("%Y-%m-%dT%H:%M")
         # 間隔を件数などから決めた規則は、その理由（「未処理＋再訪待ち N 件の」など）を添える。
         why = rule.get("reason") if isinstance(rule.get("reason"), str) and rule.get("reason") else ""
@@ -496,7 +518,22 @@ def pick(candidates: list, last_kind: str | None):
     def order(numbered):
         index, (key, name, _commands, _rule, row) = numbered
         return (name == last_kind, row.get("ended_at") or "", index)
-    return min(enumerate(candidates), key=order)[1]
+    chosen = min(enumerate(candidates), key=order)[1]
+    # 3 段の直後は、後から番になった上流が下流を追い越し続けないようにする。
+    if chosen[0] in KNOWLEDGE_ORDER:
+        for priority in KNOWLEDGE_ORDER:
+            if priority == chosen[0]:
+                break
+            for candidate in candidates:
+                if candidate[0] != priority:
+                    continue
+                if last_kind not in KNOWLEDGE_ORDER or candidate[4]["_due"] == chosen[4]["_due"]:
+                    return candidate
+                upstream = parse_time(candidate[4]["_due"])
+                due = parse_time(chosen[4]["_due"])
+                if upstream and due and (upstream.tzinfo is None) == (due.tzinfo is None) and upstream <= due:
+                    return candidate
+    return chosen
 
 
 def batch(hub: Path, g, now: dt.datetime | None = None) -> int:
@@ -573,6 +610,13 @@ def _batch(hub: Path, g, config: dict, now: dt.datetime) -> int:
                                     if k in DEFAULT_LIMITS}}
     candidates = []
     for key, name, commands, rule in batch_stages(hub, config, now):
+        # 初回に旧段の時刻を移す。済んだ枠は規則も引き継ぐ場合だけ移す。失敗や試行回数は仕事ごとに数える。
+        if key in ("knowledge_digest", "knowledge_pages") and key not in data["stages"]:
+            old = data["stages"].get("event_triage", {})
+            fields = ("started_at", "ended_at", "last_success_at", "next_at")
+            if key not in (config.get("schedule") or {}):
+                fields += ("last_success_slot",)
+            data["stages"][key] = {field: old[field] for field in fields if field in old}
         row = data["stages"].setdefault(key, {})
         try:
             due, slot, next_at, reason = decide(rule, row, now, limits)
@@ -585,6 +629,8 @@ def _batch(hub: Path, g, config: dict, now: dt.datetime) -> int:
             continue
         config_recovered(row)
         if due:
+            if key in KNOWLEDGE_ORDER:
+                row["next_at"] = _due_at(rule, row, slot, now, limits).isoformat(timespec="seconds")
             candidates.append((key, name, commands, rule, dict(row, _slot=slot, _reason=reason, _next=next_at,
                                                                _due=row.get("next_at"))))
         else:
@@ -610,7 +656,8 @@ def _batch(hub: Path, g, config: dict, now: dt.datetime) -> int:
     row.pop("ended_at", None)
     data["last_kind"] = name
     save(hub, data, BATCH)   # 動かす前に「実行中」を残す。止められたら次の回が「結果不明」にする
-    history(hub, now.date(), {"run_id": row["run_id"], "stage": name, "event": "start", "at": stamp})
+    history(hub, now.date(), {"run_id": row["run_id"], "stage": name, "event": "start", "at": stamp,
+                              "waited_sec": waited})
     print(f"batch: {key} 開始（{chosen['_reason']}" + (f"、{waited} 秒待ち" if waited else "") + "）", file=sys.stderr)
     clock = time.monotonic()
     outcome, reasons = OK, []
@@ -645,7 +692,7 @@ def _batch(hub: Path, g, config: dict, now: dt.datetime) -> int:
 # 責務の分け方: 次の実行を決める正本は最終状態の batch.json だけ。実行履歴は「batch が何をしたか」を後から
 # 見るための記録で、番の判定・連続失敗・結果不明の判定には使わない（消えても batch の動きは変わらない）。
 # だから履歴の書き込みに失敗しても batch は止めず、stderr に 1 行出すだけにする。
-# 1 行は {run_id, stage, event: start|end, at} と、終了行の {state, seconds, reason_code}。stage は固定の段名
+# 1 行は {run_id, stage, event: start|end, at} と、開始行の waited_sec、終了行の {state, seconds, reason_code}。stage は固定の段名
 # （harvest の目標ごとのキー harvest@<hash> ではなく harvest。集計も段名でまとめる）。run_id は batch.json と
 # 照合するのでキーから作る。reason_code は固定の
 # 列挙（REASON_CODES・CONFIG_ERROR_CODE）だけで、理由の文・題・パス・例外の文は書かない。
@@ -710,6 +757,9 @@ def recent_runs(hub: Path, now: dt.datetime, hours: int = 24) -> list[dict]:
             run = runs.setdefault(entry["run_id"], {"run_id": entry["run_id"], "stage": entry["stage"]})
             if entry.get("event") == "start":
                 run["at"] = entry.get("at")
+                waited = entry.get("waited_sec")
+                if type(waited) is int and waited >= 0:
+                    run["waited_sec"] = waited
             elif entry.get("event") == "end":
                 run["end"] = entry
         day += dt.timedelta(days=1)
@@ -749,7 +799,9 @@ def show_recent(hub: Path, now: dt.datetime, limit: int = 5) -> None:
         for run in runs:
             if run["stage"] == stage and run["state"] in counts:
                 counts[run["state"]] += 1
-        print(f"  {stage}: " + " / ".join(f"{state} {count}" for state, count in counts.items()))
+        waits = [run["waited_sec"] for run in runs if run["stage"] == stage and "waited_sec" in run]
+        wait = f" / 最大待ち {max(waits)} 秒" if waits else ""
+        print(f"  {stage}: " + " / ".join(f"{state} {count}" for state, count in counts.items()) + wait)
     print("  直近の実行:")
     for run in reversed(runs[-limit:]):
         seconds = "-" if run["seconds"] is None else f"{run['seconds']} 秒"
@@ -772,7 +824,24 @@ def show(hub: Path, now: dt.datetime | None = None) -> int:
                 line += f" / 次回 {row['next_at']}（{row.get('next_reason', '')}）"
             print(line)
             shown = True
+    now = now or dt.datetime.now().astimezone()
+    try:
+        cfg = read_config(hub).get("today_pilot")
+    except ValueError:
+        cfg = None
+    # 毎分の today-sync で候補作成の番を使う設定だけを表示する。
+    flags = ("enabled", "private_hub", "prepare_candidates", "copilot_dispatch")
+    if isinstance(cfg, dict) and all(cfg.get(k) is True for k in flags):
+        try:
+            import today_pilot
+            pilot = today_pilot.Pilot(hub, now)
+            row, (due, _, next_at, reason) = pilot.candidate_schedule(pilot._ledger())
+            last = row.get("ended_at") or row.get("started_at") or "-"
+            print(f"毎分 today_pilot（「今日」候補作成）: {reason} / 前回 {last} / 次回 {'今が番' if due else next_at}")
+            shown = True
+        except (OSError, ValueError, TypeError, AttributeError):
+            print("「今日」候補作成の番を確認できません")
     if not shown:
         print("まだ一度も動いていません")
-    show_recent(hub, now or dt.datetime.now().astimezone())
+    show_recent(hub, now)
     return 0

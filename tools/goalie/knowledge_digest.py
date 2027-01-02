@@ -2,8 +2,8 @@
 
 設計: docs/plans/2026-12-25-goalie-knowledge-intake-design.md の「ナレッジのまとめ（llm-wiki）」
 
-- 独立した段・DAG・定期ジョブは持たない。バッチの event_triage 段（既定 15 分ごと）の 2 つ目のコマンドとして、
-  振り分けと同じ回に動く（stages.slow_stages）。振り分けの成否には依存せず、振り分けの台帳も必須ではない。
+- 独立した DAG・定期ジョブは持たない。バッチの knowledge_digest 段（既定は振り分けと同じ 15 分ごと）として
+  動く（stages.slow_stages）。振り分けの成否には依存せず、振り分けの台帳も必須ではない。
 - 入力は post_store.load_with_private_ids（集約マークダウンの読み手）。過去分も含め全投稿が対象。goalie は集約マークダウンに書き戻さない。
   区分は出来事一覧と同じ正本（両方の置き場所と過去の版のうち最も厳しい区分）だけを使い、まとめ用に別の判定は持たない。
 - 処理済みは台帳（.goalie/knowledge-digest.json）に投稿の同一性（visibility|source:scope:id）→ 版（content_hash）で残し、
