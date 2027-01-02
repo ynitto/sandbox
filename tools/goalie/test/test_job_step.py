@@ -101,6 +101,50 @@ class StepTest(unittest.TestCase):
     def result(self, job_id: str) -> str:
         return (self.box / "results" / f"{job_id}.md").read_text(encoding="utf-8")
 
+    def test_report_windows_encodings_preserve_work_and_result(self):
+        # Windows PowerShell 5.1 の Set-Content (CP932) と Out-File (UTF-16 BOM)、
+        # PowerShell 7/エディタの UTF-8。改行も Windows の CRLF にする。
+        report = "調査結果：日本語の報告です。"
+        for encoding in ("cp932", "utf-16", "utf-8-sig", "utf-8"):
+            with self.subTest(encoding=encoding):
+                job_id, _ = self.hand()
+                code, out, err = self.step(job_id, 1, "--words", "調査")
+                self.assertEqual(code, 0, err)
+                self.assertIn(job.REPORT_ENCODING, out)
+                self.answer(job_id).write_bytes(("OK\r\n" + report + "\r\n").encode(encoding))
+                ticket = self.state(job_id)["ticket"]
+                code, out, err = self.report(job_id)
+                self.assertEqual(code, 0, err + out)
+                self.assertEqual(self.state(job_id)["work"], report)
+                # 同じ内容を別の文字コードで送り直しても受領は同じ。
+                report_ticket.answer_file(self.box, job_id, ticket).write_bytes(
+                    ("OK\n" + report + "\n").encode("utf-8"))
+                code, out, err = self.report(job_id, ticket=ticket)
+                self.assertEqual(code, 0, err + out)
+                self.assertIn("受領済み", out)
+                self.answer(job_id).write_bytes("なし\r\n".encode(encoding))
+                code, out, err = self.report(job_id)
+                self.assertEqual(code, 0, err + out)
+                self.assertIn(report, self.result(job_id))
+
+    def test_report_invalid_encoding_keeps_ticket_and_file(self):
+        job_id, _ = self.hand()
+        self.assertEqual(self.step(job_id, 1, "--words", "調査")[0], 0)
+        before = self.state(job_id)
+        answer = self.answer(job_id)
+        for raw in (b"OK\n\x81", b"\xef\xbb\xbfOK\n\x81", b"\xff\xfeO"):
+            with self.subTest(raw=raw):
+                answer.write_bytes(raw)
+                code, out, err = self.report(job_id)
+                self.assertNotEqual(code, 0, out)
+                self.assertIn("文字コード", err)
+                self.assertEqual(answer.read_bytes(), raw)
+                self.assertEqual(self.state(job_id), before)
+                self.assertIsNone(report_ticket.lookup(self.box, before["ticket"])["receipt"])
+        answer.write_bytes("OK\n修正した報告\n".encode("utf-8"))
+        self.assertEqual(self.report(job_id)[0], 0)
+        self.assertEqual(self.state(job_id)["work"], "修正した報告")
+
     def test_dangling_lock_does_not_create_target(self):
         job_id = self.hand()[0]
         lock = self.box / job.STEPS_DIR / f"{job_id}.lock"
