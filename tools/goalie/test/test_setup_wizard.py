@@ -71,8 +71,8 @@ class RenderGoalieConfigTests(unittest.TestCase):
             self.assertEqual(json.loads(system_setup.render_goalie_config(hub, hub, hub))["version"], 1)
 
 
-    def test_render_never_adds_source_ceilings(self):
-        # 未設定・設定不正のときに teams/mail の共有の上限を自動で足さない（足すと権限が広がる）。
+    def test_render_keeps_retired_sources_as_is(self):
+        # 廃止した sources は読まないが、足しも消しもしない。
         with tempfile.TemporaryDirectory() as root:
             hub = Path(root)
             path = hub / system_setup.GOALIE_CONFIG
@@ -95,48 +95,31 @@ class RenderGoalieConfigTests(unittest.TestCase):
                         path.write_text(saved if isinstance(saved, str) else json.dumps(saved), encoding="utf-8")
                     data = json.loads(system_setup.render_goalie_config(
                         hub, hub, hub, posts_public=[hub / "pub"], posts_private=[hub / "priv"]))
-                    # 型が不正な明示の値はそのまま残す（読む側が設定エラーとして全体を保留し、緩まない）。
                     self.assertEqual(data["posts"].get("sources"), expected)
 
 
 class SetupWizardTests(unittest.TestCase):
-    def test_rejected_sources_leave_previous_choices_untouched(self):
-        wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
-        with patch("builtins.input", return_value="teams=public"):
-            wizard.pick_sources()
-        for answer in ("chat=public", "Teams-DM=public", "meeting-chat=public",
-                       "mail=other", "teams=public, teams=private"):
-            with self.subTest(answer=answer), patch("builtins.input", return_value=answer), redirect_stdout(io.StringIO()):
-                wizard.pick_sources()
-                self.assertEqual(wizard.posts_changes, {"sources": {"teams": "public"}})
-        with patch("builtins.input", return_value="teams-meeting=public"):
-            wizard.pick_sources()
-        self.assertEqual(wizard.posts_changes, {"sources": {"teams-meeting": "public"}})
-
     def test_groups_and_feature_choices(self):
         self.assertEqual(len(system_setup.GROUPS), 7)
         self.assertCountEqual([key for _, keys in system_setup.GROUPS for key in keys], system_setup.FIELDS)
         self.assertEqual(system_setup.item("today"), "6「Obsidianに出す機能」の3")
         self.assertEqual(system_setup.item("update_source"), "1「保存場所」の5")
         options = ("--sync-dir", str(self.sync))
-        answers = (edit("posts_sources", "my_DM=public") + edit("posts_sources", "teams=public, mail=private")
-                   + edit("posts_copilot", "1") + edit("digest", "2") + [""])
+        answers = (edit("posts_copilot", "1") + edit("digest", "2") + [""])
         code, screen, _ = self.converse(answers, *options)
         self.assertEqual(code, 0)
-        self.assertIn("非共有に固定", screen)
-        self.assertIn("teams=共有可、mail=非共有", screen)
+        self.assertNotIn("取得元ごとの共有区分", screen)
         path = self.hub / system_setup.GOALIE_CONFIG
-        self.assertEqual(system_setup.read_object(path)["posts"]["sources"], {"teams": "public", "mail": "private"})
-        self.converse([""], *options)   # 選び直さない再実行では登録を変えない
-        data = system_setup.read_object(path)
-        self.assertEqual(data["posts"]["sources"], {"teams": "public", "mail": "private"})
-        data["posts"]["kinds"] = {"meeting": "public"}   # 本人が書いた設定は再実行でも残る
-        data["event_triage"]["watch_keywords"] = ["保持"]
-        path.write_text(json.dumps(data), encoding="utf-8")
-        self.converse(edit("events", "0") + edit("posts_sources", "0") + [""], *options)
         self.converse([""], *options)
         data = system_setup.read_object(path)
-        self.assertEqual(data["posts"]["sources"], {})
+        self.assertNotIn("sources", data["posts"])
+        data["posts"].update(sources={"teams": "private"}, kinds={"meeting": "public"})   # 残っていた設定は断りなく消さない
+        data["event_triage"]["watch_keywords"] = ["保持"]
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.converse(edit("events", "0") + [""], *options)
+        self.converse([""], *options)
+        data = system_setup.read_object(path)
+        self.assertEqual(data["posts"]["sources"], {"teams": "private"})
         self.assertEqual(data["posts"]["kinds"], {"meeting": "public"})
         self.assertIs(data["posts"]["allow_private_copilot"], True)
         self.assertIs(data["knowledge_digest"]["enabled"], True)
@@ -219,25 +202,7 @@ class SetupWizardTests(unittest.TestCase):
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return path
 
-    def test_confirm_screen_shows_unset_empty_and_registered_sources(self):
-        options = ("--sync-dir", str(self.sync))
-        _, screen, wizard = self.confirm_screen(*options)
-        self.assertIn("共有する取得元：未登録", screen)
-        self.assertNotIn("共有する取得元：登録なし", screen)
-        self.assertNotIn("sources", wizard.posts_changes)
-        self.invoke("--yes", *options)
-        path = self.write_intake({"sources": {}})
-        _, screen, _ = self.confirm_screen(*options)
-        self.assertIn("共有する取得元：登録なし（すべて非共有として記録済み。共有の置き場の投稿も非共有で処理します）", screen)
-        self.assertNotIn("共有する取得元：未登録", screen)
-        self.write_intake({"sources": {"teams": "public", "mail": "private"}})
-        _, screen, _ = self.confirm_screen(*options)
-        self.assertIn("teams=共有可、mail=非共有", screen)
-        self.assertNotIn("共有する取得元：未登録", screen)
-        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["posts"]["sources"],
-                         {"teams": "public", "mail": "private"})
-
-    def test_saving_records_empty_sources_only_after_interactive_confirm(self):
+    def test_setup_never_records_sources(self):
         options = ("--sync-dir", str(self.sync))
         self.invoke("--yes", *options)
         path = self.hub / system_setup.GOALIE_CONFIG
@@ -253,7 +218,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertNotIn("sources", posts)
         code, _, _ = self.converse([""], *options)
         self.assertEqual(code, 0)
-        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["posts"]["sources"], {})
+        self.assertNotIn("sources", json.loads(path.read_text(encoding="utf-8")).get("posts") or {})
 
     def test_new_defaults_are_recorded_only_after_interactive_confirm(self):
         public = self.root / "aggregated"
@@ -354,7 +319,7 @@ class SetupWizardTests(unittest.TestCase):
         self.invoke("--yes", *options)
         self.assertIs(json.loads(path.read_text(encoding="utf-8"))["posts"]["allow_private_copilot"], True)
 
-    def test_confirm_does_not_overwrite_registered_or_invalid_sources(self):
+    def test_confirm_does_not_touch_retired_sources(self):
         options = ("--sync-dir", str(self.sync))
         self.invoke("--yes", *options)
         path = self.hub / system_setup.GOALIE_CONFIG
@@ -364,20 +329,16 @@ class SetupWizardTests(unittest.TestCase):
                 before = path.read_bytes()
                 confirmed, _, wizard = self.confirm_screen(*options, answer="")
                 self.assertTrue(confirmed)
-                self.assertNotIn("sources", wizard.posts_changes)
                 self.assertEqual(path.read_bytes(), before)
                 self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["posts"]["sources"], sources)
         self.write_intake("teams")
         confirmed, screen, wizard = self.confirm_screen(*options, answer="")
         self.assertTrue(confirmed)
-        self.assertIn("登録エラー", screen)
-        self.assertNotIn("sources", wizard.posts_changes)
         self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["posts"], "teams")
         path.write_text("{", encoding="utf-8")
         before = path.read_bytes()
         confirmed, _, wizard = self.confirm_screen(*options, answer="")
         self.assertTrue(confirmed)
-        self.assertNotIn("sources", wizard.posts_changes)
         self.assertEqual(path.read_bytes(), before)
         # 破損した設定で保存まで進んでも、例外ではなく修復の案内と非ゼロ終了で止まる。
         errors = io.StringIO()
@@ -678,13 +639,6 @@ class SetupWizardTests(unittest.TestCase):
         self.invoke("--yes")
         self.assertFalse(config.with_name(config.name + ".2.new").exists())
 
-    def register_sources(self, sources=None):
-        """本人が goalie.json の posts.sources に共有の上限を書いたことを模す（ウィザードは書かない）。"""
-        path = self.hub / system_setup.GOALIE_CONFIG
-        data = json.loads(path.read_text(encoding="utf-8"))
-        data.setdefault("posts", {})["sources"] = dict(fixtures.SHARED_SOURCES if sources is None else sources)
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-
     def today_config(self):
         path = self.hub / system_setup.GOALIE_CONFIG
         return path, json.loads(path.read_text(encoding="utf-8")).get("today_pilot")
@@ -737,9 +691,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("「今日」を使います", output)
         self.assertIn("today_pilot.enabled を false", output)
         self.assertNotIn("既存フック ", output)
-        # ウィザードはソースの共有の上限を書かない（未登録は非共有）。共有にするのは本人の明示の登録だけ。
         self.assertNotIn("sources", json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8"))["posts"])
-        self.register_sources()
         # 集約マークダウンの投稿が、書いた設定のまま候補の材料になる。
         fixtures.post_file(aggregated, "mail/inbox/m1.md", id="m1", source="mail", scope="inbox", title="見積りの件",
                            body="返事をください", posted_at=dt.datetime.now(dt.timezone.utc).isoformat())
@@ -857,11 +809,11 @@ class SetupWizardTests(unittest.TestCase):
         options = ("--sync-dir", str(self.sync))
         self.invoke("--yes", *options)
         with patch.object(posts, "today_sources_unmatched", return_value=True) as check:
-            _, screen, _ = self.converse(edit("feed", "1") + edit("today", "") + ["q"], *options)
-        self.assertGreater(screen.count("取得元が登録・実在と一致しません"), 1)
+            _, screen, _ = self.converse(edit("events", "1") + edit("today", "") + ["q"], *options)
+        self.assertGreater(screen.count("取得元が実在と一致しません"), 1)
         self.assertEqual(check.call_count, 1)
 
-    def test_today_source_migration_does_not_share_forced_private_or_unregistered(self):
+    def test_today_source_migration_does_not_change_sharing(self):
         aggregated = self.root / "aggregated-share"
         aggregated.mkdir()
         self.invoke("--yes", "--posts-public", str(aggregated))
@@ -874,14 +826,11 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(saved["today_pilot"]["sources"], list(system_setup.POSTS_SOURCES))
         self.assertNotIn("sources", saved.get("posts", {}))
         import posts
-        self.assertTrue(posts.forced_private("teams-chat"))   # チャットは常に非共有
-        self.assertTrue(posts.forced_private("teams-meeting"))   # 会議は既定で非共有（public 登録なし）
         fixtures.post_file(aggregated, "chat.md", id="c1", source="teams-chat", visibility="public")
         fixtures.post_file(aggregated, "channel.md", id="ch1", source="teams-channel", visibility="public")
         items, _ = posts.load(self.hub)
         vis = {item["external_id"]: item["visibility"] for item in items}
-        self.assertEqual(vis.get("c1"), None)   # 強制非共有は共有の置き場では読まない
-        self.assertEqual(vis.get("ch1"), "private")   # 未登録の teams-channel は非共有
+        self.assertEqual(vis, {"c1": "public", "ch1": "public"})   # 共有かどうかは置き場所と visibility で決まる
 
     def test_today_pilot_switched_off_by_hand_stays_off_on_replay(self):
         self.invoke("--yes")
@@ -1918,7 +1867,7 @@ class SetupWizardTests(unittest.TestCase):
         public, private = self.root / "aggregated", self.root / "aggregated-private"
         public.mkdir()
         private.mkdir()
-        fixtures.configure(self.hub, [public], [private], sources={"teams": "public", "mail": "public"})
+        fixtures.configure(self.hub, [public], [private])
         # 古い mail/outlook と、別のメール範囲（こちらは監視継続）。
         old = fixtures.post_file(public, "outlook.md", id="m1", source="mail", scope="outlook")
         other = fixtures.post_file(public, "other.md", id="m2", source="mail", scope="other")
@@ -2126,7 +2075,6 @@ class SetupWizardTests(unittest.TestCase):
                                 "tools": {"allow": ["create_session"], "mode": "assist"}})   # 作業セッションの作成とフックの補助は既定で入る
 
         # 共有の上限は本人が明示して登録する（ウィザードは自動で足さない）。
-        self.register_sources()
         # 生成した agent-batch の goalie batch で、集約マークダウンを読む印付けがそのまま動く。
         recent = dt.datetime.now(dt.timezone.utc).isoformat()   # 1 週間より前の投稿は過去分として判定しない
         thread = fixtures.thread_file(public, "teams/開発/general.md", [
@@ -2169,7 +2117,7 @@ class SetupWizardTests(unittest.TestCase):
             capture_output=True, encoding="utf-8").stdout
         self.assertIn(f"一致 goalie の設定 ({self.hub / system_setup.GOALIE_CONFIG})", drift)
 
-    def test_legacy_places_overrides_and_empty_sources(self):
+    def test_legacy_places_overrides(self):
         wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
         wizard.resolve_settings()
         path = self.hub / system_setup.GOALIE_CONFIG
@@ -2178,17 +2126,12 @@ class SetupWizardTests(unittest.TestCase):
         path.write_text(json.dumps({"intake": old}))
         wizard.posts_places = {"posts_public": [self.root], "posts_private": [self.root]}
         self.assertEqual(wizard.written_places(), ([self.root / "pub"], [self.root / "priv"]))
-        wizard.record_empty_sources_if_unset()
-        self.assertEqual(wizard.posts_changes, {"sources": {}})
-        wizard.posts_changes.clear()
         old.update(sources={"teams": "private"}, allow_private_copilot=True)
         path.write_text(json.dumps({"intake": old, "posts": {"sources": {"teams": "public"}}}))
-        wizard.record_empty_sources_if_unset()
-        self.assertEqual(wizard.posts_changes, {})
         rendered = system_setup.render_goalie_config(self.hub, self.root, self.root,
                                                      posts_public=[self.root / "new"], posts_private=[], names=["A"])
         self.assertEqual(json.loads(rendered)["posts"], {"public": [(self.root / "new").as_posix()],
-                         "private": [], "me": ["A"], "sources": {"teams": "private"}, "allow_private_copilot": True})
+                         "private": [], "me": ["A"], "sources": {"teams": "public"}, "allow_private_copilot": True})
 
     def test_migrate_post_settings_and_marks(self):
         import posts
@@ -2219,7 +2162,7 @@ class SetupWizardTests(unittest.TestCase):
         saved = system_setup.read_object(path)
         self.assertNotIn("intake", saved)
         self.assertEqual(saved["posts"], {"public": [public], "private": [private, "/extra"], "me": ["new", "old"],
-                                         "sources": {"teams": "private", "mail": "public"},
+                                         "sources": {"teams": "public", "mail": "public"},
                                          "allow_private_copilot": True})
         self.assertFalse(old.exists())
         self.assertEqual(new.read_text(), "original")
@@ -2227,7 +2170,7 @@ class SetupWizardTests(unittest.TestCase):
         for block in ({}, {"sources": {}}):
             path.write_text(json.dumps({"intake": dict(block, public=[public], extra=True)}))
             wizard.migrate_post_settings()
-            self.assertEqual(system_setup.read_object(path)["posts"], dict(block, public=[public]))
+            self.assertEqual(system_setup.read_object(path)["posts"], {"public": [public]})
         self.assertEqual((old.read_text(), new.read_text()), ("other", "original"))
 
     def test_mixed_explicit_empty_names_survive_migration(self):
@@ -2312,9 +2255,8 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn(f"{me}. 自分の呼び名: 山田 太郎, @yamada（変更）", screen)
         self.assertIn(f"{shared}. 共有の書き出しフォルダ: {public.as_posix()}（変更）", screen)
         posts = json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8"))["posts"]
-        # 対話で保存を確定したので、未設定の取得元は「すべて非共有」として {} で記録される。
         self.assertEqual(posts, {"public": [public.as_posix()], "private": [], "me": ["山田 太郎", "@yamada"],
-                                  "sources": {}, "allow_private_copilot": True})
+                                  "allow_private_copilot": True})
         _, screen, _ = self.converse(["5", me, "0", shared, "0", "", ""], "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
         self.assertIn(f"{me}. 自分の呼び名: 山田 太郎, @yamada（前回）", screen)
         self.assertIn(f"{me}. 自分の呼び名: 未設定（印付けをしない）", screen)
@@ -3542,7 +3484,7 @@ class LegacyCleanupTests(unittest.TestCase):
         with zipfile.ZipFile(next(self.hub.glob(".goalie/backups/*.zip"))) as backup:
             self.assertEqual(json.loads(backup.read("0/goalie.json")), data)
         cleaned = system_setup.read_object(self.config)
-        self.assertEqual(cleaned["posts"]["sources"], {"teams": "private"})
+        self.assertEqual(cleaned["posts"]["sources"], {"teams": "public"})
         self.assertNotIn("intake", cleaned)
         import posts
         old, new = self.hub / posts.OLD_MARKS_LEDGER, self.hub / posts.MARKS_LEDGER

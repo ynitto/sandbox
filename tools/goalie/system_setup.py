@@ -429,7 +429,7 @@ OLD_DAGS = ("goalie-harvest.yaml", "intake-adapters.yaml", "intake-mark.yaml", "
 
 # 集約マークダウンの取得元（source）のうち、「今日」が既定で読むもの。
 # 実名は teams-chat / teams-channel / teams-meeting。旧既定の "teams" は完全一致しない。
-# today_pilot.sources への追加は共有の許可ではない（posts.sources と強制非共有は別）。
+# today_pilot.sources への追加は共有の許可ではない（共有は置き場所と visibility で決まる）。
 POSTS_SOURCES = ("teams-chat", "teams-channel", "teams-meeting", "mail")
 # 前の版のウィザードが書いた「今日」の取得元。これちょうどのときだけ新既定へ置き換える。
 OLD_TODAY_SOURCES = ["teams", "mail"]
@@ -446,7 +446,7 @@ def migrate_today_sources(block, *, confirmed: bool = False):
 
     順序違い・単独の ["teams"] など、旧既定と異なる手書きの値は変えない。
     Copilot へ配信中なら、配信する対象が広がるため、画面で配信を選び直して確認したとき（confirmed）だけ置き換える。
-    posts.sources は触らない。today_pilot.sources への追加は共有の許可ではない。
+    today_pilot.sources への追加は共有の許可ではない。
     """
     if (isinstance(block, dict) and block.get("sources") == OLD_TODAY_SOURCES
             and (confirmed or block.get("copilot_dispatch") is not True)):
@@ -520,7 +520,7 @@ def today_label(mode: str, block, *, unmatched: bool = False) -> str:
     hub = "本人専用ハブ" if block.get("private_hub") is True else "本人専用ハブの宣言なし"
     line = ("Copilot配信あり" if block.get("copilot_dispatch") is True else "表示のみ") + f"（取得元 {names}、{hub}）"
     if unmatched:
-        line += "。取得元が登録・実在と一致しません"
+        line += "。取得元が実在と一致しません"
     return line
 
 
@@ -593,7 +593,7 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, posts_public
             places["private"] = [Path(path).as_posix() for path in (posts_private or ())]
         if names and proposals:
             places["me"] = list(names)
-        # ソースごとの共有の上限と非共有の Copilot 利用は本人が書く設定。やり直しても消さない。
+        # 非共有の Copilot 利用は本人が書く設定。やり直しても消さない。廃止した sources・kinds は読まないが、断りなく消さない。
         kept = saved.get("posts")
         if isinstance(kept, dict):
             for key in ("sources", "kinds", "allow_private_copilot"):
@@ -1471,7 +1471,7 @@ GROUPS = (
     ("Teamsとの受け渡し", ("sync", "test_request")),
     ("自動実行", ("dagu", "stay", "session_tool", "hook_mode", "retention")),
     ("Obsidian", ("obsidian", "wiki_dir")),
-    ("Teams・メールの読み込み", ("posts_public", "posts_private", "posts_me", "posts_sources", "posts_copilot")),
+    ("Teams・メールの読み込み", ("posts_public", "posts_private", "posts_me", "posts_copilot")),
     ("Obsidianに出す機能", ("events", "digest", "today", "today_vault")),
     ("業務係", ("routines",)),
 )
@@ -1489,10 +1489,9 @@ FIELDS = {
     "hook_mode": ("フックの扱い", "補助は危険な操作だけ承認を求めます。厳格は許可したもの以外を止めます。"),
     "obsidian": ("使うvault", "依頼や出来事を表示する場所です。選択が必要です。"),
     "wiki_dir": ("Wikiの置き場所", "まとめの保存先です。既定は vault 内の llm-wiki です。"),
-    "posts_public": ("共有の書き出しフォルダ", "共有用の集約文書を読みます。置くだけでは共有になりません。"),
+    "posts_public": ("共有の書き出しフォルダ", "ここに置いた投稿は、チャット・DM も含めて共有になります。"),
     "posts_private": ("非共有の書き出しフォルダ", "非共有の原文は vault・同期・検索索引の外に置きます。"),
     "posts_me": ("自分の呼び名", "自分宛ての投稿に印を付けます。未設定なら印を付けません。"),
-    "posts_sources": ("取得元ごとの共有区分", "未登録は非共有です。チャット・DM は共有できません。"),
     "posts_copilot": ("非共有をCopilotに渡す", "未設定は渡しません。渡すと非共有の投稿も要約・提案・ナレッジの対象です。"),
     "retention": ("古い記録の片付け", "未設定は消しません。有効にするときは対象の件数と最古日を確認します。"),
     "events": ("出来事一覧", "既定は使います。止めると一覧への追加と振り分けが止まります。"),
@@ -1943,7 +1942,7 @@ class Wizard:
         return self.with_private_vault("on", {"today_pilot": dict(TODAY_DEFAULTS)})
 
     def today_sources_unmatched(self) -> bool:
-        """確認画面用。「今日」の取得元が登録・実在と一致しないか。名前は出さない。
+        """確認画面用。「今日」の取得元が実在と一致しないか。名前は出さない。
 
         集約の全件読みを伴うことがあるので、ハブ・設定ファイル・取得元が同じ間は前の結果を使う。
         """
@@ -2015,7 +2014,6 @@ class Wizard:
         return event_switch.effective_from(self.events == "on", preview)
 
     def feature_rows(self) -> dict[str, str]:
-        readable = True
         try:
             config = read_object(self.hub / GOALIE_CONFIG, {})
             if "intake" in config:
@@ -2023,12 +2021,8 @@ class Wizard:
         except (ValueError, OSError):
             self.note("管理フォルダの設定を読めません。以下は仮の値です。", alert=True)
             config = {}
-            readable = False
         section = config.get("posts", {})
         block = {**(section if isinstance(section, dict) else {}), **self.posts_changes}
-        # 設定を読めないときは未設定とは言わない（保存を確定しても記録できないため）。
-        sources_block = block if readable and ("posts" not in config or isinstance(section, dict)) else section \
-            if readable else "unreadable"
         digest = config.get("knowledge_digest")
         flag = digest.get("enabled") if isinstance(digest, dict) else None
         mode = self.digest_choice or ("2" if flag is True else "0" if flag is False else "1")
@@ -2056,7 +2050,6 @@ class Wizard:
         else:
             retention_label = "未設定（消さない）"
         return {
-            "posts_sources": posts.sources_line(sources_block),
             "posts_copilot": copilot,
             "retention": retention_label,
             "events": "使う" if self.events == "on" else "使わない",
@@ -2130,7 +2123,7 @@ class Wizard:
                 f"フック {rows['hook_mode']}",
                 f"{rows['obsidian']}、Wiki {self.wiki_dir}",
                 f"共有用 {len(self.posts_places['posts_public'])}件、非共有用 {len(self.posts_places['posts_private'])}件、"
-                f"呼び名{'あり' if self.posts_me else 'なし'}、{rows['posts_sources']}、非共有をCopilotに{rows['posts_copilot']}",
+                f"呼び名{'あり' if self.posts_me else 'なし'}、非共有をCopilotに{rows['posts_copilot']}",
                 f"一覧 {rows['events']}、まとめ {rows['digest']}、今日 {rows['today']}、"
                 f"今日のノート {rows['today_vault']}",
                 rows["routines"],
@@ -2158,7 +2151,6 @@ class Wizard:
                     print(f"更新元のフォルダを {item('update_source')} で選んでください。")
                     continue
                 if not self.read_only:
-                    self.record_empty_sources_if_unset()
                     self.record_new_defaults_if_unset()
                 return True
             if answer == "q":
@@ -2167,42 +2159,6 @@ class Wizard:
                 group = int(answer) - 1
             else:
                 print(f"Enter、1 から {len(GROUPS)} の番号、q のいずれかを入力してください。")
-
-    def pick_sources(self) -> None:
-        answer = input("全登録を置換（teams=public, mail=private、0: 空の登録を保存して全て非共有、Enter: 変更しない） > ").strip()
-        if not answer:
-            return
-        sources = {}
-        for pair in [] if answer == "0" else answer.split(","):
-            name, _, value = pair.partition("=")
-            name, value = name.strip(), value.strip()
-            if not name or value not in ("public", "private") or name in sources:
-                print("取得元名を重複なく指定し、値は public か private にしてください。")
-                return
-            sources[name] = value
-        forced = any(value == "public" and posts.private_class(name) == "fixed" for name, value in sources.items())
-        try:
-            if forced:
-                raise ValueError
-            posts.read_sources({"sources": sources})
-        except ValueError:
-            print("チャット・DM には個人の会話が含まれるため非共有に固定されています。")
-            return
-        self.posts_changes["sources"] = sources
-
-    def record_empty_sources_if_unset(self) -> None:
-        """保存を確定したときだけ、未設定の取得元を「すべて非共有」として記録する。表示では書かない。"""
-        if "sources" in self.posts_changes:
-            return
-        path = self.hub / GOALIE_CONFIG
-        try:
-            config = read_object(path, {})
-            block = posts.config_block(config, migrate=True)
-        except (ValueError, OSError):
-            return
-        if posts.sources_state(block) != "unset":
-            return
-        self.posts_changes["sources"] = {}
 
     def record_new_defaults_if_unset(self) -> None:
         """対話で保存を確定したときだけ、未設定の非共有 Copilot 渡しを新既定（渡す）として記録する。"""
@@ -2268,8 +2224,6 @@ class Wizard:
             self.pick_places(key, "集約マークダウンの非共有の置き場所（DM など。同期・Git の外）")
         elif key == "posts_me":
             self.pick_names("posts_me", "本人の呼び名（Teams の表示名・メンション名など）")
-        elif key == "posts_sources":
-            self.pick_sources()
         elif key == "posts_copilot":
             answer = input("非共有をCopilotに渡す（1: 渡す、0: 渡さない、Enter: 変更しない） > ").strip()
             if answer in ("1", "0"):
@@ -3092,7 +3046,7 @@ class Wizard:
 
         配列の部分だけを書き換え、ほかの内容と書式は保つ。場所を特定できなければ書かず、.new に任せる。
         確認画面で移すと示していないとき（配信中で選び直していないときなど）も書かない。
-        共有区分（posts.sources）は変えない。today_pilot.sources への追加は共有の許可ではない。
+        today_pilot.sources への追加は共有の許可ではない。
         """
         path = self.hub / GOALIE_CONFIG
         if self.read_only or not path.is_file() or path.is_symlink() or self.unedited(path):
@@ -3126,8 +3080,7 @@ class Wizard:
         self.note("既存環境ではウィザードを再実行し、更新後の DAG・プロンプト・設定を使います。手編集がある場合は元を残し、生成した .new と比較して必要な変更だけを反映します。")
         self.note("Copilot への自動受け渡しは別設定です。送ってよい取得元と Copilot の実行先を確認してから、"
                   "today_pilot.sources を絞り、today_pilot.copilot_dispatch を true にしてください。")
-        self.note("today_pilot.sources は「今日」が読む取得元です。ここに足しても posts.sources の共有区分は変わりません。"
-                  "Teams のチャット・DM は常に非共有、会議は既定で非共有のままです。")
+        self.note("today_pilot.sources は「今日」が読む取得元です。ここに足しても共有の範囲は変わりません。")
         block = self.today_block.get("today_pilot")
         if isinstance(block, dict) and block.get("sources") == OLD_TODAY_SOURCES and block.get("copilot_dispatch") is True:
             self.note("Copilot へ配信中のため、「今日」の取得元を以前の既定のままにしました。今の既定に合わせると配信する対象が広がります。"
@@ -3412,8 +3365,8 @@ class Wizard:
             self.note(f'外の集約側には python "{self.goalie_path}" posts format で読み取り仕様を取得させてください。')
             self.note("集約マークダウン: 出来事一覧・「今日」・印付けが、共有と非共有の置き場所の集約マークダウンを読みます"
                       "（書き換えません）。非共有の投稿は posts.allow_private_copilot が true のときだけ Copilot に渡します。")
-            self.note("共有として扱うのは posts.sources に public で登録したソースだけです（未登録は非共有。"
-                      "チャット・DM は登録にかかわらず非共有。会議と未知の種類は posts.kinds に public で登録したときだけ共有）。")
+            self.note("共有の置き場所の投稿は、visibility: private でなければ共有として扱います（取得元・チャネル・種類では判定しません）。"
+                      "チャット・DM など共有しないものは、非共有の置き場所に書き出してください。")
         if private:
             self.note("非共有投稿の本文は出来事ノートに、題名・パスはハブの索引や収穫結果に残ります。"
                       "本人専用の Vault とハブを使い、Git の送信先や同期先のアクセス権を確認してください。")
@@ -5342,7 +5295,7 @@ def cleanup_legacy(options):
         print("受け箱のあるハブを指定してください。")
         return 2
     items = inspect_legacy(hub)
-    print("現行は agent-cycle.yaml / agent-batch.yaml と明示登録の posts.sources。")
+    print("現行は agent-cycle.yaml / agent-batch.yaml と posts の置き場所。")
     print(legacy_summary(items))
     choices = []
     for item in items:

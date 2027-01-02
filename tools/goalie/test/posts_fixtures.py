@@ -9,12 +9,12 @@ from pathlib import Path
 CONFIG = Path(".goalie/config/goalie.json")
 
 
-# テストで共有として扱うソース（共有の上限を public で登録する）。未登録のソースは非共有になる。
+# 「今日」の試験で読む取得元。共有かどうかには関わらない。
 SHARED_SOURCES = {"teams": "public", "mail": "public"}
 
 
-def configure(hub: Path, public=(), private=(), me=None, sources=None) -> Path:
-    """ハブの goalie.json の posts に置き場所とソースの共有の上限を書く（ほかの設定は残す）。"""
+def configure(hub: Path, public=(), private=(), me=None) -> Path:
+    """ハブの goalie.json の posts に置き場所を書く（ほかの設定は残す）。"""
     path = Path(hub) / CONFIG
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -25,7 +25,6 @@ def configure(hub: Path, public=(), private=(), me=None, sources=None) -> Path:
     block["private"] = [str(Path(root)) for root in private]
     if me is not None:
         block["me"] = list(me)
-    block["sources"] = dict(SHARED_SOURCES if sources is None else sources)
     # 本体の未設定は「渡さない」。渡す試験は allow_private_copilot: true を明示する。
     block.setdefault("allow_private_copilot", False)
     data["posts"] = block

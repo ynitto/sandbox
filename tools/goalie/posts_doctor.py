@@ -26,7 +26,7 @@ def _group(name):
 class CacheCheck:
     """通常の読み取りなら再利用されるファイルだけ比較。通常の _Cache は破損時に削除するため開かない。"""
 
-    def __init__(self, stack, hub, sources):
+    def __init__(self, stack, hub):
         self.db = None
         self.now = time.time()
         self.checked = self.different = 0
@@ -41,8 +41,8 @@ class CacheCheck:
                 return
             db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
             stack.callback(db.close)
-            if db.execute("SELECT stamp FROM meta").fetchone() != (posts._cache_stamp(sources),):
-                self.reason = "読み取りコードか取得元設定が違うため再利用なし"
+            if db.execute("SELECT stamp FROM meta").fetchone() != (posts._cache_stamp(),):
+                self.reason = "読み取りコードが違うため再利用なし"
                 return
             self.db = db
         except sqlite3.Error:
@@ -208,16 +208,12 @@ def run(hub: Path) -> int:
         if not places:
             print("集約の置き場所が未設定です。")
             return 1
-        block = posts.read_config(hub)
-        sources = posts.read_sources(block)
         seen, held, scopes = {}, {}, {}
         print("集約を直接読み取っています。台帳・キャッシュは更新しません。", flush=True)
         with ExitStack() as stack:
-            cache = CacheCheck(stack, hub, sources)
+            cache = CacheCheck(stack, hub)
             items, warnings = posts.read_places(
-                places, seen_scopes=seen, held=held, sources=sources,
-                all_private_declared=posts.sources_state(block) == "empty",
-                file_scopes=scopes, compare_record=cache.compare)
+                places, seen_scopes=seen, held=held, file_scopes=scopes, compare_record=cache.compare)
             print(cache.summary())
         unmatched = posts.today_sources_doctor_line(hub, known=posts.item_sources(items))
         if unmatched:
