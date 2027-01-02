@@ -535,6 +535,18 @@ class PostsMarkTests(unittest.TestCase):
         self.assertEqual(len(list((self.box / "pending").glob("*.md"))), 1)
         self.assertNotIn("sending", self.pending())
 
+    def test_unknown_execution_is_not_resent(self):
+        self.post()
+        job = self.run_batch()["submitted"]["job_id"]
+        self.assertEqual(runner.claim_next(self.box), job)
+        self.assertIsNone(runner.claim_next(self.box, stale_sec=0))
+        self.assertTrue((self.box / "held" / "unknown" / f"{job}.md").exists())
+        result = self.run_batch()
+        self.assertEqual(result["collected"]["state"], "waiting")
+        self.assertEqual(self.pending()["job_id"], job)
+        self.assertEqual([p.stem for p in (self.box / "pending").glob("*.md")], [])
+        self.assertTrue((self.box / "running" / f"{job}.md").exists())
+
     def test_fenced_json_answer(self):
         self.post(body="山田さん\nok?")
         self.run_batch()
