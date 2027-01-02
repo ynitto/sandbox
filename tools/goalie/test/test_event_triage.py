@@ -189,6 +189,57 @@ class TriageTests(Base):
         self.assertIsNone(loaded["pending"])
         self.assertEqual(loaded["attempts"], ledger["attempts"])
 
+    def test_stopped_while_sending_checks_the_box_before_sending_again(self):
+        self.prepare()
+        self.post("p", "t", "議題を共有します", posted=self.at(-30))
+        self.sync()
+        with mock.patch.object(runner, "submit", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.triage(NOW)
+        pending = ft.load_ledger(self.ws)["pending"]
+        self.assertTrue(pending["sending"])
+        result = self.triage(NOW)
+        self.assertEqual(result["collected"]["state"], "unsent")
+        self.assertEqual(result["submitted"]["state"], "submitted")
+        self.assertEqual(len(list((self.box / "pending").glob("*-event-triage.md"))), 1)
+        self.assertNotIn("sending", ft.load_ledger(self.ws)["pending"])
+        ledger = ft.load_ledger(self.ws)
+        ledger["pending"]["sending"] = True
+        ft.save_ledger(self.ws, ledger)
+        result = self.triage(NOW)
+        self.assertEqual(result["collected"]["state"], "waiting")
+        self.assertEqual(len(list((self.box / "pending").glob("*-event-triage.md"))), 1)
+        self.assertNotIn("sending", ft.load_ledger(self.ws)["pending"])
+
+    def test_unknown_execution_is_not_resent(self):
+        self.prepare()
+        self.post("p", "t", "議題を共有します", posted=self.at(-30))
+        self.sync()
+        job = self.triage(NOW)["submitted"]["job_id"]
+        self.assertEqual(runner.claim_next(self.box), job)
+        self.assertIsNone(runner.claim_next(self.box, stale_sec=0))
+        self.assertTrue((self.box / "held" / "unknown" / f"{job}.md").exists())
+        result = self.triage(NOW)
+        self.assertEqual(result["collected"]["state"], "waiting")
+        self.assertEqual(ft.load_ledger(self.ws)["pending"]["job_id"], job)
+        self.assertEqual([p.stem for p in (self.box / "pending").glob("*.md")], [])
+        self.assertTrue((self.box / "running" / f"{job}.md").exists())
+
+    def test_changed_body_is_not_judged_and_is_triaged_again(self):
+        from posts_fixtures import revise
+        self.prepare()
+        source = self.post("p", "t", "議題を共有します", posted=self.at(-30))
+        self.sync()
+        self.triage(NOW)
+        pending = ft.load_ledger(self.ws)["pending"]
+        self.answer([dict(id="e1", summary="旧要約", level=2, reason="共有", next="")])
+        revise(source, source.read_text(encoding="utf-8").replace("議題を共有します", "議題を更新します"))
+        self.sync()
+        result = self.triage(NOW)
+        self.assertEqual(result["collected"]["events"], 0)
+        self.assertFalse(ft.judged(self.ws))
+        self.assertEqual(result["submitted"]["state"], "submitted")
+
     def test_private_before_claim(self):
         self.prepare()
         self.post("p", "t", "議題を共有します", posted=self.at(-30))

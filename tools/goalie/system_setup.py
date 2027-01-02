@@ -35,7 +35,7 @@ DAG_TEMPLATES = HERE / "dags"
 DAG_TEMPLATE_FILES = ("agent-cycle.example.yaml", "agent-batch.example.yaml")
 GOALIE = HERE / "goalie.py"
 GOALIE_MODULES = (
-    "goalie.py", "system_setup.py", "runner.py", "job_sweep.py", "job_unstick.py", "queue_cli.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
+    "goalie.py", "system_setup.py", "runner.py", "internal_requests.py", "job_sweep.py", "job_unstick.py", "queue_cli.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
     "personal_ops.py", "posts.py", "posts_doctor.py", "posts_normalize.py", "posts_mark.py", "event_list.py",
     "stages.py", "auto_update.py", "event_triage.py", "event_cards.py", "event_levels.py", "event_audit.py", "learning.py", "knowledge_digest.py", "knowledge_pages.py",
@@ -50,6 +50,8 @@ SYNC_DIRS = ("inbox", "proposal-inbox", "outbox")
 # install.py がいつも入れるスキル。ltm-use と skill-selector は git-skill-manager の registry.py を読む。
 STANDARD_SKILLS = ("persona-use", "ltm-use", "wiki-use", "statemachine-use", "gitlab-idd", "obsidian-use",
                    "git-skill-manager", "skill-selector")
+# 導入対象から外したスキル。前回の選択に残っていても、未導入とは扱わない。
+RETIRED_SKILLS = frozenset({"codd-gate"})
 WIKI_DIRS = ("memory", "atom", "topic", "memo", "shared", "meta")
 INSTALL_HINT = "リポジトリの clone で python tools/goalie/install.py を実行してください"
 REPORT_HEADING = "# パーソナルエージェント初期設定レポート\n"
@@ -1692,7 +1694,7 @@ class Wizard:
         # install.py で選んだスキル。記録が無ければ前回の設定を保つ。
         for names in (self.installed.get("local_skills"), self.settings.get("local_skills")):
             if isinstance(names, list) and all(isinstance(name, str) for name in names):
-                self.local_skills = list(names)
+                self.local_skills = [name for name in names if name not in RETIRED_SKILLS]
                 break
         self.select_tools()
 
@@ -3296,7 +3298,7 @@ class Wizard:
             self.note("集約マークダウン: 出来事一覧・「今日」・印付けが、共有と非共有の置き場所の集約マークダウンを読みます"
                       "（書き換えません）。非共有の投稿は posts.allow_private_copilot が true のときだけ Copilot に渡します。")
             self.note("共有として扱うのは posts.sources に public で登録したソースだけです（未登録は非共有。"
-                      "チャット・DM は登録にかかわらず非共有。会議の種類は posts.kinds の meeting を public にしたときだけ共有）。")
+                      "チャット・DM は登録にかかわらず非共有。会議と未知の種類は posts.kinds に public で登録したときだけ共有）。")
         if private:
             self.note("非共有投稿の本文は出来事ノートに、題名・パスはハブの索引や収穫結果に残ります。"
                       "本人専用の Vault とハブを使い、Git の送信先や同期先のアクセス権を確認してください。")

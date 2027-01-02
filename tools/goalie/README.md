@@ -94,7 +94,7 @@ Dagu（毎分）
 
 設定の画面では内容を確認し、Enter で受け箱やローカル設定を用意します。同期先と Dagu の DAG フォルダは自動検出し、人が行う作業は最後に一覧で表示します。確認ではファイルを変更しません。
 
-`install.py` は、既定で[スキル26個](../../docs/guides/personal-agent/README.md#導入と更新)を `~/.copilot/skills/` に導入・更新します。Kiro のホームまたは CLI を検出した場合は Kiro にも同じものを入れます。`skill-registry.json` への接続設定は `system setup` が補い、既存値は保持します。
+`install.py` は、既定で[スキル25個](../../docs/guides/personal-agent/README.md#導入と更新)を `~/.copilot/skills/` に導入・更新します。Kiro のホームまたは CLI を検出した場合は Kiro にも同じものを入れます。`skill-registry.json` への接続設定は `system setup` が補い、既存値は保持します。
 
 リポジトリ内スキルの配置先は生成物です。調整はリポジトリ側か別名のスキルで行ってください。更新時に Git 履歴で旧版と確認できない差分は、各エージェントホーム直下の `skill-backups/` に控えてから上書きし、件数と保存先を画面に表示します。控えに失敗したファイルは上書きせず「要確認」とします。
 
@@ -771,8 +771,18 @@ goalie は、外の収集の仕組みが書いた**集約マークダウン**を
 - チャット・DM は設定や共有の宣言にかかわらず常に非共有です。共有の置き場所では読まずに警告します。対象は `source` の名前にチャット・DM を含むもの（`teams-chat`・`teams-dm` など）と、Teams・会議の `source` で `channel`・`scope`・置き場所からのフォルダの途中に `chat`・`chats`・`dm` があるものです。
 - 会議は既定で非共有です。共有するときは次を書きます（共有の置き場所に置くことと、取得元の `public` 登録も必要です）。取得元と種類の両方に当てはまる投稿は両方の設定が要ります。
   - 会議の取得元（`teams-meeting`・`meeting` など）: `"sources": {"teams-meeting": "public"}`
-  - 種類が会議の投稿（`kind: meeting`）と、`source: teams` で `channel`・`scope`・フォルダの途中に `meeting`・`meetings` があるもの: `"kinds": {"meeting": "public"}`（`kinds` に書けるのは `meeting` だけです）
-- 種類（`kind`）は非共有に狭める目印として読みます。`dm`、共有にしていない `meeting`、未知の種類は、置き場所・`visibility`・取得元の登録にかかわらず非共有です。既知の共有の種類（`channel`・`mail` など）と `chat` は、種類だけでは共有にしません。過去に非共有と記録した投稿は、設定を変えても自動で共有に戻しません。
+  - 種類が会議の投稿（`kind: meeting`）と、`source: teams` で `channel`・`scope`・フォルダの途中に `meeting`・`meetings` があるもの: `"kinds": {"meeting": "public"}`
+- goalie が知らない種類（例: `kind: whiteboard`）も既定で非共有です。共有するときは `"kinds": {"whiteboard": "public"}` のように種類の名前ごとに登録します（大文字小文字・全角半角・`_` と `-` の違いは同じ名前とみなします）。会議は表記によらず `meeting` と書きます。DM などの固定の種類と既知の種類（`mail` など）は `kinds` に書けません。1 つの投稿に違う種類を重ねて書いたときは、全部が共有できる種類のときだけ共有になります。
+- 種類（`kind`）は非共有に狭める目印として読みます。`dm`、共有にしていない `meeting` と未知の種類は、置き場所・`visibility`・取得元の登録にかかわらず非共有です。既知の共有の種類（`channel`・`mail` など）と `chat` は、種類だけでは共有にしません。過去に非共有と記録した投稿は、設定を変えても自動で共有に戻しません。次の操作で確認してから戻せます。
+
+  ```powershell
+  python goalie.py posts check --dir C:/work/hub --release-meetings        # 会議の投稿
+  python goalie.py posts check --dir C:/work/hub --release-source teams     # 取得元の投稿すべて（--release-scope <scope> で絞れます）
+  # 表示されたファイルを確かめ、取得・集約・goalie の定期処理を停止してから、同じ指定に確認番号を付ける
+  python goalie.py posts check --dir C:/work/hub --release-meetings --confirm-release <確認番号>
+  ```
+
+  候補は、今の設定と置き場所で共有になる投稿だけです。非共有の置き場所にも写しがある投稿、`visibility: private` の投稿、チャット・DM は戻しません。競合や読み取りの異常がある投稿・取得範囲は保留します。作成済みの出来事・提案・非共有側のまとめは非共有のまま残ります。意図して非共有にしていた投稿も候補に出るので、ファイルを確かめてから確定してください。
 - 非共有の置き場所から読んだ投稿は、ファイルの書き方にかかわらず非共有として扱います。共有の置き場所に `visibility: private` のファイル・投稿があれば、読まずに警告します。
 - 非共有の置き場所は Vault・同期フォルダ・Git の外に置きます。ウィザードは非共有の置き場所に、全件を Git から外す `.gitignore` を置きます。
 - `me` は本人の呼び名です。印付けと、出来事一覧の本人宛ての判定に使います。
@@ -1852,6 +1862,11 @@ python C:\tools\goalie\goalie.py job run --dir C:\work\my-folder --prompt "docs 
 書きます。アプリが処理を
 終えると、報告が標準出力に出ます。
 
+報告ファイルは UTF-8（PowerShell では `-Encoding UTF8`）で保存します。
+既存の Windows の報告は BOM 付き UTF-16 と CP932 も読み、UTF-8 の BOM 付き・無しを優先します。
+どの文字コードでも読めない場合は受領せずに止めるため、報告ファイルを UTF-8 で保存し直して同じ報告コマンドを実行してください。
+すでに文字化けして保存された結果や手順記録は自動では書き換えません。
+
 | 終了コード | 意味 | やり直し |
 |---|---|---|
 | 0 | できた | — |
@@ -1968,7 +1983,7 @@ FIFO、Windows では名前付きパイプで取得します。受け箱と補�
 | [docs-followup](./menu/docs-followup.md) | コード変更に合わせたドキュメント更新案 | `target_dir` |
 | [test-maintenance](./menu/test-maintenance.md) | テストケースとコードの追加・更新案 | `lint_results`、`bindings` |
 | [changelog-draft](./menu/changelog-draft.md) | CHANGELOG の [Unreleased] 追記案 | `period` |
-| [drift-scan](./menu/drift-scan.md) | 検査で見つかった乖離の一覧と優先度 | `doc_drift_results`、`codd_gate_results` |
+| [drift-scan](./menu/drift-scan.md) | 検査で見つかった乖離の一覧と優先度 | `doc_drift_results` |
 
 ```powershell
 python nightly_menu.py list

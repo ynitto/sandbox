@@ -88,6 +88,23 @@ class ReportTest(unittest.TestCase):
 
     # ---- 1. 重複・古い目印
 
+    def test_one_message_and_legacy_finish_read_windows_reports(self):
+        report = "調査結果：日本語の報告です。"
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                job_id, out, (dispatch, finish) = self.hand()
+                self.assertIn(job.REPORT_ENCODING, out)
+                self.assertEqual(self.report(dispatch)[0], 0)
+                path = self.answer(job_id, finish, "")
+                path.write_bytes((("" if legacy else "OK\r\n") + report + "\r\n").encode("cp932"))
+                if legacy:
+                    code, out, err = call("finish", "--dir", str(self.hub), "--id", job_id,
+                                          "--status", "ok", "--report-file", str(path))
+                else:
+                    code, out, err = self.report(finish)
+                self.assertEqual(code, 0, err + out)
+                self.assertEqual(self.result(job_id), ("ok", report))
+
     def test_dangling_lock_does_not_create_target(self):
         job_id = self.hand()[0]
         lock = self.box / report_ticket.DIR / f"{job_id}.lock"

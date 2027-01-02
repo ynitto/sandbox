@@ -571,7 +571,7 @@ def step_text(box: Path, data: dict, base: str, token_arg: str, note: str = "", 
         lines += [f"[入力] ステートマシン {name} を始める前に、入力の値を依頼文から書き出します。推測で埋めません。"
                   "依頼文に無い値は空のままにします。",
                   *[f"  {i['key']}: {i['label']}{'（必須）' if i['required'] else ''}" for i in machine["input_decl"]],
-                  f"{answer} に 1 行 1 つ「キー: 値」で書きます。"]
+                  f"{answer} に 1 行 1 つ「キー: 値」で書きます。{runner.REPORT_ENCODING}"]
     else:
         n = machine["n"] + 1
         try:
@@ -607,7 +607,7 @@ def step_text(box: Path, data: dict, base: str, token_arg: str, note: str = "", 
         validator = action.get("output_validator") or ""
         first = (f"1 行目は {validator.split(':', 1)[1].replace(',', ' か ')} のどれか" if validator.startswith("startswith:")
                  else "1 行目から、このステートの出力")
-        lines += [f"結果を {answer} に書きます。", f"  {first}"]
+        lines += [f"結果を {answer} に書きます。{runner.REPORT_ENCODING}", f"  {first}"]
         choices = machine.get("choices") or []
         if choices and machine["phase"] in ("state", "evidence"):
             lines += ["  最後の行: 結果: <番号> 根拠: <1 文>（番号は次のどれか。決められなければ 0）",
