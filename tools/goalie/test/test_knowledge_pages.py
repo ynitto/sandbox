@@ -509,7 +509,74 @@ class PagesTests(unittest.TestCase):
         result = self.run_pages()
         self.assertEqual(result["collected"], "waiting")
         self.assertEqual(len(list((self.box / "pending").glob("*-knowledge-pages.md"))), 1)
-        self.assertTrue(self.ledger()["pending"]["sending"])   # 再編は待ちのあいだ sending を残す
+        # 受け箱で依頼を確認できたら sending を外す。
+        pending = self.ledger()["pending"]
+        self.assertNotIn("sending", pending)
+        (self.box / "pending" / f"{pending['job_id']}.md").unlink()
+        later = NOW + dt.timedelta(minutes=15)
+        result = self.run_pages(later)
+        self.assertEqual(result["collected"], "expired")
+        self.assertEqual(result["submitted"], "submitted")
+        ledger = self.ledger()
+        self.assertNotEqual(ledger["pending"]["job_id"], pending["job_id"])
+        self.assertEqual(ledger["failures"][pending["bundles"][0]["attempt"]], {"n": 0, "at": kp._stamp(later)})
+        self.assertFalse(ledger["rest"])
+
+    def test_incomplete_result_waits_without_resending(self):
+        self.post("a", "障害の原因はログの肥大化でした")
+        self.run_pages()
+        pending = self.ledger()["pending"]
+        path = self.box / "results" / f"{pending['job_id']}.md"
+        later = NOW + dt.timedelta(days=2)
+        request = self.box / "pending" / path.name
+        # 書きかけの結果と依頼が残っていれば、期限を過ぎても再送しない。
+        for folder, now in (("pending", NOW), ("pending", later), ("running", later), ("done", later)):
+            if request.parent.name != folder:
+                request = request.rename(self.box / folder / path.name)
+            for text in ("", "状態行のない回答"):
+                with self.subTest(folder=folder, now=now, text=text):
+                    path.write_text(text, encoding="utf-8")
+                    with patch.object(runner, "submit") as send:
+                        result = self.run_pages(now)
+                    self.assertEqual(result["collected"], "waiting")
+                    self.assertEqual(result["submitted"], "busy")
+                    self.assertEqual(self.ledger()["pending"], pending)
+                    send.assert_not_called()
+
+        request.unlink()
+        self.assertEqual(self.run_pages(later)["collected"], "expired")
+        ledger = self.ledger()
+        self.assertEqual(ledger["failures"][pending["bundles"][0]["attempt"]], {"n": 0, "at": kp._stamp(later)})
+        self.assertFalse(ledger["rest"])
+
+    def test_stale_request_withdrawn_after_incomplete_result_disappears(self):
+        self.post("a", "障害の原因はログの肥大化でした")
+        self.run_pages()
+        pending = self.ledger()["pending"]
+        path = self.box / "results" / f"{pending['job_id']}.md"
+        path.touch()
+
+        def parse_and_remove(text):
+            path.unlink(missing_ok=True)  # 結果を読んだあと、撤回時の再確認までに消えた
+            return None
+
+        with patch.object(runner, "parse_result", side_effect=parse_and_remove):
+            result = self.run_pages(NOW + dt.timedelta(days=2))
+        self.assertEqual(result["collected"], "unsent")
+        self.assertFalse((self.box / "pending" / path.name).exists())
+        self.assertFalse(self.ledger()["failures"])
+
+    def test_unreadable_submitted_at_does_not_trigger_withdrawal(self):
+        self.post("a", "障害の原因はログの肥大化でした")
+        self.run_pages()
+        ledger = self.ledger()
+        ledger["pending"]["submitted_at"] = "unknown"
+        kp.save_ledger(self.ws, ledger)
+        with patch.object(job_sweep, "withdraw_unsent") as withdraw:
+            result = self.run_pages(NOW + dt.timedelta(days=2))
+        self.assertEqual(result["collected"], "waiting")
+        self.assertEqual(self.ledger()["pending"], ledger["pending"])
+        withdraw.assert_not_called()
 
     def test_unknown_execution_is_not_resent(self):
         self.post("a", "障害の原因はログの肥大化でした", day=1)

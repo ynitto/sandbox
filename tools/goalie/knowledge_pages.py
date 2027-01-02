@@ -28,6 +28,7 @@ import sys
 from pathlib import Path
 
 import event_switch
+import internal_transport
 import knowledge_digest as kd
 import layout
 import posts as post_store
@@ -896,32 +897,24 @@ def collect(hub: Path, ledger: dict, items: dict, humans: dict, held: list[str],
     pending = ledger["pending"]
     if not pending:
         return "none"
-    box, job_id = runner.box_of(hub), pending["job_id"]
-    result = box / "results" / f"{job_id}.md"
-    alive = any((box / state / f"{job_id}.md").exists() for state in ("pending", "running", "dispatched", "done"))
-    if runner.posts_unsent(box, job_id) or pending.get("sending") and not alive and not result.exists():
-        ledger["pending"] = None
-        return "unsent"
-    if not result.is_file() or result.is_symlink():
+
+    def overdue():
         submitted = _time(pending["submitted_at"])
-        if alive:
-            if submitted and (now - submitted).total_seconds() > PENDING_STALE and (box / "pending" / f"{job_id}.md").is_file():
-                import job_sweep
-                if job_sweep.withdraw_unsent(hub, box, job_id, LABEL):
-                    ledger["pending"] = None
-                    return "unsent"
-            return "waiting"
-        ledger["pending"] = None         # 出典が変わって取り下げられた・結果が残っていない。今の投稿から選び直す
-        for bundle in pending["bundles"]:
-            _fail(ledger, bundle, now, count=False)
-        return "expired"
-    status, report = runner.parse_result(result.read_text(encoding="utf-8", errors="replace"))
+        return submitted is not None and (now - submitted).total_seconds() > PENDING_STALE
+
+    state, report = internal_transport.collect(hub, pending, LABEL, overdue=overdue)
+    if state == "waiting":
+        return state
     ledger["pending"] = None
-    if status != "ok":                   # 利用枠切れなど。束のせいとは限らないので数えず、きょうは休む
-        ledger["rest"] = now.date().isoformat()
+    if state == "unsent":
+        return state
+    if state in ("expired", "failed"):
+        # expired は出典の変更による取り下げや結果の消失。休まず今の投稿から選び直す。
+        if state == "failed":            # 利用枠切れなど。束のせいとは限らないので数えず、きょうは休む
+            ledger["rest"] = now.date().isoformat()
         for bundle in pending["bundles"]:
             _fail(ledger, bundle, now, count=False)
-        return "failed"
+        return state
     before = json.loads(json.dumps(ledger["pages"]))
     try:
         answer = _answer(report, pending["batch_id"])
@@ -1042,12 +1035,14 @@ def submit(hub: Path, wiki: Path, ledger: dict, work: dict, humans: dict, conf: 
 
 
 def _send(hub: Path, ledger: dict, pending: dict, prompt: str, now: dt.datetime) -> None:
-    job_id = runner.new_job_id(LABEL)
-    ledger["pending"] = {**pending, "job_id": job_id, "submitted_at": _stamp(now), "sending": True}
-    save_ledger(hub, ledger)
-    guard = {"identities": list(pending["hashes"]), "hashes": pending["hashes"], "visibility": pending["visibility"], "shared": False}
-    runner.submit(runner.box_of(hub), prompt, LABEL, stage=STAGE, job_id=job_id, intake_guard=guard)
-    ledger["pending"].pop("sending")
+    pending = {**pending, "job_id": runner.new_job_id(LABEL), "submitted_at": _stamp(now)}
+
+    def intake_guard():
+        hashes = pending["hashes"]
+        return {"identities": list(hashes), "hashes": hashes, "visibility": pending["visibility"], "shared": False}
+
+    internal_transport.submit(hub, ledger, pending, prompt, LABEL, STAGE,
+                              save_ledger=save_ledger, intake_guard=intake_guard)
 
 
 # ---------------------------------------------------------------- 週に 1 回の見直し
