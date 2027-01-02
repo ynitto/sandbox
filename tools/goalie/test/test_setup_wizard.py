@@ -49,13 +49,10 @@ class RenderGoalieConfigTests(unittest.TestCase):
                     "event_triage": {"learning": False}, "extra": [1]}
             path.write_text(json.dumps(dict(kept, schedule={"intake": {"every_min": 9}, "extra": 2},
                                             run={"stuck_threshold_sec": 77, "extra": 3, "outbox": "old"})))
-            for events in ("off", "on"):
-                data = json.loads(system_setup.render_goalie_config(hub, hub, hub, events=events))
-                for key in kept.keys() - {"event_triage"}:
+            for choice in ("", "off", "on"):
+                data = json.loads(system_setup.render_goalie_config(hub, hub, hub, post_proposals=choice))
+                for key in kept:   # 本人が書いた振り分けの設定も、選択で足しも削りもしない
                     self.assertEqual(data[key], kept[key])
-                self.assertFalse(data["event_triage"]["learning"])
-                self.assertIs(data["event_triage"].get("enabled", True), events == "on")
-                self.assertEqual("max_per_day" in data["event_triage"], events == "on")
                 self.assertEqual(data["run"]["outbox"], (hub / "outbox").as_posix())
                 self.assertEqual(data["run"]["stuck_threshold_sec"], 77)
                 self.assertEqual(data["run"]["extra"], 3)
@@ -64,7 +61,7 @@ class RenderGoalieConfigTests(unittest.TestCase):
                 self.assertEqual(data["schedule"]["extra"], 2)
                 self.assertIn("harvest", data["schedule"])
 
-                settings = {"dagu": root, "sync": root, "artifacts": root, "events": events}
+                settings = {"dagu": root, "sync": root, "artifacts": root, "post_proposals": choice}
                 expected = next(text for _, dest, text in personal_ops.expected_files(hub, settings) if dest == path)
                 self.assertEqual(json.loads(expected), data)
             path.write_text("{")
@@ -102,10 +99,10 @@ class SetupWizardTests(unittest.TestCase):
     def test_groups_and_feature_choices(self):
         self.assertEqual(len(system_setup.GROUPS), 7)
         self.assertCountEqual([key for _, keys in system_setup.GROUPS for key in keys], system_setup.FIELDS)
-        self.assertEqual(system_setup.item("today"), "6「Obsidianに出す機能」の3")
+        self.assertEqual(system_setup.item("today"), "6「投稿の提案と今日」の3")
         self.assertEqual(system_setup.item("update_source"), "1「保存場所」の5")
         options = ("--sync-dir", str(self.sync))
-        answers = (edit("posts_copilot", "1") + edit("digest", "2") + [""])
+        answers = (edit("post_proposals", "1") + edit("posts_copilot", "1") + edit("digest", "2") + [""])
         code, screen, _ = self.converse(answers, *options)
         self.assertEqual(code, 0)
         self.assertNotIn("取得元ごとの共有区分", screen)
@@ -116,14 +113,14 @@ class SetupWizardTests(unittest.TestCase):
         data["posts"].update(sources={"teams": "private"}, kinds={"meeting": "public"})   # 残っていた設定は断りなく消さない
         data["event_triage"]["watch_keywords"] = ["保持"]
         path.write_text(json.dumps(data), encoding="utf-8")
-        self.converse(edit("events", "0") + [""], *options)
+        self.converse(edit("post_proposals", "0") + [""], *options)
         self.converse([""], *options)
         data = system_setup.read_object(path)
         self.assertEqual(data["posts"]["sources"], {"teams": "private"})
         self.assertEqual(data["posts"]["kinds"], {"meeting": "public"})
         self.assertIs(data["posts"]["allow_private_copilot"], True)
         self.assertIs(data["knowledge_digest"]["enabled"], True)
-        self.assertIs(data["event_triage"]["enabled"], False)
+        self.assertIsNot(data["event_triage"].get("enabled"), False)   # 「しない」でも振り分けとカードは使う
         self.assertEqual(data["event_triage"]["watch_keywords"], ["保持"])
         self.converse(edit("digest", "1") + edit("posts_copilot", "0") + [""], *options)
         data = system_setup.read_object(path)
@@ -351,16 +348,15 @@ class SetupWizardTests(unittest.TestCase):
     def test_manual_switches_survive(self):
         policy = self.make_workspace_hub()
         options = ("--sync-dir", str(self.sync), "--posts-me", "山田")
-        self.invoke("--yes", *options)
-        obsidian = system_setup.layout.place(self.hub, "obsidian.json")
-        for path, section, key in ((policy, "discovery", "enabled"), (obsidian, "events", "events")):
+        self.invoke("--yes", *options, "--post-proposals", "on")
+        config_path = self.hub / system_setup.GOALIE_CONFIG
+        for path, section in ((policy, "discovery"), (config_path, "event_triage")):
             data = system_setup.read_object(path)
-            data[section][key] = False
+            data[section]["enabled"] = False
             path.write_text(json.dumps(data), encoding="utf-8")
         self.invoke("--yes", *options)
         self.assertIs(system_setup.read_object(policy)["discovery"]["enabled"], False)
-        self.assertIs(system_setup.read_object(obsidian)["events"]["events"], False)
-        config = system_setup.read_object(self.hub / system_setup.GOALIE_CONFIG)
+        config = system_setup.read_object(config_path)
         self.assertIs(config["event_triage"]["enabled"], False)
         self.assertNotIn("sources", config["posts"])
         self.assertNotIn("allow_private_copilot", config["posts"])
@@ -809,7 +805,7 @@ class SetupWizardTests(unittest.TestCase):
         options = ("--sync-dir", str(self.sync))
         self.invoke("--yes", *options)
         with patch.object(posts, "today_sources_unmatched", return_value=True) as check:
-            _, screen, _ = self.converse(edit("events", "1") + edit("today", "") + ["q"], *options)
+            _, screen, _ = self.converse(edit("post_proposals", "1") + edit("today", "") + ["q"], *options)
         self.assertGreater(screen.count("取得元が実在と一致しません"), 1)
         self.assertEqual(check.call_count, 1)
 
@@ -979,21 +975,21 @@ class SetupWizardTests(unittest.TestCase):
     def test_digest_row_matches_what_batch_runs(self):
         import event_switch
         import stages
-        options = ("--sync-dir", str(self.sync))
+        options = ("--sync-dir", str(self.sync), "--post-proposals", "off")
         self.converse([""], *options)
         path = self.hub / system_setup.GOALIE_CONFIG
         for disabled in (False, True):
             with self.subTest(triage_disabled=disabled):
                 data = system_setup.read_object(path)
                 if disabled:
-                    data["event_triage"]["enabled"] = False   # 一覧は使うが、振り分けだけ手で止めた
+                    data["event_triage"]["enabled"] = False   # 振り分けを手で止めた
                 path.write_text(json.dumps(data), encoding="utf-8")
                 code, screen, _ = self.converse([""], *options)
                 self.assertEqual(code, 0)
                 running = any(key == "event_triage" for key, *_ in stages.slow_stages(self.hub, stages.read_config(self.hub)))
                 self.assertIs(event_switch.effective(self.hub)["digest"], running)
                 self.assertIs(running, not disabled)
-                self.assertIn("まとめ 一覧に追随（" + ("ON" if running else "OFF") + "）", screen)
+                self.assertIn("まとめ 振り分けに追随（" + ("ON" if running else "OFF") + "）", screen)
 
     def test_today_pilot_modules_are_installed_and_hand_edits_are_kept(self):
         self.invoke("--yes", "--today", "off")
@@ -1074,14 +1070,17 @@ class SetupWizardTests(unittest.TestCase):
                 names = [step["name"] for step in yaml.safe_load(dag)["steps"]]
                 self.assertEqual(names[-1], "run")
                 config = json.loads(system_setup.render_goalie_config(self.hub, self.sync, self.root))
-                self.assertEqual("harvest" in config, proposals)
+                self.assertNotIn("harvest", config)   # 未選択なら段を足さない
+                chosen = json.loads(system_setup.render_goalie_config(self.hub, self.sync, self.root,
+                                                                      post_proposals="on"))
+                self.assertEqual("harvest" in chosen, proposals)
                 self.assertEqual(config["run"]["outbox"], (self.sync / "outbox").as_posix())
                 self.assertEqual(config["run"]["proposal_inbox"], (self.sync / "proposal-inbox").as_posix())
                 output = self.invoke("--check")
                 self.assertEqual(("ハブをワークスペースにできない" in output
                                   or "ハブをワークスペースにした後" in output), not proposals)
                 self.assertEqual("採否用 JSON を proposal-inbox に保存" in output, proposals)
-                self.assertEqual("harvest は 6 時・13 時・20 時に動きます" in output, proposals)
+                self.assertEqual("候補収集（harvest）は、設定にあれば 6 時・13 時・20 時に動きます" in output, proposals)
                 self.assertNotIn("毎朝 8 時", output)
                 self.assertFalse(self.harvest.exists())
 
@@ -1842,7 +1841,7 @@ class SetupWizardTests(unittest.TestCase):
         private.mkdir()
         (public / "teams.md").write_text("---\nschema_version: 1\n---\n", encoding="utf-8")
         before = (public / "teams.md").read_bytes()
-        output = self.invoke("--events", "off", "--posts-public", str(public), "--posts-private", str(private))
+        output = self.invoke("--post-proposals", "off", "--posts-public", str(public), "--posts-private", str(private))
         self.assertIn("本人専用の Vault", output)
         posts = json.loads(config_path.read_text(encoding="utf-8"))["posts"]
         self.assertEqual(posts, {"public": [public.as_posix()], "private": [private.as_posix()]})
@@ -1855,10 +1854,10 @@ class SetupWizardTests(unittest.TestCase):
         config = yaml.safe_load((self.root / "change-watch/change-watch.yaml").read_text(encoding="utf-8"))
         self.assertEqual(set(config["sources"]), {"teams-requests"})
         # 再実行は goalie.json の今の値を使う。
-        self.invoke("--events", "off")
+        self.invoke("--post-proposals", "off")
         self.assertEqual(json.loads(config_path.read_text(encoding="utf-8"))["posts"], posts)
         # 重なった置き場所は記録しない（要確認）。
-        output = self.invoke("--events", "off", "--posts-private", str(public / "dm"), check=False)
+        output = self.invoke("--post-proposals", "off", "--posts-private", str(public / "dm"), check=False)
         self.assertIn("重なっています", output)
         self.assertEqual(json.loads(config_path.read_text(encoding="utf-8"))["posts"], posts)
 
@@ -1889,11 +1888,11 @@ class SetupWizardTests(unittest.TestCase):
             prompt.assert_not_called()
             self.assertEqual(ledger_path.read_bytes(), before)
         # 旧スコープを自動削除しない。通常の対話設定だけ、選択の機会を出す。
-        code, screen, _ = self.converse(["", ""], "--events", "off")
+        code, screen, _ = self.converse(["", ""], "--post-proposals", "off")
         self.assertEqual(code, 0)
         self.assertIn("'mail' / 'outlook'", screen)
         self.assertEqual(json.loads(ledger_path.read_text(encoding="utf-8"))["sources"], prior["sources"])
-        code, screen, _ = self.converse(["", "2"], "--events", "off")
+        code, screen, _ = self.converse(["", "2"], "--post-proposals", "off")
         self.assertEqual(code, 0)
         self.assertIn("監視を 1 件解除", screen)
         after = json.loads(ledger_path.read_text(encoding="utf-8"))
@@ -1915,7 +1914,7 @@ class SetupWizardTests(unittest.TestCase):
         (wiki / "manual").mkdir()
         (wiki / "manual/file").touch()
         subprocess.run(["git", "-C", str(wiki), "add", "-f", "manual/file"], check=True)
-        wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub, "--yes", "--events", "off",
+        wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub, "--yes", "--post-proposals", "off",
                                   "--posts-public", public, "--posts-private", private)
         wizard.resolve_settings()
         wizard.runner = runner
@@ -1944,7 +1943,7 @@ class SetupWizardTests(unittest.TestCase):
         wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
         wizard.resolve_settings()
         self.assertEqual(wizard.posts_places, {"posts_public": [], "posts_private": []})
-        self.invoke("--events", "off")
+        self.invoke("--post-proposals", "off")
         self.assertNotIn("posts", json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8")))
 
     def make_workspace_hub(self):
@@ -2027,14 +2026,16 @@ class SetupWizardTests(unittest.TestCase):
     def test_posts_marking_is_opt_in(self):
         policy = self.make_workspace_hub()
         before = json.loads(policy.read_text(encoding="utf-8"))
-        output = self.invoke("--events", "off")
+        output = self.invoke("--post-proposals", "off")
         self.assertIn(f"確認画面の {system_setup.item('posts_me')} で本人の呼び名を指定すると動きます", output)
         self.assertIn(f"確認画面の {system_setup.item('posts_public')}・{system_setup.item('posts_private')} で指定する",
                       output)
         self.assertEqual(sorted(path.name for path in self.dag.parent.glob("*.yaml")), ["agent-batch.yaml", "agent-cycle.yaml"])
         self.assertNotIn("posts", json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8")))
         self.assertEqual(json.loads(policy.read_text(encoding="utf-8")),
-                         {**before, "tools": {"allow": ["create_session"], "mode": "assist"}})
+                         {**before, "tools": {"allow": ["create_session"], "mode": "assist"},
+                          "discovery": {**before.get("discovery", {}), "enabled": True,
+                                        "collectors": {"posts": {"enabled": True, "harvest": False}}}})
 
     def test_posts_mark_and_collector_are_configured(self):
         self.install_files("--root-dir", self.root)
@@ -2047,11 +2048,12 @@ class SetupWizardTests(unittest.TestCase):
         public.mkdir()
         private.mkdir()
         options = ("--obsidian-vault", str(vault), "--posts-me", "山田 太郎", "--posts-me", "@yamada",
-                   "--posts-public", str(public), "--posts-private", str(private))
+                   "--posts-public", str(public), "--posts-private", str(private), "--post-proposals", "on")
         before = self.snapshot()
         for mode in ("--check",):
             output = self.invoke(mode, *options)
             self.assertIn("discovery.collectors.posts.enabled を true", output)
+            self.assertIn("discovery.collectors.posts.harvest を true", output)
             self.assertEqual(self.snapshot(), before)
         output = self.invoke("--yes", *options)
         self.assertIn("Teams・メールの読み込み（済）", output)
@@ -2233,7 +2235,7 @@ class SetupWizardTests(unittest.TestCase):
         (self.hub / "state.json").unlink()
         policy = self.make_workspace_hub()
         policy.unlink()
-        output = self.invoke("--posts-me", "山田")
+        output = self.invoke("--posts-me", "山田", "--post-proposals", "on")
         self.assertIn("posts）は未設定", output)
         self.assertIn("Teams・メールの読み込み（未設定）", output)
         self.assertFalse(policy.exists())
@@ -2264,10 +2266,22 @@ class SetupWizardTests(unittest.TestCase):
         settings = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
         self.assertEqual((settings["posts_me"], settings["posts_public"]), ([], []))
 
-    def events_files(self):
-        obsidian = json.loads((self.hub / ".goalie/obsidian.json").read_text(encoding="utf-8"))
+    def proposal_files(self):
+        """経路に関わる設定（policy.json の収集元、goalie.json の候補収集と振り分け）。"""
+        config = json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8"))
         policy = json.loads((self.hub / "policy.json").read_text(encoding="utf-8"))
-        return obsidian.get("events"), policy["discovery"]["collectors"]["posts"]
+        collector = policy.get("discovery", {}).get("collectors", {}).get("posts")
+        return collector, config.get("harvest"), config.get("event_triage")
+
+    def test_planned_routes_keep_old_triage_stop(self):
+        preview = SimpleNamespace(hub=self.hub, today_block={}, make_workspace=False)
+        config = {"feed_triage": {"enabled": False}, "event_triage": {},
+                  "today_pilot": dict(enabled=True, private_hub=True, ui_approve=True)}
+        policy = dict(discovery=dict(enabled=True, collectors=dict(posts=dict(enabled=True))))
+        with patch.object(system_setup, "read_object", side_effect=[config, policy]):
+            routes = system_setup.Wizard.planned_routes(preview)
+        self.assertFalse(routes["triage"])
+        self.assertNotIn("今日のカード", routes["routes"])
 
     def test_migrate_post_settings_keeps_stops(self):
         self.make_workspace_hub()
@@ -2278,90 +2292,151 @@ class SetupWizardTests(unittest.TestCase):
         obsidian = self.hub / ".goalie/obsidian.json"
         policy = self.hub / "policy.json"
         config = system_setup.read_object(obsidian)
-        config["events"] = {"intake": False, "max_drafts_per_day": 3}
+        config["events"] = retired = {"intake": False, "max_drafts_per_day": 3}
         obsidian.write_text(json.dumps(config), encoding="utf-8")
         data = system_setup.read_object(policy)
-        collectors = data["discovery"]["collectors"]
-        collectors["info_intake"] = collectors.pop("posts")
-        collectors["info_intake"]["enabled"] = False
+        data.setdefault("discovery", {}).setdefault("collectors", {})["info_intake"] = {"enabled": False}
         policy.write_text(json.dumps(data), encoding="utf-8")
         issues = [x for x in system_setup.inspect_legacy(self.hub) if x.impact.startswith("旧設定 ")]
-        self.assertEqual({x.path for x in issues}, {policy, obsidian})
+        self.assertEqual({x.path for x in issues}, {policy})
         self.assertFalse(any(x.selectable for x in issues))
         for _ in range(2):
             self.invoke(*options)
-            self.assertEqual(self.events_files(), ({"events": False, "max_drafts_per_day": 3},
-                                                 {"enabled": False, "harvest": False}))
-            self.assertNotIn("info_intake", system_setup.read_object(policy)["discovery"]["collectors"])
+            collectors = system_setup.read_object(policy)["discovery"]["collectors"]
+            self.assertEqual(collectors, {"posts": {"enabled": False, "harvest": True}})
+            self.assertEqual(system_setup.read_object(obsidian)["events"], retired)   # 廃止した設定は移しも消しもしない
 
-    def test_events_are_configured_and_switched(self):
+    def test_post_proposals_are_configured_and_switched(self):
         self.install_files("--root-dir", self.root)
-        self.make_workspace_hub()
+        policy = self.make_workspace_hub()
         vault = self.root / "Vault"
         vault.mkdir()
         aggregated = self.root / "aggregated"
         aggregated.mkdir()
-        options = ("--obsidian-vault", str(vault), "--events", "on", "--posts-public", str(aggregated))
+        options = ("--obsidian-vault", str(vault), "--post-proposals", "on", "--posts-public", str(aggregated))
         before = self.snapshot()
-        for mode in ("--check",):
-            output = self.invoke(mode, *options)
-            self.assertIn("出来事一覧を使います", output)
-            self.assertIn("harvest を false にし", output)
-            self.assertEqual(self.snapshot(), before)
+        output = self.invoke("--check", *options)
+        self.assertIn("投稿を自動で提案にします", output)
+        self.assertIn("discovery.collectors.posts.harvest を true にします", output)
+        self.assertIn("投稿が提案になる経路", output)
+        self.assertEqual(self.snapshot(), before)
         output = self.invoke("--yes", *options)
         self.assertIn("Teams・メールの読み込み（済）", output)
-        events, collector = self.events_files()
-        self.assertEqual(events, {"events": True})
-        self.assertEqual(collector, {"enabled": True, "harvest": False})
-        self.assertEqual(json.loads(self.state.read_text(encoding="utf-8"))["settings"]["events"], "on")
+        self.assertEqual(self.proposal_files(), ({"enabled": True, "harvest": True}, {}, system_setup.TRIAGE_DEFAULTS))
+        self.assertIs(system_setup.read_object(policy)["discovery"]["enabled"], True)
+        obsidian = self.hub / ".goalie/obsidian.json"
+        self.assertNotIn("events", system_setup.read_object(obsidian))
+        self.assertIsNot(system_setup.read_object(self.hub / system_setup.GOALIE_CONFIG)["today_pilot"].get("copilot_dispatch"), True)
+        self.assertEqual(json.loads(self.state.read_text(encoding="utf-8"))["settings"]["post_proposals"], "on")
 
-        # ウィザードの設定のまま、期限の近い投稿は AI の整理を待たずに出来事ノートになる。
+        # ウィザードの設定のまま、投稿は台帳に入る。ノートと一覧は作らない。
         goalie = WIZARD.with_name("goalie.py")
         fixtures.post_file(aggregated, "teams/general/m1.md", id="m1", title="見積りの件", due_at=dt.date.today().isoformat(),
                            posted_at=dt.datetime.now(dt.timezone.utc).isoformat(), body="返事をください")
         for _ in range(2):
             subprocess.run([sys.executable, "-B", str(goalie), "vault", "sync", "--dir", str(self.hub), "--settle-sec", "0"],
                            check=True, capture_output=True, encoding="utf-8")
-        notes = list((vault / "agent/events").rglob("*出来事*.md"))
-        self.assertEqual(len(notes), 1)
-        self.assertIn("direction: 予定に入れる", notes[0].read_text(encoding="utf-8"))
+        ledger = json.loads(system_setup.layout.place(self.hub, "events.json").read_text(encoding="utf-8"))
+        self.assertEqual([e["direction"] for e in ledger["events"].values()], ["予定に入れる"])
+        self.assertEqual([p for p in (vault / "agent/events").rglob("*") if p.is_file()], [])
+        self.assertFalse((vault / "agent/events.base").exists())
 
-        # 再実行は前回の選択を使い、何も変えない。手で足した events の項目は残す。
-        obsidian = self.hub / ".goalie/obsidian.json"
-        config = json.loads(obsidian.read_text(encoding="utf-8"))
-        config["events"]["max_drafts_per_day"] = 3
-        obsidian.write_text(json.dumps(config), encoding="utf-8")
-        self.assertIn("Teams・メールの読み込み（済）", self.invoke("--check", "--obsidian-vault", str(vault)))
+        # 再実行は前回の選択を使い、何も変えない（二度目も同じ）。
+        files = (policy, self.hub / system_setup.GOALIE_CONFIG, obsidian)
+        kept = [path.read_bytes() for path in files]
+        for _ in range(2):
+            self.assertIn("Teams・メールの読み込み（済）", self.invoke("--yes", "--obsidian-vault", str(vault)))
+            self.assertEqual([path.read_bytes() for path in files], kept)
         drift = [sys.executable, "-B", str(goalie), "system", "drift", "--dir", str(self.hub)]
-        self.assertNotIn("出来事一覧", subprocess.run(drift, capture_output=True, encoding="utf-8").stdout)
+        self.assertNotIn("投稿の提案", subprocess.run(drift, capture_output=True, encoding="utf-8").stdout)
 
-        output = self.invoke("--yes", "--obsidian-vault", str(vault), "--events", "off")
-        self.assertIn("出来事一覧は使いません（obsidian.json", output)
-        self.assertEqual(self.events_files(), ({"events": False, "max_drafts_per_day": 3}, {"enabled": True}))
+        # 「しない」は候補収集だけを止め、振り分けと「今日」のカードは残す。
+        output = self.invoke("--yes", "--obsidian-vault", str(vault), "--post-proposals", "off")
+        self.assertIn("投稿を自動で提案にしません", output)
+        self.assertEqual(self.proposal_files(), ({"enabled": True, "harvest": False}, {}, system_setup.TRIAGE_DEFAULTS))
 
-        # 手で戻したら drift が知らせる。
-        config["events"]["events"] = True
-        obsidian.write_text(json.dumps(config), encoding="utf-8")
+        # drift で差を知らせ、再実行で前回の明示OFFに戻す。
+        data = system_setup.read_object(policy)
+        data["discovery"]["collectors"]["posts"]["harvest"] = True
+        policy.write_text(json.dumps(data), encoding="utf-8")
         output = subprocess.run(drift, capture_output=True, encoding="utf-8").stdout
-        self.assertIn(f"手編集 出来事一覧 ({obsidian})", output)
+        self.assertIn(f"手編集 投稿の提案 ({policy})", output)
+        self.invoke("--yes", "--obsidian-vault", str(vault))
+        self.assertIs(self.proposal_files()[0]["harvest"], False)
         archive = self.root / "settings.zip"
         output = subprocess.run([sys.executable, "-B", str(goalie), "system", "backup", "--dir", str(self.hub),
                                  "--output", str(archive)], capture_output=True, encoding="utf-8").stdout
         self.assertIn(f"控え Obsidian の接続設定 ({obsidian})", output)
 
-    def test_events_default_to_on_and_a_saved_choice_wins(self):
+    def test_post_proposals_default_on_and_saved_off(self):
+        policy = self.make_workspace_hub()
+        options = ("--sync-dir", str(self.sync))
+        output = self.invoke("--yes", *options)
+        self.assertIn("既定ON", output)
+        self.assertEqual(self.proposal_files(), ({"enabled": True, "harvest": True}, {}, system_setup.TRIAGE_DEFAULTS))
+        path = self.hub / system_setup.GOALIE_CONFIG
+        config = system_setup.read_object(path)
+        config.setdefault("posts", {})["allow_private_copilot"] = False
+        config["today_pilot"].update(private_vault=False, copilot_dispatch=False)
+        path.write_text(json.dumps(config), encoding="utf-8")
+        for old in ("off", "on"):
+            state = system_setup.read_object(self.state)
+            self.assertNotIn("post_proposals", state["settings"])
+            state["settings"]["events"] = old
+            self.state.write_text(json.dumps(state), encoding="utf-8")
+            data = system_setup.read_object(policy)
+            data["discovery"]["collectors"]["posts"].update(harvest=False, allow_private=False)
+            policy.write_text(json.dumps(data), encoding="utf-8")
+            _, screen, _ = self.converse([""], *options)
+            self.assertIn("既定ON", screen)
+            self.assertIn("旧「出来事一覧」の選択とは無関係", screen)
+            self.assertIn("  ! 投稿の自動提案は既定ONです", screen)   # 確認画面だけでなく結果にも出す
+            self.assertEqual(self.proposal_files()[0], {"enabled": True, "harvest": True, "allow_private": False})
+            saved = system_setup.read_object(path)
+            self.assertIs(saved["posts"]["allow_private_copilot"], False)
+            self.assertEqual(saved["today_pilot"], config["today_pilot"])
+        self.invoke("--yes", "--post-proposals", "off", *options)
+        self.invoke("--yes", *options)
+        self.assertIs(self.proposal_files()[0]["harvest"], False)
+
+    def test_choice_never_resumes_an_explicit_stop(self):
+        policy = self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        options = ("--yes", "--obsidian-vault", str(vault))
+        self.invoke(*options, "--post-proposals", "off")
+        config_path = self.hub / system_setup.GOALIE_CONFIG
+        config = system_setup.read_object(config_path)
+        config["event_triage"] = {"enabled": False, "watch_keywords": ["障害"]}
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        data = system_setup.read_object(policy)
+        data["discovery"]["enabled"] = False
+        policy.write_text(json.dumps(data), encoding="utf-8")
+        for choice in ("on", "off"):
+            with self.subTest(choice):
+                output = self.invoke(*options, "--post-proposals", choice)
+                self.assertIn("停止", output)
+                collector, _, triage = self.proposal_files()
+                self.assertIs(collector["harvest"], choice == "on")
+                self.assertEqual(triage, {"enabled": False, "watch_keywords": ["障害"]})
+                self.assertIs(system_setup.read_object(policy)["discovery"]["enabled"], False)
+
+    def test_choice_does_not_touch_delivery_permission(self):
         self.make_workspace_hub()
         vault = self.root / "Vault"
         vault.mkdir()
-        output = self.invoke("--yes", "--obsidian-vault", str(vault))
-        self.assertIn("出来事一覧を使います", output)
-        self.assertEqual(self.events_files(), ({"events": True}, {"enabled": True, "harvest": False}))
-        self.assertEqual(json.loads(self.state.read_text(encoding="utf-8"))["settings"]["events"], "on")
-        self.invoke("--yes", "--obsidian-vault", str(vault), "--events", "off")
-        self.invoke("--yes", "--obsidian-vault", str(vault))
-        self.assertEqual(self.events_files(), ({"events": False}, {"enabled": True}))
-        self.assertEqual(json.loads(self.state.read_text(encoding="utf-8"))["settings"]["events"], "off")
-
+        options = ("--yes", "--obsidian-vault", str(vault))
+        self.invoke(*options)
+        path = self.hub / system_setup.GOALIE_CONFIG
+        for allowed in (False, True):
+            config = system_setup.read_object(path)
+            config["today_pilot"]["copilot_dispatch"] = allowed
+            path.write_text(json.dumps(config), encoding="utf-8")
+            today = config["today_pilot"]
+            for choice in ("on", "off"):
+                with self.subTest(allowed=allowed, choice=choice):
+                    self.invoke(*options, "--post-proposals", choice)
+                    self.assertEqual(system_setup.read_object(path)["today_pilot"], today)
 
     def test_a_vault_is_required(self):
         system_setup.obsidian_settings_path(self.home).unlink()
@@ -2385,15 +2460,17 @@ class SetupWizardTests(unittest.TestCase):
     def test_hub_becomes_a_workspace_by_default_and_keeps_its_policy(self):
         self.hub.mkdir()
         (self.hub / "policy.json").write_text(json.dumps({"custom": 1}), encoding="utf-8")
-        output = self.invoke("--events", "off")
+        output = self.invoke("--post-proposals", "off")
         self.assertIn("ハブをワークスペースにしました", output)
         self.assertTrue(system_setup.is_workspace(self.hub))
         self.assertEqual(json.loads((self.hub / "policy.json").read_text(encoding="utf-8")),
-                         {"custom": 1, "tools": {"allow": ["create_session"], "mode": "assist"}})
+                         {"custom": 1, "tools": {"allow": ["create_session"], "mode": "assist"},
+                          "discovery": {"enabled": True,
+                                        "collectors": {"posts": {"enabled": True, "harvest": False}}}})
         config = json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8"))
         self.assertEqual(config["harvest"], {})
         self.assertFalse(self.harvest.exists())
-        self.assertNotIn("ハブをワークスペースにしました", self.invoke("--events", "off"))
+        self.assertNotIn("ハブをワークスペースにしました", self.invoke("--post-proposals", "off"))
 
 
     def test_hub_with_an_unreadable_goal_state_is_not_converted(self):
@@ -2406,32 +2483,31 @@ class SetupWizardTests(unittest.TestCase):
         self.assertFalse(system_setup.is_workspace(self.hub))
         self.assertFalse(self.harvest.exists())
 
-    def test_events_are_written_even_without_a_hub_policy(self):
+    def test_choice_works_without_a_hub_policy(self):
         self.make_workspace_hub().unlink()
         vault = self.root / "Vault"
         vault.mkdir()
-        output = self.invoke("--yes", "--obsidian-vault", str(vault), check=False)
-        self.assertIn("Teams・メールの読み込み（未設定）", output)
-        config = json.loads((self.hub / ".goalie/obsidian.json").read_text(encoding="utf-8"))
-        self.assertEqual(config["events"], {"events": True})
+        output = self.invoke("--yes", "--obsidian-vault", str(vault), "--post-proposals", "on", check=False)
+        self.assertIn("Teams・メールの読み込み", output)
+        self.assertIn("作成後に再実行してください", output)
+        self.assertEqual(system_setup.read_object(self.state)["settings"]["post_proposals"], "on")
+        self.assertNotIn("events", system_setup.read_object(self.hub / ".goalie/obsidian.json"))
 
-
-    def test_confirm_screen_asks_events(self):
+    def test_confirm_screen_asks_post_proposals(self):
         self.make_workspace_hub()
         vault = self.root / "Vault"
         vault.mkdir()
-        code, screen, _ = self.converse(["6", "1", "2", "1", "0", "", ""], "--obsidian-vault", str(vault),
-                                        "--sync-dir", str(self.sync))
+        options = ("--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
+        code, screen, _ = self.converse(["6", "1", "2", "1", "0", "", ""], *options)
         self.assertEqual(code, 0)
-        self.assertIn("1. 出来事一覧: 使う（既定）", screen)
+        self.assertIn("6. 投稿の提案と今日", screen)
+        self.assertIn("1. 投稿を自動で提案にする: する（既定ON）", screen)
         self.assertIn("1 か 0 を入力してください", screen)
-        self.assertIn("1. 出来事一覧: 使わない（変更）", screen)
-        saved = json.loads((self.hub / ".goalie/obsidian.json").read_text(encoding="utf-8"))
-        self.assertNotIn("feed", saved)
-        self.assertFalse(saved.get("events"))
-        _, screen, _ = self.converse(edit("events", "1") + [""], "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
-        self.assertIn("1. 出来事一覧: 使わない（前回）", screen)
-        self.assertEqual(self.events_files(), ({"events": True}, {"enabled": True, "harvest": False}))
+        self.assertIn("1. 投稿を自動で提案にする: しない（振り分けと今日のカードは使う）（変更）", screen)
+        self.assertIs(self.proposal_files()[0]["harvest"], False)
+        _, screen, _ = self.converse(edit("post_proposals", "1") + [""], *options)
+        self.assertIn("1. 投稿を自動で提案にする: しない（振り分けと今日のカードは使う）（前回）", screen)
+        self.assertEqual(self.proposal_files()[0], {"enabled": True, "harvest": True})
 
     def write_obsidian_settings(self, vaults):
         settings = system_setup.obsidian_settings_path(self.home)
@@ -2631,7 +2707,7 @@ class SetupWizardTests(unittest.TestCase):
         hub_policy = self.hub / "policy.json"
         original_hub_policy = {"discovery": {"enabled": True, "auto_execute": []}, "custom": 42}
         hub_policy.write_text(json.dumps(original_hub_policy), encoding="utf-8")
-        options = ("--root", str(self.root), "--sync-dir", str(self.sync), "--events", "off")
+        options = ("--root", str(self.root), "--sync-dir", str(self.sync), "--post-proposals", "off")
         self.sync.mkdir()
         self.converse(edit("routines", str(routines)) + [""], *options, "--test-request")
         report = self.report.read_text(encoding="utf-8")
@@ -2658,6 +2734,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(payload["request_id"], "setup-wizard-test")
         self.assertEqual(payload["target"], "hub")
         original_hub_policy["discovery"]["routine_dir"] = str(routines)
+        original_hub_policy["discovery"]["collectors"] = {"posts": {"enabled": True, "harvest": False}}
         self.assertEqual(json.loads(hub_policy.read_text(encoding="utf-8")),
                          {**original_hub_policy, "tools": {"allow": ["create_session"], "mode": "assist"}})
         del original_hub_policy["discovery"]["routine_dir"]
@@ -2910,7 +2987,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(wizard.stay, 0)
 
     def seed_old_event_names(self, vault, *, events_on=True, private_note=False):
-        """現行の出来事一覧を、移行前の feed 名に戻す。"""
+        """現行の出来事の置き場所を、移行前の feed 名に戻す。"""
         import layout
         obsidian = layout.place(self.hub, "obsidian.json")
         data = json.loads(obsidian.read_text(encoding="utf-8"))
@@ -2939,8 +3016,11 @@ class SetupWizardTests(unittest.TestCase):
         base = vault / "agent"
         if (base / "events").exists():
             (base / "events").rename(base / "feed")
+        # 一覧の定義はもう配らないので、以前のハブに残っている分を、同梱のひな型から用意する。
         if (base / "events.base").exists():
             (base / "events.base").rename(base / "feed.base")
+        assets = Path(system_setup.__file__).parent / "setup_assets/obsidian-agent"
+        (base / "feed.base").write_bytes((assets / "events.base").read_bytes())
         if private_note:
             note = base / "feed" / "private.md"
             note.parent.mkdir(parents=True, exist_ok=True)
@@ -3217,7 +3297,7 @@ class SetupWizardTests(unittest.TestCase):
         self.make_workspace_hub()
         vault = self.root / "Vault"
         vault.mkdir()
-        options = ("--yes", "--obsidian-vault", str(vault), "--events", "on")
+        options = ("--yes", "--obsidian-vault", str(vault), "--post-proposals", "on")
         self.invoke(*options)
         self.seed_old_event_names(vault, events_on=True)
         config_path = self.hub / system_setup.GOALIE_CONFIG
@@ -3232,8 +3312,8 @@ class SetupWizardTests(unittest.TestCase):
         wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub, "--yes",
                                   "--obsidian-vault", str(vault))
         wizard.resolve_settings()
-        self.assertEqual(wizard.events, "on")
-        self.assertEqual(wizard.feature_rows()["digest"], "一覧に追随（OFF）")
+        self.assertEqual(wizard.post_proposals, "on")
+        self.assertEqual(wizard.feature_rows()["digest"], "振り分けに追随（OFF）")
         self.assertFalse(wizard.effective_features(config)["triage"])
         self.invoke("--yes", "--obsidian-vault", str(vault))
         saved = json.loads(config_path.read_text(encoding="utf-8"))
@@ -3554,7 +3634,7 @@ class LegacyCleanupTests(unittest.TestCase):
         output = io.StringIO()
         with redirect_stdout(output):
             personal_ops.print_legacy_summary(self.hub)
-        self.assertIn("events.intake → events.events", output.getvalue())
+        self.assertNotIn("events.events", output.getvalue())   # 廃止した設定へは移さない
         self.assertIn("discovery.collectors.info_intake → discovery.collectors.posts", output.getvalue())
         self.assertEqual(system_setup.read_object(policy), data)
         self.assertTrue(system_setup.migrate_posts(data))

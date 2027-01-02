@@ -29,7 +29,7 @@ def parse(argv) -> system_setup.Options:
     for flag in ("--restore", "--obsidian-vault", "--obsidian-wiki-dir", "--root-dir", "--hub", "--sync-dir",
                  "--artifact-dir", "--dagu-dir"):
         parser.add_argument(flag)
-    parser.add_argument("--events", choices=tuple(system_setup.EVENTS_MODES))
+    parser.add_argument("--post-proposals", choices=tuple(system_setup.PROPOSAL_MODES))
     parser.add_argument("--today", choices=tuple(system_setup.TODAY_MODES))
     parser.add_argument("--session-tool", choices=tuple(system_setup.SESSION_TOOL_MODES))
     parser.add_argument("--hook-mode", choices=tuple(system_setup.HOOK_MODES))

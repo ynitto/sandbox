@@ -35,7 +35,7 @@ def active_sample(event, today):
     return 0 <= age < 7
 
 
-def review(state, found, now, conf, logs, versions):
+def review(state, found, now, conf, logs, versions, *, allow_adopt=False):
     """全件の訂正と失効を反映してから採用する。同一同期では停止が優先。"""
     requests = defaultdict(list)
     # 現在の設定の世代だけを監査し、過去のノートからの再採用を防ぐ。
@@ -88,7 +88,7 @@ def review(state, found, now, conf, logs, versions):
                 rule["recent"] = ([x for x in rule["recent"] if x != eid] + [eid])[-10:]
                 rule["history"].append(dict(at=now.isoformat(), event=eid, op="fix", level=fixed, **evidence))
         consumed = event.setdefault("rule_requests", [])
-        for op in ("stop", "adopt"):
+        for op in (("stop", "adopt") if allow_adopt else ("stop",)):
             if note.fields.get("triage_" + op) == "true" and op not in consumed:
                 consumed.append(op)
                 requests[tag].append((op, eid))

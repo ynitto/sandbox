@@ -1,7 +1,7 @@
 """出来事を、人が決めるための「判断カード」にする。
 
 カードは、問い・背景・おすすめと理由・出典がそろったものだけ。振り分け（event_triage）が前後の文脈と一緒に AI に
-作らせ、ここで検証する。出来事一覧の同期（event_list）が「今日」に出す分を控え（CARDS）に書き、「今日」（today_view）は
+作らせ、ここで検証する。投稿の取り込み（event_list）が「今日」に出す分を控え（CARDS）に書き、「今日」（today_view）は
 それを描いて、押されたボタンを 1 回答 1 ファイルで CHOICES に置く。次の同期が取り込む。
 """
 from __future__ import annotations
@@ -20,7 +20,7 @@ CHOICES = ".goalie/card-choices"
 SECTION = "判断の材料"          # 出来事ノートの節
 LIST_NOTE = Path("events") / "判断不要.md"
 ACTIONS = {"go": "おすすめで進める", "self": "自分でやる", "skip": "判断不要"}
-ANSWERS = {**ACTIONS, "other": "別の答え"}   # 「別の答え」は出来事のノートで選ぶ
+ANSWERS = {**ACTIONS, "other": "別の答え"}   # 「別の答え」は以前の版の出来事ノートで選んだもの
 CONTROL = re.compile(
     r"""today_card_([0-9a-f]{24}):[ \t]*["']?([0-9a-f]{64}):(go|self|skip)["']?[ \t]*\Z""")
 LIMITS = dict(ask=80, background=240, recommend=160, why=160, unknown=120)

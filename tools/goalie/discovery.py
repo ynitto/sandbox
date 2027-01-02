@@ -167,7 +167,7 @@ def parse_policy(policy: dict, goal: Path) -> dict:
             raise DiscoveryConfigError(f"{label}.paths は文字列配列で指定してください")
         if name == "posts":
             values = _post_paths(goal, values, on, label)
-            # 出来事一覧方式では harvest だけを止める。出典の照合（承認後の登録）には有効なルートを使い続ける。
+            # 投稿を自動で提案にしないときは harvest だけを止める。出典の照合（承認後の登録）には有効なルートを使い続ける。
             harvest = _field(raw_source, "harvest", True, bool, label)
         paths =[_policy_path(goal, v, label) for v in values]
         # 解決できない明示ルートは走査の失敗として個別に扱う。

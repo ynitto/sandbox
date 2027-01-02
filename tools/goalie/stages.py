@@ -272,7 +272,7 @@ def slow_stages(hub: Path, config: dict, now: dt.datetime | None = None) -> list
         for name in block["me"]:
             mark += ["--me", name]
         specs.append(("marking", "marking", [mark], rules.get("marking", {"every_min": 5})))
-    # 振り分けとまとめを動かすかは event_switch が一覧（obsidian.json）と goalie.json から決める。
+    # 振り分けとまとめを動かすかは event_switch がgoalie.json から決める。
     # 各段の run と依頼の取り出しも同じ判定を使うので、ここで省いた段が別の経路で動くことはない。
     state = event_switch.effective(hub, config)
     triage = config.get("event_triage") if isinstance(config.get("event_triage"), dict) else {}

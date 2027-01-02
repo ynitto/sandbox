@@ -42,9 +42,9 @@ class TodayPilot(unittest.TestCase):
         self.p = tp.Pilot(self.hub, NOW)
         self.note = self.vault / "agent" / tp.NOTE
 
-    def post(self, body="CSVの空欄が欠ける。調べてください。", source="teams", *, ref="test", url=""):
+    def post(self, body="CSVの空欄が欠ける。調べてください。", source="teams", *, ref="test", url="", **fields):
         return fixtures.post_file(self.inbox, f"{source}/{quote(ref, safe='')}.md", id=ref, body=body, source=source,
-                                  title="CSV", status="open", url=url)
+                                  title="CSV", status="open", url=url, **fields)
 
     def test_initial_history_then_three_weeks_offline_late_and_repeat(self):
         def add(ref, **fields):
@@ -637,7 +637,17 @@ class TodayPilot(unittest.TestCase):
         self.assertEqual(self.p.prepare()["state"], "no_new_items")
         self.config["posts"]["allow_private_copilot"] = True
         tp.write_json(self.conf, self.config)
-        self.assertEqual(self.candidate()["visibility"], "private")
+        row = self.candidate()
+        self.assertEqual(row["visibility"], "private")
+        self.proof(row)
+        self.p.cfg.update(ui_approve=True, private_vault=True)
+        self.p.write_note()
+        self.assertIn("依頼できる案 1件", self.note.read_text(encoding="utf-8"))
+        self.p.cfg["private_vault"] = False
+        self.p.write_note()
+        page = self.note.read_text(encoding="utf-8")
+        for hidden in ("依頼できる案", "決めること 1件", row["title"], row["version"]):
+            self.assertNotIn(hidden, page)
 
     def test_cycle6_source_links_require_exact_approved_https_host(self):
         hosts = {"teams.example"}
@@ -915,9 +925,10 @@ class TodayPilot(unittest.TestCase):
     def test_cycle10_cli_end_to_end_with_dummy_classifier_and_worker(self):
         self.config["today_pilot"]["link_hosts"] = ["teams.example"]
         tp.write_json(self.conf, self.config)
-        tp.write_json(self.hub / ".goalie/obsidian.json", {"vault": str(self.vault), "events": {"backfill_hours": 24 * 365}})
-        self.post(url="https://teams.example/msg/17")
-        self.post("外のリンク", ref="external", url="https://unapproved.example/msg/18")
+        tp.write_json(self.hub / ".goalie/obsidian.json", {"vault": str(self.vault)})
+        recent = (tp.utcnow() - timedelta(hours=1)).isoformat()   # CLI は実時刻で動く。初回の範囲に入る投稿にする
+        self.post(url="https://teams.example/msg/17", posted_at=recent)
+        self.post("外のリンク", ref="external", url="https://unapproved.example/msg/18", posted_at=recent)
         cmd = [sys.executable, str(GOALIE / "goalie.py")]
         def run(*action):
             op, *rest = action

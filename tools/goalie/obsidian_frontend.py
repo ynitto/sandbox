@@ -20,10 +20,10 @@ import tool_directives as tools
 CONFIG = Path(".goalie/obsidian.json")
 # Vault に配る雛形は goalie 内に同梱する。雛形の正本はここだけ（docs には例のノートだけを置く）。
 SAMPLES = Path(__file__).resolve().parent / "setup_assets/obsidian-agent"
-FOLDERS = ("ideas", "events", "requests", "threads", "templates")
+FOLDERS = ("ideas", "events", "requests", "threads", "templates", "reports")
 HOME = "today.md"
 LEGACY_HOME = "今日.md"
-FILES = ("ideas.base", "events.base", "requests.base", "threads.base", HOME,
+FILES = ("ideas.base", "requests.base", "threads.base", HOME,
          "templates/依頼.md", "templates/スレッド.md", "templates/回答.md", "templates/判定.md",
          "templates/抜粋依頼.md")
 save = runner.write_export_json
@@ -1159,7 +1159,7 @@ def event_ledger(hub, ident):
 
 
 def event_reserve(hub, base, ident, category, summary, ref=""):
-    """一覧ノートの場所を決めて台帳に予約する。Vault には書かない（ノートは vault 段の export が作る）。"""
+    """通知ノートの場所を決めて台帳に予約する。Vault には書かない（ノートは vault 段の export が作る）。"""
     ledger = event_ledger(hub, ident)
     if ledger.exists():
         return read(ledger)
@@ -1173,7 +1173,7 @@ def event_reserve(hub, base, ident, category, summary, ref=""):
 
 
 def events(hub, ident, category, summary, ref=""):
-    """一覧ノートを作る（vault 段だけが呼ぶ）。予約済みなら予約した場所と時刻で作る。"""
+    """通知ノートを作る（vault 段だけが呼ぶ）。予約済みなら予約した場所と時刻で作る。"""
     config = read(layout.at(hub, CONFIG))
     if not config:
         return None
@@ -1220,7 +1220,7 @@ def event_link(hub, ident, category, summary, ref=""):
                                  ref=ref))
         return entry["note"]
     except (OSError, ValueError, KeyError) as error:
-        print(f"vault: 出来事一覧を予約できません: {error}", file=sys.stderr)
+        print(f"vault: 通知ノートを予約できません: {error}", file=sys.stderr)
         return None
 
 
@@ -1289,12 +1289,12 @@ def import_notes(hub, g, settle=None):
     config, base, settle = prepared
     import event_list
     with g.locked(hub):
-        # 出来事一覧で選ばれた下書きを先に提案キューへ入れる。
+        # 「今日」の答えと、既存ノートのチェックから作る提案を先に提案キューへ入れる。
         # 失敗しても判定・依頼・スレッドの同期は止めない。
         try:
-            event_list.sync(hub, g, base, config, settle)
+            event_list.sync_internal(hub, g, base, config, settle)
         except (OSError, ValueError) as error:
-            print(f"vault: 出来事一覧を更新できません: {error}", file=sys.stderr)
+            print(f"vault: 投稿を取り込めません: {error}", file=sys.stderr)
         ideas(hub, g, base, settle)
     runner.ensure_box(hub / runner.BOX_NAME)
     with runner.result_export_lock(hub / ".goalie/.obsidian.lock"):
@@ -1316,13 +1316,8 @@ def export_notes(hub, g, settle=None):
     if prepared is None:
         return
     config, base, settle = prepared
-    import event_list
     with g.locked(hub):
         ideas(hub, g, base, settle, export_only=True)
-        try:
-            event_list.link(hub, g, base, config)
-        except (OSError, ValueError) as error:
-            print(f"vault: 出来事ノートに提案のリンクを書けません: {error}", file=sys.stderr)
     with runner.result_export_lock(hub / ".goalie/.obsidian.lock"):
         inbox = layout.at(hub, EVENT_INBOX)
         if inbox.is_symlink():

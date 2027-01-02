@@ -31,7 +31,9 @@ NOTE = "today.md"
 STOCK_TAILS = {"2781994d1f444cd2648b599cb267ad0ad979be1c499f8973776681142d8e0863",
                "d15a6fccdce63ebaa96380a7ffb7a0217c1fd5d78bf9281aef740741a0a9aff3",
                "8798557fc357000aa62116a205b1fa1927a221e680e3a7908d14364658a078c3",
-               "3eec6f76b68da9109e0cd9ef1e395c76274ecb57bc2dfbf5419f7db92e0974f1"}
+               "3eec6f76b68da9109e0cd9ef1e395c76274ecb57bc2dfbf5419f7db92e0974f1",
+               "9e14a41e3d110cf862761292cde4868ebba368875d4fc4a433d87f6f3f0050f8",
+               "11a3f3e39a8b2bed33e0ec918d4e161ed3eda3683a5f93bb5a614eb0f5da0d2b"}
 SECTION = "<!-- goalie-today: begin -->"
 END_SECTION = "<!-- goalie-today: end -->"
 MARKER = "<!-- goalie-today-pilot: managed-v1 -->"
@@ -86,25 +88,53 @@ def show_limit(service):
     return value
 
 
+STATUS_LABELS = ("未処理", "判定不能", "失敗・期限切れ", "対象外")
+NO_PRIVATE = "この画面には非共有の判断は出ません。非共有の投稿は元のアプリ（Teams・メール）で確認してください。"
+
+
+def source_state(hub):
+    """出典の件数・最終受信を持つ台帳。取り込みが止まっている・記録が無い・壊れているときは空。"""
+    import event_list
+
+    try:
+        state = event_list.load(hub) if event_switch.internal_on(hub) else {}
+    except (OSError, ValueError, TypeError, AttributeError, layout.Migrating):
+        return {}
+    counts = state.get("source_counts")
+    if not isinstance(counts, dict) or not all(type(n) is int and n >= 0 for n in counts.values()):
+        return {}
+    return state
+
+
 def source_status(hub, private_vault):
     import event_list
 
     # 全出典の合計・最終受信の変化も非共有の存在を示す。制限時は台帳自体を読まない。
-    labels = ("未処理", "判定不能", "失敗・期限切れ", "対象外")
     if private_vault is not True:
-        return ["最終受信・" + "・".join(labels) + " は非表示", "この画面には非共有の判断は出ません"]
-    try:
-        state = event_list.load(hub) if event_switch.events_on(hub) else {}
-        counts = state.get("source_counts")
-        received = event_list.parse_time(state.get("last_received", ""))
-        if isinstance(counts, dict) and all(type(n) is int and n >= 0 for n in counts.values()):
-            last = received.strftime("%Y-%m-%d %H:%M") if received else "不明"
-            line = "最終受信（同期で検出） " + last + " ・ " + " ・ ".join(
-                f"{label} {counts.get(label, 0)}件" for label in labels)
-            return [line + ("（収集・判定に警告あり）" if state.get("scan_warning") else "")]
-    except (OSError, ValueError, TypeError, AttributeError, layout.Migrating):
-        pass
-    return ["最終受信・" + "・".join(labels) + " は未確認（同期停止中または記録なし）"]
+        return ["最終受信・" + "・".join(STATUS_LABELS) + " は非表示", NO_PRIVATE]
+    state = source_state(hub)
+    if not state:
+        return ["最終受信・" + "・".join(STATUS_LABELS) + " は未確認（同期停止中または記録なし）"]
+    received = event_list.parse_time(state.get("last_received", ""))
+    last = received.strftime("%Y-%m-%d %H:%M") if received else "不明"
+    line = "最終受信（同期で検出） " + last + " ・ " + " ・ ".join(
+        f"{label} {state['source_counts'].get(label, 0)}件" for label in STATUS_LABELS)
+    reasons = state.get("excluded_reasons")
+    why = "、".join(f"{reason} {count}件" for reason, count in sorted(reasons.items())) if isinstance(reasons, dict) else ""
+    return [line + (f"（対象外の理由 {why}）" if why else "")
+            + ("（収集・判定に警告あり）" if state.get("scan_warning") else "")]
+
+
+def nothing_to_decide(hub, private_vault):
+    """「決めることはありません」と言い切れるか。調べられていない・見せていない分があれば言わない。"""
+    if private_vault is not True:
+        return False
+    state = source_state(hub)
+    counts = state.get("source_counts", {})
+    routes = event_switch.routes_of(hub)
+    return bool(state.get("sync_ok") is True and state.get("last_received") and not state.get("scan_warning")
+                and routes and routes["routes"]
+                and not any(counts.get(label) for label in STATUS_LABELS[:3]))
 
 
 def render(service, requests=None, *, note=None):
@@ -113,6 +143,16 @@ def render(service, requests=None, *, note=None):
     state = service.state()
     now, evidence = service._current(), service._read_evidence()
     offers, rows, verified, snapshot, jobs = service._review_rows(cat, now)
+    restricted = bool(note) and service.cfg.get("private_vault") is not True
+    if restricted:
+        # 候補の確認前・実行中・結果も含め、集計より前に同じ区分で絞る。
+        public = {(r["candidate_id"], r["version"]) for r in rows
+                  if r.get("visibility") == "public" and all(
+                      (now.get(ref) or {}).get("visibility") == "public" for ref in r["source_ids"])}
+        rows, verified, offers = ([r for r in group if (r["candidate_id"], r["version"]) in public]
+                                  for group in (rows, verified, offers))
+        snapshot = [j for j in snapshot if (j.candidate_id, j.version) in public]
+        requests = {ref: version for ref, version in (requests or {}).items() if (ref, version) in public}
     visible_by_id = {r["candidate_id"]: r for r in verified}
     active = [j for j in snapshot if j.status in ("queued", "running")]
     live = {(r["candidate_id"], r["version"], r["kind"], r["prompt"]) for r in verified}
@@ -138,14 +178,15 @@ def render(service, requests=None, *, note=None):
                                        execution_exceptions.today_line(service.hub / _runner.BOX_NAME))))
     except Exception:
         line = ""
+    stuck = line
     if line:
         text += [line, ""]
-    warnings = posts.warning_lines(service.hub)
+    warnings = [] if restricted else posts.warning_lines(service.hub)
     if warnings:
         text += ["## 集約の警告", "", *warnings, "", "対処の提案は `goalie system doctor --dir <ハブ> --posts` で確認できます。", ""]
     # 派生物の出典確認は期限超過・連続失敗・保留のときだけ 1 行（件数だけ。正常な分割処理の途中は出さない）。
     import derivatives
-    alert = derivatives.today_lines(service.hub)
+    alert = [] if restricted else derivatives.today_lines(service.hub)
     if alert:
         text += [*alert, ""]
     try:   # 集約マークダウンのまとめの進み具合（件数と時刻だけ）
@@ -157,14 +198,15 @@ def render(service, requests=None, *, note=None):
         warning = "。".join(filter(None, (warning, pages_warning)))
     except (OSError, ValueError, KeyError, TypeError, layout.Migrating):
         line, warning = "", "状態を読めません"
-    if line or warning:
+    # 投稿・カードの集計には非共有も含む。共有し得るノートには集計の有無も出さない。
+    if (line or warning) and (not note or service.cfg.get("private_vault") is True):
         shelf = event_cards.load(service.hub)
         used = (f"直近 {event_cards.USED_DAYS} 日のカード {shelf['recent']} 枚のうち {shelf['used_past']} 枚で使用"
                 if shelf.get("recent") else "")
         text += ["- ナレッジ: " + "。".join(filter(None, (line, used, warning and "警告 " + warning))), ""]
     try:
         import knowledge_curate
-        counts, curate = knowledge_curate.today_status(service.hub)
+        counts, curate = (None, []) if restricted else knowledge_curate.today_status(service.hub)
         if counts:
             text += ["- ナレッジ整理 " + knowledge_curate.counts_line(counts), ""]
     except (OSError, ValueError, layout.Migrating):
@@ -173,7 +215,8 @@ def render(service, requests=None, *, note=None):
         text += ["## ナレッジ整理の警告", "", *curate, ""]
     if service.cfg.get("copilot_dispatch") is not True:
         text += ["Copilot への自動受け渡し: 停止中", ""]
-    failures = [(job, reason) for job, reason in state.stops().items() if reason != "operator_cancelled"]
+    failures = [(job, reason) for job, reason in state.stops().items() if reason != "operator_cancelled"
+                and (not restricted or any(j.job_id == job for j in snapshot))]
     if failures:
         text += ["", f"## 要確認の実行（{len(failures)} 件）"]
         for job, reason in failures[-RESULT_LIMIT:]:
@@ -186,13 +229,19 @@ def render(service, requests=None, *, note=None):
         for ref, version in sorted((requests or {}).items()):
             head.append(f'today_ok_{ref[6:]}: "{version}"')
         text = head + ["---"] + text
-    cards, events = decision_cards(service, active + results) if note else ([], {})
-    cards, offers = deduplicate_decisions(cards, offers, now)
-    proposals = waiting_proposals(service) if note else []
-    decisions = len(cards) + len(offers) + len(proposals)
     reveal_private = bool(note) and service.cfg.get("private_vault") is True
+    cards = decision_cards(service, active + results) if note else []
+    proposals = waiting_proposals(service) if note else []
+    if not reveal_private:
+        # 伏せた見出しや件数も非共有の有無を示す。上の固定文だけにする。
+        cards, proposals = ([row for row in rows_ if row.get("visibility") == "public"] for rows_ in (cards, proposals))
+    cards, offers = deduplicate_decisions(cards, offers, now)
+    decisions = len(cards) + len(offers) + len(proposals)
     if note and decisions:
         text += ["", f"**決めること {decisions}件**" + (f"（{shown}件ずつ表示）" if decisions > shown else "")]
+    elif note and not (results or active or failures or warnings or stuck or alert or inactive > ready) \
+            and nothing_to_decide(service.hub, service.cfg.get("private_vault")):
+        text += ["", "今日は決めることはありません"]
     elif not note and len(offers) > shown:
         text += ["", f"ほか {len(offers)-shown} 件（CLIの一覧を参照）"]
     limit = service._offer_limit()
@@ -223,10 +272,10 @@ def render(service, requests=None, *, note=None):
     for _, kind, row in queue[:shown]:
         if kind == 0:
             text += card_lines(row, service.now, buttons=service.cfg.get("ui_approve") is True,
-                               folder=note.base.name, reveal_private=reveal_private)
+                               reveal_private=reveal_private)
             continue
         if kind == 2:
-            text += proposal_lines(row, folder=note.base.name, reveal_private=reveal_private)
+            text += proposal_lines(row, reveal_private=reveal_private)
             continue
         text += ["", candidates.render_preview([row])]
         text += source_lines(row, now, allowed_hosts, "根拠")
@@ -235,11 +284,9 @@ def render(service, requests=None, *, note=None):
             text += ["", f"受付用ID: `{ref}` ／ 表示版: `{version}`"]
         if service.cfg.get("ui_approve") is True:
             text += metadata_button("OK（表示した案を依頼）", f"today_ok_{ref[6:]}", version, style="primary")
-    if events and (events["waiting"] or events["rest"]):
-        text += ["", f"確認中 {events['waiting']}件 ・ 判断不要とみたもの {events['rest']}件（[[{events['list']}|一覧]]）"]
     if note:
         import knowledge_pages
-        text += knowledge_pages.today_lines(service.hub, service.now)
+        text += knowledge_pages.today_lines(service.hub, service.now, public_only=restricted)
     if service.cfg.get("ui_approve") is True:
         needs_check = [r for r in rows if r not in verified
                        and jobs.get((r["candidate_id"], r["version"])) not in TERMINAL
@@ -299,10 +346,12 @@ def deduplicate_decisions(cards, offers, now):
 
 
 def decision_cards(service, active):
-    """出来事一覧の判断カード（答え済みと、同じ投稿の依頼が進んでいるものを除く）と件数。"""
+    """判断カード（答え済みと、同じ投稿の依頼が進んでいるものを除く）。"""
+    if not event_switch.effective(service.hub)["triage"]:
+        return []
     data = event_cards.load(service.hub)
     if not data:
-        return [], {}
+        return []
     answered = event_cards.pending(service.hub)
     # 同じ投稿から作った依頼が動いているか、結果の確認を待っている間は、そちらだけを見せる。
     moving = {(job.candidate_id, job.version) for job in active}
@@ -311,7 +360,7 @@ def decision_cards(service, active):
     held = {item["identity"] for ref, item in service._current().items() if ref in busy and item}
     cards = [card for card in data["cards"] if (card["event"], card["version"]) not in answered
              and not held.intersection(card["identities"])]
-    # 出来事一覧同期より先に「今日」を出す場合も最新の区分を照合する。
+    # 投稿の取り込みより先に「今日」を出す場合も最新の区分を照合する。
     # 不明なら公開の控えをそのまま描かない。
     snapshot = service._posts_snapshot() if any(card.get("visibility") == "public" for card in cards) else None
     cards = [{**card, "visibility": "private"}
@@ -319,7 +368,7 @@ def decision_cards(service, active):
                  not card["identities"] or posts.guard(service.hub, card["identities"], recorded="public",
                                                         shared=True, snapshot=snapshot or {}) != "ok")
              else card for card in cards]
-    return cards, data
+    return cards
 
 
 def waiting_proposals(service):
@@ -346,13 +395,11 @@ def waiting_proposals(service):
     return sorted(rows, key=lambda row: row["received"])
 
 
-def proposal_lines(row, *, folder="agent", reveal_private=False):
+def proposal_lines(row, *, reveal_private=False):
     import event_list
     private = row.get("visibility") != "public"
     if private and not reveal_private:
-        # 提案ノート名にも題が入る。共有範囲が不明な今日には名前・直接リンクを写さない。
-        return ["", "### 非共有の提案を確認", "", "非共有のため詳細は提案ノートで確認してください。", "",
-                f"[[{folder}/ideas.base|提案一覧を開く]]"]
+        return []   # 提案ノート名にも題が入る。伏せた見出しも出さない。
     why = candidates._markdown(event_list.excerpt(row["why"], 240))
     lines = ["", "### 提案「" + candidates._markdown(row["title"].replace("\n", " ")) + "」を進めますか？", ""]
     if private:
@@ -385,49 +432,31 @@ def card_details(card):
 
 
 def card_body(card):
-    """出来事ノートに写すカードの中身（ボタンなし）。"""
+    """カードの中身（ボタンなし）。"""
     return ["### " + _plain(card["ask"]), "", *([_plain(card["again"]), ""] if card.get("again") else []), *card_details(card)]
 
 
-def card_lines(card, now, *, buttons, folder="agent", reveal_private=False):
+def card_lines(card, now, *, buttons, reveal_private=False):
     """判断カード 1 枚。文は投稿と AI の回答なので、書式とボタンとして解釈されない形にする。"""
     plain = _plain
+    private = card.get("visibility") != "public"
+    if private and not reveal_private:
+        return []   # 有無も伝えない。固定文は画面の上に常に出す。
     due = "　" + due_label(card["due"], now.astimezone().date()) if card["due"] else ""
     sources = " ・ ".join(card["sources"][:5])
-    private = card.get("visibility") != "public"
-    hide = private and not reveal_private
-    # 非共有の題・問い・出典（ファイル名や発言者）・エラーも本文由来。
-    # 表示には定型文のみ。生成した出来事ノートへの不透明な参照は確認できる形だけ使う。
-    if hide:
-        lines = ["", "### 非共有の出来事を確認", "",
-                 "非共有のため、問いとおすすめは出来事のノートで確認してください。" if card.get("ask")
-                 else "非共有のため詳細は元の会話で確認してください。"]
-        event = card.get("event", "")
-        path = card.get("note", "")
-        if (re.fullmatch(r"fe-[0-9a-f]{24}", event)
-                and re.fullmatch(re.escape(folder) + r"/events/\d{4}-\d{2}/\d{8}-\d{4} 出来事 " + event[3:15], path)):
-            private_note = f"[[{path}|出来事を開く]]"
-        else:
-            private_note = f"[[{folder}/events.base|出来事一覧を開く]]"
-        lines += ["", private_note]
-    else:
-        lines = ["", "### " + plain(card.get("ask") or card["title"]) + due, ""]
-        if private:
-            lines += ["非共有", ""]
-        if card.get("again"):
-            lines += [plain(card["again"]), ""]
-    if hide:
-        if not card.get("ask"):
-            lines += ["", "判断カードはありません。元の会話を見てください。"]
-    elif card.get("floor"):
+    lines = ["", "### " + plain(card.get("ask") or card["title"]) + due, ""]
+    if private:
+        lines += ["非共有", ""]
+    if card.get("again"):
+        lines += [plain(card["again"]), ""]
+    if card.get("floor"):
         lines += ["判断カードはありませんが、残す条件に当たるため表示しています。", "", "出典 " + sources]
     elif card.get("ask"):
         lines += card_details(card)
     else:
         lines += ["判断カードはありません。元の会話を見てください。", "", "出典 " + sources]
     if card.get("problem"):
-        lines += ["", "進められませんでした。詳細は出来事で確認してください。" if hide
-                  else "進められませんでした: " + plain(card["problem"])]
+        lines += ["", "進められませんでした: " + plain(card["problem"])]
     if not buttons:
         return lines
     key = f"today_card_{card['event'][3:]}"
@@ -439,13 +468,15 @@ def card_lines(card, now, *, buttons, folder="agent", reveal_private=False):
             label = "提案を作る（承認は別に確認）"
         lines += metadata_button(label, key, f"{card['version']}:{choice}",
                                  style="primary" if choice == "go" else "default")
-        if choice == "go" and card["note"] and not hide:
-            lines += [f"[[{card['note']}|別の答えにする]]"]
+    if card.get("ask"):
+        lines += ["別の答えにするときは「自分でやる」を選び、依頼ノートか Teams に元投稿のリンクを貼って頼んでください。"]
     return lines
 
 
 def take_card_choices(service, snapshot):
-    """押された答えを置く。表示中のカードと版が同じものだけ。次の出来事一覧の同期が取り込む。"""
+    """押された答えを置く。表示中のカードと版が同じものだけ。次の投稿の取り込みで反映する。"""
+    if not event_switch.effective(service.hub)["triage"]:
+        return
     shown = {card["event"]: card for card in event_cards.load(service.hub).get("cards", [])}
     seen = set()
     for line in snapshot.header.splitlines():
@@ -542,6 +573,21 @@ def apply_note_actions(service, snapshot):
                     requests[ref] = version
     return requests
 
+
+def home_views_ready(base):
+    """setup が両方の Base を更新するまでは旧ホームの埋め込みを保つ。"""
+    try:
+        for name in ("requests.base", "threads.base"):
+            path = base / name
+            reject_link(path)
+            lines = {line.strip() for line in bounded_text(path).splitlines()}
+            if not {'name: "確認待ち"', 'name: "エージェントの番"'} <= lines:
+                return False
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def render_note(service, snapshot, requests):
     import obsidian_frontend as ob
     path, before = snapshot.path, snapshot.before
@@ -550,7 +596,7 @@ def render_note(service, snapshot, requests):
     start = snapshot.region[1] if snapshot.region else len("# 今日")
     tail = body[start:].lstrip("\r\n").replace("\r\n", "\n")
     old = tail.replace(snapshot.base.name + "/", "agent/")
-    if hashlib.sha256(old.encode()).hexdigest() in STOCK_TAILS:
+    if hashlib.sha256(old.encode()).hexdigest() in STOCK_TAILS and home_views_ready(snapshot.base):
         body = body[:start] + snapshot.linebreak * 2 + ob.home_template(snapshot.base).replace("\n", snapshot.linebreak)
     text = merge_home(snapshot.bom, snapshot.header, body, snapshot.linebreak,
                       snapshot.region, render(service, requests, note=snapshot))

@@ -1111,7 +1111,7 @@ def _pending_reason(box: Path, path: Path, hub: str, now: float, holders: dict) 
         if hold:
             return "工程の入力待ち"
     if internal_requests.matches("event_triage", path.stem) and not _event_triage_active(box):
-        return "出来事一覧か振り分けが止まっている"
+        return "振り分けが止まっている"
     if internal_requests.matches("knowledge_pages", path.stem) and not _pages_active(box):
         return "ナレッジの再編が止まっている"
     if internal_requests.matches("posts_mark", path.stem) and _marks_split(box):
@@ -4718,7 +4718,7 @@ def _stop_for_person(box: Path, job_id: str, reason: str, detail: str) -> int:
 
 
 def flag_job(box: Path, job_id: str, reason: str, detail: str) -> bool:
-    """確認が必要な依頼として記録し、Obsidian があれば出来事一覧に通知を出す。新しく知らせたら True。
+    """確認が必要な依頼として記録し、Obsidian があれば通知ノートを出す。新しく知らせたら True。
 
     記録と通知の予約は別に持つ。予約が一時的に失敗したら、次に止まったときに同じ通知 ID で予約し直す
     （ID が同じなので二重には出ない）。同じ依頼・同じ理由で予約済みなら何もしない。

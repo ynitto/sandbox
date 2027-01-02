@@ -300,6 +300,10 @@ class PagesTests(unittest.TestCase):
         self.assertIn("極秘単価", (self.wiki / "private/digest/ナレッジの一覧（非共有）.md").read_text(encoding="utf-8"))
         today = "\n".join(kp.today_lines(self.ws, NOW))
         self.assertNotIn("極秘", today)
+        shared_today = "\n".join(kp.today_lines(self.ws, NOW, public_only=True))
+        self.assertNotIn("非共有", shared_today)
+        self.assertNotIn("2 ページ", shared_today)
+        self.assertIn("1 ページ", shared_today)
 
     def test_private_posts_are_not_read_when_not_allowed(self):
         self.post("inner", "極秘案件の単価は 500 円です", day=2, place="private")

@@ -907,13 +907,15 @@ def doctor(args):
 
 def events_e2e(root, cli, run, stage):
     """合成ハブで毎分の run と、別の周期で動く batch を順に進める。"""
+    import event_cards
     import event_list
     import event_triage
     import learning
     import obsidian_frontend as ob
+    import posts as post_store
     import stages
 
-    stage("出来事一覧環境の準備")
+    stage("投稿の振り分け環境の準備")
     hub, vault = root / "events-hub", root / "vault"
     shared, private = root / "aggregated", root / "aggregated-private"   # 集約マークダウンの共有・非共有の置き場所
     vault.mkdir()
@@ -932,14 +934,16 @@ def events_e2e(root, cli, run, stage):
     # 人がメモ帳で直した設定（BOM 付き・CRLF）でも読めること。
     runner.write_export_json(hub / "policy.json", policy)
     windows_text(hub / "policy.json")
-    path = layout.at(hub, ob.CONFIG)
-    config = ob.read(path)
-    config["events"] = {"events": True, "notes": "all"}   # 全部の出来事のノートで振り分けと学習を確かめる
-    ob.save(path, config)
+    path_config = layout.at(hub, ob.CONFIG)
+    config = ob.read(path_config)
+    config["events"] = "以前の設定"   # 廃止した設定は、形が壊れていても読まずに残す
+    ob.save(path_config, config)
     runner.write_export_json(hub / stages.CONFIG, {
         "posts": {"public": [str(shared)], "private": [str(private)],
                   "allow_private_copilot": False},
         "event_triage": {"learning": True},
+        "today_pilot": {"enabled": True, "private_hub": True, "private_vault": False, "sources": ["teams"],
+                        "prepare_candidates": False, "copilot_dispatch": False, "write_vault": True, "ui_approve": True},
         "knowledge_digest": {"min_units": 1, "max_topics": 10},   # 投稿が少ないので、1 スレッドの語からでもまとめを作る
     })
     windows_text(hub / stages.CONFIG)
@@ -980,7 +984,7 @@ def events_e2e(root, cli, run, stage):
     # 大文字小文字だけ違う題・スレッド・チャンネル。Windows で同じファイルに畳まれず、別の出来事のまま残ること。
     post("Deploy", "本番へ反映しました", "Deploy", "teams/General")
     post("deploy", "検証環境へ反映しました", "deploy")
-    # 共有の置き場所に紛れた非共有のファイルは読まない（出来事一覧に出ない）。
+    # 共有の置き場所に紛れた非共有のファイルは読まない（台帳にも画面にも出ない）。
     leaked = shared / "teams" / "leaked.md"
     leaked.write_text("---\nschema_version: 1\nsource: teams\nscope: dm\nvisibility: private\nid: 漏れ\n"
                       f"posted_at: {clock[0].isoformat(timespec='seconds')}\nauthor: 合成\n---\n非共有の本文\n",
@@ -991,20 +995,54 @@ def events_e2e(root, cli, run, stage):
     def snapshot():
         return {p: p.read_bytes() for folder in (shared, private) for p in folder.rglob("*.md")}
 
+    old_notes: dict[Path, bytes] = {}   # 以前の版が残した出来事ノート（人が印を付けた後の中身）
+
+    def ledger():
+        return ob.read(layout.at(hub, event_list.STATE))
+
+    def no_surface():
+        """ノート・一覧を新しく作らず、以前のノートも書き換えない。"""
+        found = {p for p in (vault / "agent/events").rglob("*") if p.is_file()}
+        require(found == old_notes.keys(), f"出来事の面が増減しました {sorted(p.name for p in found ^ old_notes.keys())}")
+        require(all(p.read_bytes() == data for p, data in old_notes.items()), "以前の出来事ノートを書き換えました")
+        require(not list(vault.rglob("events.base")), "廃止した一覧を配りました")
+
     def sync(expected, hold=()):
         with held_open(hold):
             command("run", "--settle-sec", "0")
-        notes = [ob.Note(p) for p in (vault / "agent/events").rglob("*出来事*.md")]
-        by_title = {n.fields["title"]: n for n in notes}
-        require(len(notes) == len(expected) and by_title.keys() == expected.keys(),
-                f"出来事 {len(notes)} 件 {list(by_title)}、期待値 {list(expected)}")
+        no_surface()
+        state = ledger()
+        titles = {item["identity"]: item["title"] for item in post_store.scan(hub)}
+        by_title = {titles[event["identities"][0]]: dict(event, id=key) for key, event in state["events"].items()}
+        require(len(state["events"]) == len(expected) and by_title.keys() == expected.keys(),
+                f"出来事 {len(state['events'])} 件 {list(by_title)}、期待値 {list(expected)}")
         for title, wanted in expected.items():
-            fields = by_title[title].fields
-            level = fields.get("triage_level")
-            require(level in ("0", "1", "2", "3", "4"), f"{title}: triage_level={level!r}")
-            require(fields.get("direction") == wanted,
-                    f"{title}: 方向性 {fields.get('direction')!r}、期待値 {wanted!r}")
+            event = by_title[title]
+            require(event["triage_rule"]["level"] in range(5), f"{title}: 判定がありません")
+            require(event["direction"] == wanted, f"{title}: 方向性 {event['direction']!r}、期待値 {wanted!r}")
+        require(sum(state["source_counts"].values()) == len(titles),
+                f"出典 {len(titles)} 件と状態の合計 {state['source_counts']} が一致しません")
         return by_title
+
+    def old_note(event, title, **checks):
+        """以前の版が作ったノートに、人がチェックを付けてメモ帳で保存した形。"""
+        rule = event["triage_rule"]
+        path = vault / "agent/events" / f"{event['id']}-出来事.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        ob.create(path, dict(note_type="goalie-event", category="出来事", event_id=event["id"], title=title,
+                             triage_rule=rule["stratum"], triage_shadow_version=rule["version"],
+                             triage_shadow_decision_id=rule["decision_id"], **checks), "## 投稿\n\n以前の本文")
+        old_notes[path] = windows_text(path).read_bytes()
+
+    def press(label):
+        """「今日」に描かれたボタンの値を、Obsidian と同じ形で書き込む。"""
+        path = vault / "agent/today.md"
+        text = path.read_text(encoding="utf-8-sig")
+        require(f"label: {label}" in text, f"「今日」に「{label}」がありません")
+        block = text[text.index(f"label: {label}"):]
+        key = block.split("bindTarget: ")[1].split("\n")[0].strip()
+        value = block.split('value: "')[1].split('"')[0]
+        path.write_text(text.replace("---\n", f'---\n{key}: "{value}"\n', 1), encoding="utf-8")
 
     def batch(hold=()):
         stage("バッチの段 (batch)")
@@ -1015,24 +1053,28 @@ def events_e2e(root, cli, run, stage):
             command("batch")
         require(snapshot() == before, "goalie が集約マークダウンを書き換えました")
 
-    stage("出来事一覧生成・提案の方向性 (run)")
+    stage("投稿の取り込み・提案の方向性 (run)")
     expected = {"案内": "", "期限": "予定に入れる", "連絡": "", "返信": "返信案", "相談": "", "通知": "",
                 "Deploy": "", "deploy": "", "共有チャット": ""}
     # 同期クライアントが入力を開いたままでも、読むだけの run は止まらない。
     before = snapshot()
-    notes = sync(expected, hold=[crlf_item])
+    events = sync(expected, hold=[crlf_item])
     require(snapshot() == before, "goalie が集約マークダウンを書き換えました")
-    events_text = "".join(p.read_text(encoding="utf-8-sig") for p in (vault / "agent/events").rglob("*.md"))
-    require("非共有の本文" not in events_text, "共有の置き場所にある非共有のファイルを出来事一覧に出しました")
-    for title, level in (("期限", "4"), ("返信", "4"), ("連絡", "2")):
-        require(notes[title].fields["triage_level"] == level, f"{title}: 初期判定が L{level} ではありません")
+    page = (vault / "agent/today.md").read_text(encoding="utf-8-sig")
+    for text, name in (("非共有の本文", "共有の置き場所にある非共有のファイル"),
+                       ("定例の議題", "非共有の投稿")):
+        require(text not in page, f"{name}を「今日」に出しました")
+    require("この画面には非共有の判断は出ません" in page and "決めることはありません" not in page,
+            "表示を絞っていることが「今日」に出ていません")
+    for title, level in (("期限", 4), ("返信", 4), ("連絡", 2)):
+        require(events[title]["triage_rule"]["level"] == level, f"{title}: 初期判定が L{level} ではありません")
     batch(hold=[crlf_item])
     stage("振り分けの模擬実行 (batch event_triage)")
     command("batch")
     pending = ob.read(layout.at(hub, event_triage.LEDGER)).get("pending")
     require(pending, "振り分け依頼が台帳にありません")
-    require(notes["相談"].fields["visibility"] == "private" and
-            all(e["event"] != notes["相談"].fields["event_id"] for e in pending["events"]),
+    require(events["相談"]["visibility"] == "private" and
+            all(e["event"] != events["相談"]["id"] for e in pending["events"]),
             "渡さない設定なのに、非共有の投稿が振り分け依頼に入りました")
     stage("ナレッジのまとめ (batch event_triage)")
     # 振り分けと同じ回に、集約マークダウンから話題ごとのまとめを Wiki（既定 llm-wiki）に書く。
@@ -1056,80 +1098,90 @@ def events_e2e(root, cli, run, stage):
         answer = json.dumps(payload, ensure_ascii=False)
         command("job", "finish", "--id", job_id, "--status", "ok", "--note", "処理しました。\n" + answer)
 
-    rows = [dict(id=e["id"], summary="合成判定", level=3, reason="確認が必要", next="内容を確認")
-            for e in pending["events"]]
+    card = dict(ask="会場の案内を関係者に共有しますか？", background="会場が決まったと連絡が届いた",
+                recommend="共有用の下書きを作る", why="開催までに伝える必要がある", unknown="", draft="会場が決まりました。", sources=["s0"])
+    rows = [dict(id=e["id"], summary="合成判定", level=3, reason="確認が必要", next="内容を確認",
+                 card=card if e["event"] == events["案内"]["id"] else None) for e in pending["events"]]
     answer_job(pending["job_id"], dict(batch_id=pending["batch_id"], events=rows))
-    notes["連絡"].update(dict(pinned=True, triage_fixed="L1"))
-    windows_text(notes["連絡"].path)   # 固定した後、メモ帳で開いて保存した
-    notes["相談"].update(dict(dismiss=True))
-    notes["通知"].update(dict(dismiss=True))
+    old_note(events["連絡"], "連絡", pinned=True, triage_fixed="L1")
+    old_note(events["相談"], "相談", dismiss=True)
+    old_note(events["通知"], "通知", dismiss=True)
     batch()
-    stage("振り分けの回収・固定・見送り")
+    stage("振り分けの回収・以前のノートの見送り")
     command("batch")
-    notes = sync(expected)
-    require(notes["案内"].fields["triage_by"] == "AI" and notes["案内"].fields["triage_level"] == "3",
+    events = sync(expected)
+    require((events["案内"]["triage_rule"]["by"], events["案内"]["triage_rule"]["level"]) == ("AI", 3),
             "案内に模擬判定 L3 が反映されません")
     for name in ("相談", "通知"):
-        require(notes[name].fields["status"] == "見送り", f"{name}: 見送りが未反映です")
+        require(events[name]["status"] == event_list.DISMISSED, f"{name}: 見送りが未反映です")
+    require(all(events[name]["status"] == event_list.OPEN for name in ("連絡", "期限", "返信")),
+            "印の無い出来事を見送りました")
+
+    stage("今日のカードから提案まで")
+    press("提案を作る（承認は別に確認）")
+    sync(expected)      # 「今日」の同期が答えを受け取る
+    events = sync(expected)
+    queue = hub / ".goalie/discovery/proposals"
+    chosen = [ob.read(p) for p in queue.glob("pf*.json")]
+    require([(row["title"], row["status"]) for row in chosen] == [(card["ask"], "pending")],
+            "今日のカードの答えが、承認待ちの提案になりません")
+    require(events["案内"]["propose"]["proposal_id"] == chosen[0]["id"], "台帳から提案をたどれません")
+    require(ledger()["source_counts"].get("提案化") == 1, "提案にした投稿の件数が合いません")
+    require(all(row["event"] != events["案内"]["id"] for row in event_cards.load(hub)["cards"]),
+            "答えたカードが残りました")
 
     stage("見送り後の会話と通知の再発")
     post("続報", "議題を追加しました", "meeting", "teams/chat/dm", place=private)
     post("再通知", "同じ障害を再検出しました", "alarm", thread_rule="system")
     expected.update({"続報": "", "再通知": "再発防止を検討"})
-    notes = sync(expected)
-    require(not notes["続報"].fields["recurrence"] and "前回は見送り" in notes["再通知"].fields["recurrence"],
+    events = sync(expected)
+    require(not events["続報"]["recurrence"] and "前回は見送り" in events["再通知"]["recurrence"],
             "会話の続きと通知の再発を区別できません")
 
-    stage("提案の下書きと回収")
-    notes["続報"].update({"triage_fixed": "L0"})
-    notes["返信"].update({"propose": True})
-    notes = sync(expected)
-    reply = notes["返信"].fields
-    require(reply["propose_status"] == "作成中", f"下書きの状態 {reply['propose_status']!r}")
-    draft = ob.read(layout.at(hub, event_list.STATE))["events"][reply["event_id"]]["propose"]
+    stage("以前のノートからの提案の下書きと回収")
+    old_note(events["返信"], "返信", propose=True)
+    events = sync(expected)
+    draft = events["返信"]["propose"]
+    require(draft["status"] == event_list.WORKING, f"下書きの状態 {draft['status']!r}")
     proposal = dict(title="参加可否の返信案を作る", why="出欠の確認が届いた", steps=["予定を確認", "返信案を作成"],
                     done_when="返信案ができた", size="small", risk="readonly", route="one-shot")
     answer_job(draft["job_id"], dict(draft_id=draft["draft_id"], proposal=proposal))
-    notes = sync(expected)
+    events = sync(expected)
 
-    def check_result(snapshot):
-        reply = snapshot["返信"].fields
-        ideas = list((vault / "agent/ideas").glob("*.md"))
-        require(len(ideas) == 1 and proposal["title"] in ideas[0].read_text(encoding="utf-8-sig"),
-                f"返信の提案ノートが不正です（{len(ideas)} 件）")
-        link = f"[[{ideas[0].relative_to(vault).with_suffix('').as_posix()}]]"
-        require(reply["propose_status"] == "できた" and reply["proposal"] == link, "返信の提案がリンクされません")
-        fields = snapshot["連絡"].fields
-        require((fields["pinned"], fields["triage_by"], fields["triage_level"]) == ("true", "本人", "1"),
-                "固定した連絡が上書きされました")
-        require(snapshot["続報"].fields["triage_level"] == "0", "続報の L0 固定が未反映です")
+    def check_result(events):
+        ideas = [p for p in (vault / "agent/ideas").glob("*.md")
+                 if proposal["title"] in p.read_text(encoding="utf-8-sig")]
+        require(len(ideas) == 1, f"返信の提案ノートが不正です（{len(ideas)} 件）")
+        require(events["返信"]["propose"]["status"] == event_list.READY, "返信の提案が回収されません")
+        require(len(list(queue.glob("pf*.json"))) == 2, "提案が重複しました")
 
-    check_result(notes)
+    check_result(events)
     stage("学習台帳")
-    ledger = layout.at(hub, learning.LEDGER)
-    lessons = ledger.read_text(encoding="utf-8-sig").splitlines()
-    titles = {note.fields["event_id"]: title for title, note in notes.items()}
+    lessons_path = layout.at(hub, learning.LEDGER)
+    lessons = lessons_path.read_text(encoding="utf-8-sig").splitlines()
+    titles = {event["id"]: title for title, event in events.items()}
     feedback = []
     for line in lessons:
         row = json.loads(line)
-        title = titles[row["subject"]["id"]]
         target = row.get("corrected_to") or row["candidate"]
-        feedback.append((title, row["op"], target))
-    wanted = [("連絡", "pin", "L3"), ("連絡", "fix", "L1"), ("続報", "fix", "L0"), ("返信", "propose", "L4")]
-    for entry in wanted:
+        feedback.append((titles[row["subject"]["id"]], row["op"], target))
+    for entry in [("返信", "propose", "L4"), ("連絡", "pin", "L3"), ("連絡", "fix", "L1")]:
         require(feedback.count(entry) == 1, f"学習の記録 {entry} が不正です {feedback}")
     require(len(feedback) == len(set(feedback)), f"学習が重複しました {feedback}")
+    require({title for title, *_ in feedback} <= {"連絡", "相談", "通知", "返信"},
+            f"印の無い出来事を学習しました {feedback}")
     batch()
-    stage("再実行・固定の維持")
+    stage("再実行")
     # 変わらないノートと集約マークダウンは置き換えない。Windows で開いたままのファイルを置き換えようとすると
     # 失敗するため、開いたまま再実行し、ファイルの実体（inode・ファイル番号）が変わらないことも確かめる。
-    kept = [*(vault / "agent/events").rglob("*出来事*.md"), *(vault / "agent/ideas").glob("*.md"), *snapshot()]
+    kept = [*old_notes, *(vault / "agent/ideas").glob("*.md"), *snapshot()]
     identity = {p: p.stat().st_ino for p in kept}
     check_result(sync(expected, hold=kept))
-    require(ledger.read_text(encoding="utf-8-sig").splitlines() == lessons, "学習が重複しました")
+    require(lessons_path.read_text(encoding="utf-8-sig").splitlines() == lessons, "学習が重複しました")
     batch(hold=kept)
     changed = [p.name for p in kept if p.stat().st_ino != identity[p]]
     require(not changed, f"再実行で変わらないファイルを置き換えました {changed}")
+    require(ob.read(path_config)["events"] == "以前の設定", "廃止した設定を書き換えました")
     stage("大文字小文字だけ違う名前")
     clashes = case_collisions(hub, vault, shared, private)
     require(not clashes, "Windows で同じ名前になるファイルがあります "
@@ -1330,7 +1382,7 @@ def e2e(args):
     except (OSError, ValueError, TypeError, KeyError, IndexError, StopIteration, subprocess.SubprocessError) as error:
         print(f"合成 E2E 不合格 ({phase}) — {error}", file=sys.stderr)
         return 1
-    print("合成 E2E 合格。依頼の受付・模擬実行・結果と成果物の回収・集約マークダウンからの出来事一覧・提案の方向性と下書き・ナレッジのまとめ・非共有の扱い・固定・学習・再実行・旧設定の選択削除・派生物の出典照合（非共有化での停止・旧形式の保留）を確認し、テストフォルダを削除しました。")
+    print("合成 E2E 合格。依頼の受付・模擬実行・結果と成果物の回収・集約マークダウンからの振り分け・今日のカードからの提案・以前の出来事ノートの取り込み・ナレッジのまとめ・非共有の扱い・固定・学習・再実行・旧設定の選択削除・派生物の出典照合（非共有化での停止・旧形式の保留）を確認し、テストフォルダを削除しました。")
     print(f"Windows 条件: 空白と日本語を含むフォルダ（{E2E_FOLDER}）、BOM 付き・CRLF の入力、"
           "大文字小文字だけ違う名前、開いたままのファイル。")
     return 0
@@ -2000,7 +2052,7 @@ def expected_files(hub, settings, dag=None, stay=None):
                   else [] for key in wizard.POSTS_PLACES}
         items.append(("goalie の設定", hub / wizard.GOALIE_CONFIG, wizard.render_goalie_config(
             hub, sync, artifacts, posts_public=places["posts_public"], posts_private=places["posts_private"],
-            names=names, events=settings.get("events") if isinstance(settings.get("events"), str) else "off",
+            names=names, post_proposals=settings.get("post_proposals") if isinstance(settings.get("post_proposals"), str) else "",
             today=wizard.saved_today(hub))))
     if "copilot" in settings:
         items.append(("Copilot プロンプト", setting_path(settings, "copilot", hub / "copilot-automation-prompt.txt"),
@@ -2071,32 +2123,23 @@ def targets_drift(box, settings):
     return findings
 
 
-def events_drift(hub, settings):
-    """出来事一覧の選択（ウィザードの記録）と、obsidian.json・policy.json の今の値の食い違い。"""
-    mode = settings.get("events")
-    if mode not in ("on", "off"):
-        return []
-    findings = []
-    obsidian = layout.place(hub, "obsidian.json")
-    if obsidian.is_file():
-        config = runner.read_export_json(obsidian)
-        events = config.get("events", {})
-        enabled = event_switch.events_enabled(events)
-        if enabled != (mode != "off"):
-            findings.append((obsidian, f"events.events が {json.dumps(enabled)} です（ウィザードの記録は「{mode}」）。"
-                             "意図した変更なら、goalie system setup の「Obsidianに出す機能」で選び直すと記録も合います。"))
+def proposals_drift(hub, settings):
+    """「投稿を自動で提案にする」の選択（ウィザードの記録）と、policy.json の今の値の食い違い。
+
+    以前の「出来事一覧」の記録は見ない。未選択なら比べない。"""
+    mode = settings.get("post_proposals")
     policy = hub / "policy.json"
-    if mode != "off" and policy.is_file():
-        data = runner.read_export_json(policy)
-        discovery = data.get("discovery", {}) if isinstance(data.get("discovery", {}), dict) else {}
-        collectors = discovery.get("collectors", {}) if isinstance(discovery.get("collectors", {}), dict) else {}
-        collector = collectors.get("posts", {}) if isinstance(collectors.get("posts", {}), dict) else {}
-        stopped = collector.get("harvest") is False
-        if stopped != (mode == "on"):
-            findings.append((policy, f"投稿からの候補収集（harvest、既定は 6・13・20 時）が{'止まっています' if stopped else '動いています'}"
-                             f"（ウィザードの記録は「{mode}」）。"
-                             "意図した変更なら、goalie system setup の「Obsidianに出す機能」で選び直すと記録も合います。"))
-    return findings
+    if mode not in ("on", "off") or not policy.is_file():
+        return []
+    value = runner.read_export_json(policy)
+    for key in ("discovery", "collectors", "posts"):
+        value = value.get(key) if isinstance(value, dict) else None
+    harvest = value.get("harvest") if isinstance(value, dict) else None
+    if harvest is (mode == "on"):
+        return []
+    state = "動いています" if harvest is True else "止まっています" if harvest is False else "未設定です"
+    return [(policy, f"投稿からの候補収集（harvest、既定は 6・13・20 時）が{state}（ウィザードの記録は「{mode}」）。"
+             "意図した変更なら、goalie system setup の「投稿の提案と今日」で選び直すと記録も合います。")]
 
 
 def drift(args):
@@ -2142,12 +2185,12 @@ def drift(args):
         print(f"{state} targets.json ({box / runner.TARGETS})")
         print(f"  対処 {message}")
     try:
-        events = events_drift(hub, settings)
+        findings = proposals_drift(hub, settings)
     except (OSError, ValueError, TypeError, RecursionError) as error:
-        events = [(layout.place(hub, "obsidian.json"), f"出来事一覧の設定を読めません ({error})。")]
-    for path, message in events:
+        findings = [(hub / "policy.json", f"投稿の提案の設定を読めません ({error})。")]
+    for path, message in findings:
         found += 1
-        print(f"手編集 出来事一覧 ({path})")
+        print(f"手編集 投稿の提案 ({path})")
         print(f"  対処 {message}")
     if incomplete:
         print(f"ウィザード生成物との差分 {found} 件、比較不可 {incomplete} 件。ファイルは変更していません。")

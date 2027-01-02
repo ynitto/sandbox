@@ -1,4 +1,4 @@
-"""出来事一覧の出来事を Copilot に要約・振り分けさせる（バッチの段）。
+"""投稿から作った出来事を Copilot に要約・振り分けさせる（バッチの段）。
 
 設計: docs/plans/2026-12-20-goalie-feed-triage-and-cleanup.md
 
@@ -6,7 +6,7 @@
       1. 前に置いたバッチの結果が出ていれば検証し、出来事ごとの要約と置き場所をハブの台帳に書く
       2. 置いたバッチが無ければ、判定がまだ・古い出来事を束ねて受け箱に 1 件置く
 
-- 出来事は出来事一覧（event_list.py）の台帳から読む。1 出来事 = 1 スレッド・1 チャット 1 日・1 チケット。
+- 出来事は event_list.py の台帳から読む。1 出来事 = 1 スレッド・1 チャット 1 日・1 チケット。
 - 判定に出すのは、事前フィルター（event_levels.py。毎分の同期で event_list が版ごとに決める）で確定しなかった
   中間の出来事だけ。明らかに高い・低いもの（自分宛て・担当・期限、bot の成功通知・ミュート送信者など）は出さない。
   成功通知やミュート語など本文だけの減点は中間に残す。
@@ -253,7 +253,7 @@ def conversation(fe, members: list[dict]) -> str:
 def build_prompt(batch_id: str, events: list[dict], me: list[str], today: dt.date, nonce: str) -> str:
     who = "、".join(json.dumps(name, ensure_ascii=False) for name in me) if me else "（名前の指定なし）"
     out = [
-        "出来事一覧の出来事の要約・次にやること・振り分けです。下の各出来事（会話のまとまり）を読み、本人のために次を返してください。",
+        "投稿から作った出来事の要約・次にやること・振り分けです。下の各出来事（会話のまとまり）を読み、本人のために次を返してください。",
         "",
         f"- 本人の呼び名: {who}",
         f"- 今日の日付: {today.isoformat()}",
@@ -441,7 +441,7 @@ def run(hub: Path, me: list[str] | None = None, limit: int = MAX_EVENTS, per_day
         now: dt.datetime | None = None) -> dict:
     hub = Path(hub)
     if not event_switch.effective(hub)["triage"]:
-        # 一覧か振り分けが止まっている。台帳と置いた依頼は消さずに残し（再開時にそのまま続ける）、
+        # 振り分けが止まっている。台帳と置いた依頼は消さずに残し（再開時にそのまま続ける）、
         # 結果の取り込みも新しい依頼も作らない。置いた依頼は runner が同じ判定で取り出さない。
         return {"collected": {"state": "disabled"}, "submitted": {"state": "disabled"}}
     if posts.read_roots(hub) is None:
@@ -475,14 +475,14 @@ def describe(result: dict) -> str:
     elif s["state"] == "no-root":
         out.append("集約マークダウンの置き場所がありません")
     elif s["state"] == "disabled":
-        out.append("出来事一覧か振り分けが止まっているため、何もしません")
+        out.append("振り分けが止まっているため、何もしません")
     elif s["state"] == "empty" and c["state"] in ("none", "applied"):
         out.append("判定する出来事はありません")
     return "\n".join(out)
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="event_triage", description="出来事一覧の出来事を Copilot に要約・振り分けさせる")
+    parser = argparse.ArgumentParser(prog="event_triage", description="投稿から作った出来事を Copilot に要約・振り分けさせる")
     parser.add_argument("--dir", required=True, help="ハブのフォルダ")
     commands = parser.add_subparsers(dest="command", required=True)
     go = commands.add_parser("run", help="結果を取り込み、判定する出来事があれば次のバッチを置く")

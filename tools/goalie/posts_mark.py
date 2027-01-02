@@ -1,6 +1,6 @@
 """集約マークダウンの未処理の投稿を Copilot に判定させ、担当・期限・返信待ちの印を goalie の台帳に記録する。
 
-Discovery の posts と出来事一覧は投稿の assignee・due_at・needs_reply を見る。印のない投稿から提案を出す
+Discovery の posts と出来事の台帳は投稿の assignee・due_at・needs_reply を見る。印のない投稿から提案を出す
 ため、このバッチが本文を Copilot に読ませて印を補う。集約マークダウンには書き戻さない（読み取り専用）。
 
     1 回の run でやること（Dagu から定期的に呼ぶ）:
@@ -434,7 +434,7 @@ def submit(hub: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int)
 
     def select(rows):
         import event_list
-        return candidates(rows, ledger, limit, me=me, horizon=event_list.backfill_horizon(hub, now))
+        return candidates(rows, ledger, limit, me=me, horizon=event_list.backfill_horizon(now))
 
     items = internal_transport.replacement(hub, pending, LABEL, select) if pending else select(posts.model_items(hub))
     if not items:
@@ -520,7 +520,7 @@ def main(argv: list[str] | None = None) -> int:
             ledger = load_ledger(hub)
             import event_list
             items = candidates(posts.model_items(hub), ledger, args.max_items, me=posts.read_config(hub).get("me") or [],
-                               horizon=event_list.backfill_horizon(hub, _now()))
+                               horizon=event_list.backfill_horizon(_now()))
             for item in items:
                 print(f"{item['identity']}\t{item['title']}")
             if not items:

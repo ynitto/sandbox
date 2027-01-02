@@ -16,12 +16,12 @@ actions:
 
 ## 確認待ち
 
-![[agent/events.base#確認待ち]]
+![[agent/requests.base#確認待ち]]
+![[agent/threads.base#確認待ち]]
 
-> [!example]- 進行中と相手待ち
-> ![[agent/events.base#エージェントの番]]
-> ![[agent/events.base#相手待ち]]
-> [[agent/requests.base|依頼]] ・ [[agent/threads.base|スレッド]] ・ [[agent/events.base#番ボード|番ボード]]
+> [!example]- 進行中
+> ![[agent/requests.base#エージェントの番]]
+> ![[agent/threads.base#エージェントの番]]
 
 > [!calendar]- 今週の期限
 > ```tasks
@@ -31,4 +31,4 @@ actions:
 > sort by due
 > ```
 
-[[agent/events/判断不要|判断不要の一覧]] ・ [[agent/events.base#新着|新着]] ・ [[agent/events.base|全件]] ・ [[agent/ideas.base|提案]] ・ [[agent/events.base#計測|計測]]
+[[agent/requests.base|依頼]] ・ [[agent/threads.base|スレッド]] ・ [[agent/ideas.base|提案]]

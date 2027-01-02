@@ -255,15 +255,11 @@ class Pilot:
 
     def _candidate_items(self, cat):
         import event_list
-        import obsidian_frontend as ob
 
         items = self._items(excerpts=True)
         if not items:
             return []
-        config = read_json(layout.at(self.hub, ob.CONFIG), {})
-        event_list.settings(config)  # 出来事一覧停止中も設定の型を検査する
-        hours = config.get("events", {}).get("backfill_hours", event_list.DEFAULTS["backfill_hours"])
-        horizon = self.now.timestamp() - hours * 3600
+        horizon = event_list.backfill_horizon(self.now)
         prior = cat["revisions"]
         initial = []
         for item in items:
@@ -476,7 +472,7 @@ class Pilot:
                 self._apply_preferences(row)
         # 会話に1件追加されても、確認済みの過去の投稿すべてを再起案しない。
         reviewed = {ref: current[ref]["scan_revision"] for ref in revision}
-        # 返信の採用は出来事一覧・Discovery と同じ排他で確定する。
+        # 返信の採用は今日のカード・Discovery と同じ排他で確定する。
         with posts.reply_lock(self.hub):
             return self._accept_candidates(checked, current, before, reviewed, data)
 

@@ -108,19 +108,24 @@ class VaultTests(unittest.TestCase):
     def test_home_turn_views(self):
         self.install()
         home = (self.base / "today.md").read_text(encoding="utf-8")
-        self.assertIn("![[agent/events.base#確認待ち]]", home)
-        self.assertIn("![[agent/events.base#エージェントの番]]", home)
+        self.assertIn("![[agent/requests.base#確認待ち]]", home)
+        self.assertIn("![[agent/requests.base#エージェントの番]]", home)
         self.assertNotIn("![[agent/ideas.base#判定待ち]]", home)
         self.assertNotIn("![[agent/threads.base#未読]]", home)
         self.assertNotIn("![[agent/threads.base#動いているもの]]", home)
         self.assertNotIn("![[agent/events.base#方向性あり]]", home)
-        self.assertIn("![[agent/events.base#相手待ち]]", home)
+        self.assertIn("![[agent/threads.base#確認待ち]]", home)
+        self.assertIn("![[agent/threads.base#エージェントの番]]", home)
         self.assertIn("> [!example]- 進行中", home)
-        for view in ("新着", "計測", "番ボード"):
-            self.assertNotIn(f"![[agent/events.base#{view}]]", home)
-            self.assertIn(f"[[agent/events.base#{view}|{view}]]", home)
+        # 廃止した一覧は配らず、ホームからも指さない。
+        self.assertNotIn("events", home)
+        self.assertFalse((self.base / "events.base").exists())
+        for name in ("requests", "threads"):
+            views = (self.base / f"{name}.base").read_text(encoding="utf-8")
+            for view in ("確認待ち", "エージェントの番"):
+                self.assertRegex(views, rf"name: \"?{view}")
         self.assertIn("```tasks", home)
-        self.assertLess(home.index("![[agent/events.base#確認待ち]]"), home.index("進行中と相手待ち"))
+        self.assertLess(home.index("![[agent/requests.base#確認待ち]]"), home.index("進行中"))
 
     def test_pinned_templates(self):
         self.install()
