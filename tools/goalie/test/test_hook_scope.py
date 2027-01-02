@@ -211,8 +211,18 @@ class SilenceTest(Base):
         self.age(job, 2400)
         self.assertEqual(self.stuck(), [])                              # 40 分前に振ったが、いま動いている
         self.age(discipline.claim_path(self.state, ident, "worker"), 1900)
-        notice, = self.stuck()
+        ledger = self.hub / "submitted.json"
+        ledger.write_text("{壊れた台帳", encoding="utf-8")
+        with contextlib.redirect_stderr(io.StringIO()):
+            notice, = self.stuck("--ledger", str(ledger))               # 台帳が読めなくても知らせる
         self.assertIn("動きがない", notice["possible_causes"][0])
+        self.assertNotIn("request", notice)
+        for path in self.outbox.glob("*.stuck.json"):
+            path.unlink()
+        request = {"request_id": "tm-1", "message_id": "1", "text": "直して"}
+        ledger.write_text(json.dumps({"tm-1": {"dir": str(self.hub), "job": ident, "request": request}}), encoding="utf-8")
+        notice, = self.stuck("--ledger", str(ledger))
+        self.assertEqual(notice["request"], request)
         self.assertIn("system jobs close", notice["next_step"])
         self.assertNotIn(str(self.hub), json.dumps(notice, ensure_ascii=False))
         self.assertEqual(self.stuck()[0]["notification_id"], notice["notification_id"])

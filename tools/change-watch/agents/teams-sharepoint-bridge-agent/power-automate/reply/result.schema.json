@@ -9,6 +9,9 @@
     "teams"
   ],
   "properties": {
+    "request": {
+      "type": "object"
+    },
     "request_id": {
       "type": "string",
       "minLength": 1

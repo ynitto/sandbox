@@ -1153,8 +1153,11 @@ def take(box: Path, text: "str | None") -> int:
     return taken
 
 
-def _notify(hub: Path, box: Path, outbox: "Path | None") -> int:
-    """新しい承認待ち・止めた操作を、出来事の一覧と同期フォルダに 1 回だけ出す。題名・送信先・依頼 ID は外へ出さない。"""
+def _notify(hub: Path, box: Path, outbox: "Path | None", ledger: "str | None" = None) -> int:
+    """新しい承認待ち・止めた操作を、出来事の一覧と同期フォルダに 1 回だけ出す。操作の内容・送信先は外へ出さない。
+
+    依頼 JSON で受けた依頼だけ、呼び元のフローが元の投稿と照合できるよう、受け取った依頼をそのまま添える。"""
+    requests = runner.submitted_requests(ledger, hub) if outbox else {}
     source = hashlib.sha256(runner.norm(box).encode()).hexdigest()
     sent = 0
     for row in [*waiting(box), *notices(box)]:
@@ -1175,6 +1178,8 @@ def _notify(hub: Path, box: Path, outbox: "Path | None") -> int:
                        "status": "waiting" if ask else "stopped", "summary": summary, "since": row["at"]}
             if note:
                 payload["note"] = note
+            if row.get("job_id") in requests:
+                payload["request"] = requests[row["job_id"]]
             try:
                 runner.write_export_json(path, payload, create=True)
             except FileExistsError:
@@ -1198,7 +1203,7 @@ def _notify(hub: Path, box: Path, outbox: "Path | None") -> int:
     return sent
 
 
-def sync(hub: Path, box: Path, outbox: "Path | None" = None) -> dict:
+def sync(hub: Path, box: Path, outbox: "Path | None" = None, ledger: "str | None" = None) -> dict:
     """毎分の段: ノートのチェックを取り込み、依頼を再開・終了し、新しいものを知らせる。"""
     if not (box / LEDGER).exists():
         return {"waiting": 0, "stopped": 0, "taken": 0, "notified": 0}
@@ -1210,7 +1215,7 @@ def sync(hub: Path, box: Path, outbox: "Path | None" = None) -> dict:
     taken = take(box, text)
     settle(box)
     refresh_holds(box)
-    sent = _notify(hub, box, outbox)
+    sent = _notify(hub, box, outbox, ledger)
     lines = render(box)
     previous = text or ""
     shown = "\n".join(lines)
@@ -1229,7 +1234,8 @@ def command(args) -> int:
     box = runner.box_of(hub, args.box).resolve()
     try:
         if args.action == "sync-approvals":
-            print(json.dumps(sync(hub, box, Path(args.outbox).expanduser().resolve() if args.outbox else None)))
+            print(json.dumps(sync(hub, box, Path(args.outbox).expanduser().resolve() if args.outbox else None,
+                                  args.ledger)))
             return 0
         if bool(args.id) != bool(args.decision):
             raise ValueError("--id と --decision は一緒に指定してください")

@@ -1833,6 +1833,7 @@ def detect_stuck(args):
             print(f"終わったセッションの依頼を閉じられません。次の回にやり直します: {error}", file=sys.stderr)
         busy = runner.busy_targets(box, runner.norm(hub))
         import action_approvals
+        requests = runner.submitted_requests(getattr(args, "ledger", None), hub)
         approvals = action_approvals.held_jobs(box)     # 承認待ちは別の通知で知らせる
         for state in STUCK_STATES:
             folder = box / state
@@ -1879,6 +1880,8 @@ def detect_stuck(args):
                     "detected_at": datetime.fromtimestamp(now, timezone.utc).isoformat(),
                     "elapsed_sec": int(age), "threshold_sec": threshold, "possible_causes": causes,
                 }
+                if path.stem in requests:
+                    payload["request"] = requests[path.stem]
                 if state != "pending":
                     payload["next_step"] = STUCK_NEXT
                 if layout.place(hub, "obsidian.json").is_file():

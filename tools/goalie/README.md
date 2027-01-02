@@ -2710,6 +2710,10 @@ python -m unittest discover -s tools/goalie/test
 を使います。Copilot が 1 ステートずつ実行し、投稿本文をツール選択に使いません。ハブ自身、ステップ実行が無効な宛先、工程指定との併用は拒否します。
 この経路の提出台帳には `teams`（team_id、channel_id、message_id）があり、結果 JSON にも引き継ぎます。成功時は終端の回答だけを、失敗時は定型文を出力します。
 
+同期 outbox に出す `*.result.json`・`*.approval.json`・`*.stuck.json` には、元の依頼 JSON の全項目を `request` に写します
+（`request.message_id`、`request.text` など。Power Automate で足した独自の項目も残ります）。受付時に提出台帳へ控えた内容を使うので、
+`inbox` の原本を読み直す必要はありません。控えのない依頼（この版より前に受け付けたもの、Obsidian やコマンドからの依頼）には付きません。
+
 ```powershell
 python goalie.py system jobs export --dir C:/work/hub --ledger C:/TeamsBridge/state/submitted.json --artifact-root C:/work/artifacts --outbox "C:/Users/you/Example Org/Muse/outbox"
 ```

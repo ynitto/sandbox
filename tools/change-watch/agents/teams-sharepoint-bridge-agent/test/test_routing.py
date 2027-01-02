@@ -220,6 +220,7 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         result = json.loads((outbox / f"{REQUEST_ID}.result.json").read_text(encoding="utf-8"))
         self.assertEqual(result["report"], "結果の要約")
+        self.assertEqual(result["request"], json.loads(self.path.read_text(encoding="utf-8")))
 
     def test_flow_auto_needs_hub(self):
         self.write("x", target="auto")

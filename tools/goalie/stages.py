@@ -144,8 +144,9 @@ def stage_table(hub: Path, args, g, config=None) -> list[tuple[str, list[list[st
             proposals.append(["proposal", "import-decisions", "--dir", d, "--inbox", args.proposal_inbox])
         if args.outbox:
             proposals.append(["proposal", "export", "--dir", d, "--outbox", args.outbox])
+    ledger = ["--ledger", args.ledger] if args.outbox and args.ledger else []
     jobs = [["system", "targets", "sync", "--dir", d],
-            ["system", "jobs", "sync-approvals", "--dir", d, *(["--outbox", args.outbox] if args.outbox else [])]]
+            ["system", "jobs", "sync-approvals", "--dir", d, *(["--outbox", args.outbox] if args.outbox else []), *ledger]]
     if args.outbox and args.ledger:
         export = ["system", "jobs", "export", "--dir", d, "--outbox", args.outbox, "--ledger", args.ledger]
         if args.artifact_root:
@@ -154,7 +155,7 @@ def stage_table(hub: Path, args, g, config=None) -> list[tuple[str, list[list[st
     if args.outbox:
         jobs.append(["system", "jobs", "notify-stuck", "--dir", d, "--outbox", args.outbox,
                      "--threshold-sec", str(args.stuck_threshold_sec),
-                     "--idle-sec", str(getattr(args, "idle_threshold_sec", 1800))])
+                     "--idle-sec", str(getattr(args, "idle_threshold_sec", 1800)), *ledger])
     table = [
         ("vault-import", [["vault", "import", "--dir", d, *settle]] if vault else None,
          "Obsidian を使っていない"),

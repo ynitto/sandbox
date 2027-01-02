@@ -86,11 +86,11 @@ class Base(unittest.TestCase):
             self.assertEqual(runner.main(["dispatched", "--dir", str(self.ws), "--id", ident]), 0)
         return text
 
-    def sync(self):
+    def sync(self, *extra):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(goalie.main(["system", "jobs", "sync-approvals", "--dir", str(self.ws),
-                                          "--outbox", str(self.outbox)]), 0)
+                                          "--outbox", str(self.outbox), *extra]), 0)
         return out.getvalue()
 
     def note(self):
@@ -260,6 +260,18 @@ class ApprovalFlowTest(Base):
     def test_folder_without_a_job_is_untouched(self):
         self.assertEqual(self.shell(PUSH, cwd=self.app), "")
 
+    def test_notice_carries_the_original_request(self):
+        ident = self.dispatch()
+        self.shell(PUSH, cwd=self.app)
+        request = {"request_id": "tm-1", "message_id": "1", "text": "見積りを直して"}
+        ledger = self.root / "submitted.json"
+        ledger.write_text(json.dumps({"tm-1": {"dir": str(self.ws), "job": ident, "request": request}}), encoding="utf-8")
+        self.sync("--ledger", str(ledger))
+        sent, = self.outbox.glob("*.approval.json")
+        text = sent.read_text(encoding="utf-8")
+        self.assertEqual(json.loads(text)["request"], request)
+        self.assertNotIn("example/app", text)
+
     def test_stop_notify_approve_resume_finish(self):
         ident = self.dispatch()
         self.assertEqual(self.shell("npm test", cwd=self.app), "")
@@ -287,6 +299,7 @@ class ApprovalFlowTest(Base):
             self.assertNotIn(secret, payload)
         self.sync()
         self.assertEqual(len(list(self.outbox.glob("*.approval.json"))), 1)
+        self.assertNotIn("request", json.loads(payload))
 
         self.tick("1 回だけ許可")
         self.sync()

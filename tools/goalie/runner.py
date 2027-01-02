@@ -407,8 +407,25 @@ def export_jobs(submitted: dict, hub: Path, skipped: list[str]) -> dict[str, str
                     or not all(isinstance(v, str) and v.strip() for v in thread.values())
                     or thread["message_id"] != entry.get("message_id")):
                 raise ValueError(f"返信先が不正です: {request_id!r}")
+        if "request" in entry and not isinstance(entry["request"], dict):
+            raise ValueError(f"依頼の控えが不正です: {request_id!r}")
         jobs[request_id] = entry["job"]
     return jobs
+
+
+def submitted_requests(ledger: "str | Path | None", hub: Path) -> dict[str, dict]:
+    """提出台帳に控えた依頼 JSON（ジョブ ID → 依頼）。通知に添えるだけなので、読めなくても通知は止めない。"""
+    if not ledger:
+        return {}
+    try:
+        submitted = read_export_json(Path(ledger).expanduser())
+        return {job_id: submitted[request_id]["request"] for request_id, job_id in export_jobs(submitted, hub, []).items()
+                if "request" in submitted[request_id]}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError) as error:
+        print(f"提出台帳を読めないため、通知に依頼の内容を添えません: {error}", file=sys.stderr)
+        return {}
 
 
 class QueueLockBusy(OSError):
@@ -703,7 +720,7 @@ def copy_artifact(source: Path, validated: os.stat_result, directory: Path, rela
 
 def export_job_result(box: Path, outbox: Path, request_id: str, job_id: str,
                       ledger: dict, summary: dict[str, list[str]], artifact_root: Path | None,
-                      artifact_outbox: Path, *, teams: dict | None = None) -> None:
+                      artifact_outbox: Path, *, teams: dict | None = None, request: dict | None = None) -> None:
     try:
         result = parse_result((box / "results" / f"{job_id}.md").read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
@@ -721,6 +738,8 @@ def export_job_result(box: Path, outbox: Path, request_id: str, job_id: str,
     status, report = result
     path = outbox / f"{request_id}.result.json"
     payload = {"request_id": request_id, "job_id": job_id, "status": status, "report": report}
+    if request is not None:
+        payload["request"] = request
     if teams is not None:
         payload["teams"] = teams
         payload["report"] = report.split("\n## 作業の記録")[0].strip()   # 内部の記録は投稿に返さない
@@ -747,7 +766,9 @@ def export_job_result(box: Path, outbox: Path, request_id: str, job_id: str,
             existing = None
         else:
             existing = read_export_json(path)
-            if any(existing.get(key) != value for key, value in payload.items()):
+            # 依頼の控えを持たない以前の版が書いた結果は、そのまま有効とする。
+            if any(existing.get(key) != value for key, value in payload.items()
+                   if key != "request" or "request" in existing):
                 raise ValueError(f"既存の結果 JSON と内容が異なります: {path}")
 
         try:
@@ -848,7 +869,8 @@ def cmd_export_results(args: argparse.Namespace) -> int:
                 updated = ledger.copy()
                 for request_id, job_id in jobs.items():
                     export_job_result(box, outbox, request_id, job_id, updated, summary, artifact_root, artifact_outbox,
-                                      teams=submitted[request_id].get("teams"))
+                                      teams=submitted[request_id].get("teams"),
+                                      request=submitted[request_id].get("request"))
                 if updated != ledger:
                     write_export_json(ledger_path, updated)
                 if summary["conflicts"]:
