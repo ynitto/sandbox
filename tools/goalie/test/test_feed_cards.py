@@ -651,13 +651,12 @@ class CardTests(unittest.TestCase):
         self.judge({"PRIVATE-TITLE-MARKER": (card, 4)})
         return card
 
-    def test_private_cards_are_shown_by_default(self):
+    def test_private_cards_and_proposals_are_shown_with_explicit_true(self):
         card = self.private_today_scene()
-        self.set_private_vault(None)
-        self.assertIn(card["ask"], self.today())
         self.set_private_vault(True)
         page = self.today()
         self.assertIn(card["ask"], page)
+        self.assertIn(CARD["draft"], page)
         self.assertIn("非共有", page)
         self.assertIn("**背景**", page)
         self.assertIn(CARD["background"], page)
@@ -672,7 +671,9 @@ class CardTests(unittest.TestCase):
         self.assertIn("提案を開いて判定する", page)
         self.assertNotIn("非共有のため詳細は提案ノートで確認", page)
         proposal = ob.read(path)
-        for value in (False, 1, "true"):
+        self.assertIn(proposal["title"], page)
+        self.assertIn(CARD["draft"], page)
+        for value in (None, False, 1, "true"):
             with self.subTest(value=value):
                 self.set_private_vault(value)
                 page = self.today(5)
@@ -682,15 +683,18 @@ class CardTests(unittest.TestCase):
                 self.assertNotIn(proposal["title"], page)
                 self.assertNotIn(proposal["why"], page)
                 self.assertNotIn("PRIVATE-", page)
+                self.assertNotIn(CARD["draft"], page)
 
-    def test_private_vault_false_and_non_bool_keep_hiding(self):
-        self.private_today_scene()
-        for value in (False, 1, "true"):
+    def test_private_cards_are_hidden_unless_explicitly_enabled(self):
+        card = self.private_today_scene()
+        for value in (None, False, 1, "true"):
             with self.subTest(value=value):
                 self.set_private_vault(value)
                 page = self.today()
                 self.assertIn("非共有の出来事を確認", page)
+                self.assertNotIn(card["ask"], page)
                 self.assertNotIn("PRIVATE-", page)
+                self.assertNotIn(CARD["draft"], page)
                 self.assertNotIn(CARD["background"], page)
 
     def test_floor_does_not_hide_existing_verified_offer(self):
