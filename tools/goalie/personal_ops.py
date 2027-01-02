@@ -938,7 +938,7 @@ def feed_e2e(root, cli, run, stage):
     config["feed"] = {"events": True, "notes": "all"}   # 全部の出来事のノートで振り分けと学習を確かめる
     ob.save(path, config)
     runner.write_export_json(hub / stages.CONFIG, {
-        # 共有として扱うのは共有の上限を public で登録したソースだけ（Teams のチャット・会議は常に非共有）。
+        # 共有として扱うのは共有の上限を public で登録したソースだけ（Teams のチャット・DM は常に非共有、会議は既定で非共有）。
         "posts": {"public": [str(shared)], "private": [str(private)], "sources": {"teams": "public"},
                   "allow_private_copilot": False},
         "feed_triage": {"learning": True},

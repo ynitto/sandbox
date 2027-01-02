@@ -4,16 +4,18 @@ goalie は読むだけで、集約マークダウンへ書き戻さない。判�
 置き場所はハブの .goalie/config/goalie.json の posts に書く:
 
     "posts": {"public": ["<絶対パス>", ...], "private": ["<絶対パス>", ...],
-               "sources": {"teams": "public", ...}, "me": ["呼び名", ...]}
+               "sources": {"teams": "public", ...}, "kinds": {"meeting": "public"}, "me": ["呼び名", ...]}
 
 sources はソースごとの共有の上限。未登録のソースは非共有として読む。キーが無い（未設定）ときも
-非共有として読むが、空の {}（すべて非共有として記録済み）とは区別する。Teams のチャット・DM・会議
-（forced_private）は設定・宣言にかかわらず常に非共有で、共有の置き場にあれば読まずに警告する。
+非共有として読むが、空の {}（すべて非共有として記録済み）とは区別する。Teams のチャット・DM は
+設定・宣言にかかわらず常に非共有。会議は既定で非共有で、取得元（teams-meeting など）は sources に、種類
+（kind: meeting）と Teams の会議の位置は kinds の meeting に public を書いたときだけ共有になりうる。
+非共有のものが共有の置き場にあれば読まずに警告する（forced_private）。
 
 ファイルの frontmatter（必須）: schema_version・source・scope。
 visibility（public か private）は任意。省略時は置き場所に従い、共有には取得元の public 登録も必要。
 任意: title・thread_id（ファイル単位の所属）・channel・updated_at（版の日時の既定値）・count（属性行の複数投稿では必須、明示された JSON の投稿境界では任意）・
-kind（投稿の種類。投稿の属性でも書け、無ければファイルから継ぐ）。kind が DM・会議の種類、または未知の
+kind（投稿の種類。投稿の属性でも書け、無ければファイルから継ぐ）。kind が DM、共有可にしていない会議、または未知の
 種類なら、取得元・visibility・posts.sources にかかわらず常に非共有（共有の置き場にあれば読まずに警告する）。
 既知の共有 kind（channel・mail など）と kind: chat・group-chat は種類だけで非共有にせず、置き場所・
 visibility・取得元の上限に従う。kind の無いファイルは従来どおり。kind は共有化の根拠にしない。
@@ -85,12 +87,11 @@ FILE_KEYS = ("schema_version", "source", "scope")
 # frontmatter の任意項目（必須の FILE_KEYS・投稿の属性・版の日時と合わせて「既知のキー」とする。棚卸しで使う）。
 FILE_OPTIONAL_KEYS = ("title", "thread_id", "channel", "updated_at", "count", "kind", "posts")
 # goalie.json の posts で読むキー。これ以外（旧設定の archive_shared・teams・wiki など）は読まない。
-CONFIG_KEYS = frozenset({"public", "private", "sources", "me", "allow_private_copilot"})
-# 投稿の種類（kind）。KINDS は共有の上限に従う既知の種類。PRIVATE_KINDS（DM・会議）は既知の集合に
-# 入れず、正規化した値が一致すれば常に非共有。未知の値は安全側で非共有として扱う。kind は共有化しない。
+CONFIG_KEYS = frozenset({"public", "private", "sources", "kinds", "me", "allow_private_copilot"})
+# 投稿の種類（kind）。KINDS は共有の上限に従う既知の種類。DM・会議は既知の集合に
+# 入れず private_class で見分ける（DM は常に非共有、会議は posts.kinds で共有可にできる）。未知の値は安全側で非共有として扱う。kind は共有化しない。
 KINDS = frozenset({"channel", "mail", "email", "thread", "post", "announcement", "task", "ticket", "document",
                    "chat", "group-chat", "groupchat", "チャット", "グループチャット"})
-PRIVATE_KINDS = frozenset({"dm", "meeting"})
 UNRESOLVED_IDS = {"未確定", "id未確定", "unresolved", "undetermined", "unknown", "tbd", "?"}
 # 資格情報らしい名前のファイル・フォルダは走査しない（discovery と同じ考え方）。
 PRIVATE_NAME = re.compile(
@@ -121,13 +122,22 @@ INBOX_IGNORE = ("/*", "!/.gitignore")
 WIKI_IGNORE = ("/private/",)
 
 
-# 読み手の最低限の契約として常に非共有にするもの（設定で緩められない。宣言の誤りでも共有側に出さない）。
-# Teams の会議・チャットのソースと、Teams のうち channel・scope・フォルダがチャット／DM／会議の位置にあるもの。
-FORCED_PRIVATE_SOURCES = frozenset({"teams-chat", "teams-dm", "teams-meeting", "meeting"})
-FORCED_PRIVATE_PLACES = frozenset({"chat", "chats", "dm", "meeting", "meetings"})
-# 取得元の名前に含まれていたら常に非共有にする語（表記ゆれ: CamelCase・区切り文字・大文字小文字・全角を同じに扱う）。
-FORCED_PRIVATE_WORDS = frozenset({"chat", "chats", "dm", "dms", "meeting", "meetings"})
-FORCED_PRIVATE_TEXT = ("会議", "チャット", "ミーティング")
+# 読み手の最低限の契約として非共有にするもの（宣言の誤りでも共有側に出さない）。
+# チャット・DM は設定でも緩められない。会議は既定で非共有だが、本人が明示的に登録したときだけ共有になりうる
+# （取得元は posts.sources、種類と Teams の会議の位置は posts.kinds の meeting）。
+# 取得元・種類の名前に含まれていたら該当する語（表記ゆれ: CamelCase・区切り文字・大文字小文字・全角を同じに扱う）。
+FIXED_PRIVATE_WORDS = frozenset({"chat", "chats", "dm", "dms"})
+FIXED_PRIVATE_TEXT = ("チャット",)
+MEETING_WORDS = frozenset({"meeting", "meetings"})
+MEETING_TEXT = ("会議", "ミーティング")
+# Teams の channel・scope・フォルダの区切りに現れたら該当する語。
+FIXED_PRIVATE_PLACES = frozenset({"chat", "chats", "dm"})
+
+
+class Ceilings(dict):
+    """取得元ごとの共有の上限（read_sources の結果）。meeting は posts.kinds で会議を共有可にしたか。"""
+
+    meeting = False
 
 
 def _source_name(source: str) -> str:
@@ -147,48 +157,63 @@ def source_words(source: str) -> set[str]:
     return words
 
 
-def forced_private_source(source: str) -> bool:
-    """チャット・DM・会議の取得元か（設定でも public にできない）。ウィザードと読み取りが同じ判定を使う。"""
-    if _source_name(str(source or "")) in FORCED_PRIVATE_SOURCES:
-        return True
-    text = unicodedata.normalize("NFKC", str(source or ""))
-    return bool(FORCED_PRIVATE_WORDS & source_words(source)) or any(word in text for word in FORCED_PRIVATE_TEXT)
+def private_class(name: str) -> str:
+    """取得元・種類の名前の区分。fixed はチャット・DM（設定でも共有にできない）、meeting は会議（既定は非共有で、
+    設定で共有にできる）、"" はどちらでもない。両方の語を含む名前は fixed。"""
+    text = unicodedata.normalize("NFKC", str(name or ""))
+    words = source_words(name)
+    if FIXED_PRIVATE_WORDS & words or any(word in text for word in FIXED_PRIVATE_TEXT):
+        return "fixed"
+    if MEETING_WORDS & words or any(word in text for word in MEETING_TEXT):
+        return "meeting"
+    return ""
 
 
-def forced_private(source: str, *places: str) -> bool:
-    """常に非共有の投稿か。places は channel・scope・フォルダ（「teams/chat/…」「chat/…」の形を見る）。"""
-    name = _source_name(source)
-    if forced_private_source(source):
-        return True
-    if name != "teams":
-        return False
-    for place in places:
-        parts = [part for part in str(place or "").casefold().replace("\\", "/").split("/") if part]
-        if FORCED_PRIVATE_PLACES.intersection(parts):
-            return True
-    return False
+def forced_private(source: str, *places: str, sources: dict[str, str] | None = None) -> str:
+    """取得元か位置で非共有と決まる理由（なければ ""）。places は channel・scope・フォルダ（「teams/chat/…」
+    「chat/…」の形を見る）。sources は read_sources の結果で、省略時は会議も非共有として扱う。"""
+    name, group = _source_name(source), private_class(source)
+    if group == "fixed":
+        return FIXED_REASON
+    if group == "meeting" and (sources or {}).get(name) != "public":
+        return "会議の取得元。共有するには goalie.json の posts.sources に public で登録します"
+    if name != "teams" and group != "meeting":
+        return ""
+    parts = {part for place in places for part in str(place or "").casefold().replace("\\", "/").split("/")}
+    if FIXED_PRIVATE_PLACES & parts:
+        return FIXED_REASON
+    if name == "teams" and MEETING_WORDS & parts and not getattr(sources, "meeting", False):
+        return f"Teams の会議。{MEETING_HINT}"
+    return ""
 
 
 def kind_name(kind: str) -> str:
     return unicodedata.normalize("NFKC", str(kind or "")).strip().casefold().replace("_", "-")
 
 
-def kind_state(kind: str) -> str:
-    """投稿の種類（kind）の扱い。"" は記載なし、known は既知、private は DM・会議（常に非共有）、
-    unknown は未知の値（安全側で非共有として扱う）。kind は共有化の根拠にしない。"""
+def kind_state(kind: str, sources: dict[str, str] | None = None) -> str:
+    """投稿の種類（kind）の扱い。"" は記載なし、known は既知、private は DM（常に非共有）、meeting は共有可に
+    していない会議（非共有）、unknown は未知の値（安全側で非共有として扱う）。posts.kinds で共有可にした会議は
+    known。kind は共有化の根拠にしない。"""
     if not str(kind or "").strip():
         return ""
-    name = kind_name(kind)
     # 種類の明示と公開範囲は別。既知の chat は取得元・配置・visibility の判定に委ねる。
-    if name in KINDS:
+    if kind_name(kind) in KINDS:
         return "known"
-    if name in PRIVATE_KINDS or forced_private_source(kind):
+    group = private_class(kind)
+    if group == "fixed":
         return "private"
+    if group == "meeting":
+        return "known" if getattr(sources, "meeting", False) else "meeting"
     return "unknown"
 
 
-KIND_REASONS = {"private": "種類がチャット・DM・会議", "unknown": "未知の種類（kind）のため安全側で非共有"}
-_KIND_STRICTNESS = {"private": 3, "unknown": 2, "known": 1}
+FIXED_REASON = "Teams のチャット・DM"
+MEETING_HINT = "共有するには goalie.json の posts.kinds で meeting を public にします"
+KIND_REASONS = {"private": "種類がチャット・DM", "meeting": f"種類が会議。{MEETING_HINT}",
+                "unknown": "未知の種類（kind）のため安全側で非共有"}
+# 設定を見ずに重ねる順。会議は設定で共有になりうるので、未知の種類より緩い側に置く（未知を隠さない）。
+_KIND_STRICTNESS = {"private": 4, "unknown": 3, "meeting": 2, "known": 1}
 
 
 def _strictness(value) -> int:
@@ -207,7 +232,7 @@ def strictest(*values) -> str:
 
 
 def strictest_kind(*values) -> str:
-    """kind の宣言のうち最も厳しい値（非共有固定 ＞ 未知 ＞ 既知。同じ強さなら先の値、無ければ ""）。"""
+    """kind の宣言のうち最も厳しい値（非共有固定 ＞ 未知 ＞ 会議 ＞ 既知。同じ強さなら先の値、無ければ ""）。"""
     best = ""
     for value in values:
         text = str(value or "").strip()
@@ -347,6 +372,9 @@ def config_block(data: dict, *, migrate=False) -> dict:
         a, b = read_sources(current), read_sources(old)
         merged["sources"] = {k: "public" if a.get(k) == b.get(k) == "public" else "private"
                              for k in dict.fromkeys([*a, *b])}
+    if "kinds" in old or "kinds" in current:
+        both = read_kinds(current).get("meeting") == read_kinds(old).get("meeting") == "public"
+        merged["kinds"] = {"meeting": "public" if both else "private"}
     flag = "allow_private_copilot"
     if flag in current or flag in old:   # 明示した側だけで止める。未設定は明示 false にしない
         merged[flag] = all(block[flag] is True for block in (current, old) if flag in block)
@@ -375,18 +403,30 @@ def read_roots(hub: Path, *, migrate=False) -> dict[str, list[Path]] | None:
     return places
 
 
-def read_sources(block: dict) -> dict[str, str]:
+def read_kinds(block: dict) -> dict[str, str]:
+    """種類ごとの共有の上限（posts.kinds: {"meeting": "public"}）。書けるのは会議だけで、省略時は非共有。"""
+    kinds = block.get("kinds", {})
+    if not isinstance(kinds, dict) or any(value not in VISIBILITIES for value in kinds.values()):
+        raise ValueError("goalie.json の posts.kinds は {\"meeting\": \"public\" か \"private\"} にしてください")
+    if kinds.keys() - {"meeting"}:
+        raise ValueError("goalie.json の posts.kinds で指定できる種類は meeting だけです（DM は非共有に固定されています）")
+    return dict(kinds)
+
+
+def read_sources(block: dict) -> Ceilings:
     """ソースごとの共有の上限（posts.sources: {"teams": "public", ...}）。未登録のソースは非共有として読む。
 
-    上限は厳しくする方向にだけ働く。常に非共有のソース（Teams の会議・チャット）を public で登録した設定は拒否する。"""
+    上限は厳しくする方向にだけ働く。常に非共有のソース（チャット・DM）を public で登録した設定は拒否する。
+    会議のソースは public で登録したときだけ共有になりうる。"""
     sources = block.get("sources", {})
     if not isinstance(sources, dict):
         raise ValueError("goalie.json の posts.sources は {\"ソース名\": \"public\" か \"private\"} にしてください")
-    ceilings = {}
+    ceilings = Ceilings()
+    ceilings.meeting = read_kinds(block).get("meeting") == "public"
     for name, ceiling in sources.items():
         if not isinstance(name, str) or not name.strip() or ceiling not in VISIBILITIES:
             raise ValueError("goalie.json の posts.sources の値は public か private にしてください")
-        if ceiling == "public" and forced_private_source(name):
+        if ceiling == "public" and private_class(name) == "fixed":
             raise ValueError(f"goalie.json の posts.sources: {name} は非共有に固定されています（public にできません）")
         key = _source_name(name)
         ceilings[key] = "private" if ceilings.get(key) == "private" else ceiling
@@ -428,9 +468,10 @@ def sources_line(block, *, doctor: bool = False) -> str:
     if state == "invalid":
         return ("共有する取得元：登録エラーです。共有としては扱いません。"
                 "goalie system setup の「Teams・メールの読み込み」で共有区分を直してください")
-    registered = "、".join(f"{key}={'共有可' if value == 'public' else '非共有'}"
-                          for key, value in read_sources(block).items())
-    return registered + "（未登録は非共有、チャット・DM・会議は非共有固定）"
+    ceilings = read_sources(block)
+    registered = "、".join(f"{key}={'共有可' if value == 'public' else '非共有'}" for key, value in ceilings.items())
+    meeting = "共有可" if ceilings.meeting else "非共有"
+    return registered + f"（未登録は非共有、チャット・DM は非共有固定、種類が会議の投稿は{meeting}）"
 
 
 def all_roots(places: dict[str, list[Path]] | None) -> list[Path]:
@@ -1225,13 +1266,14 @@ def _folder(path: Path, root: Path) -> str:
 def misplaced_reason(meta: dict, folder: str, sources: dict[str, str]) -> str:
     """共有の置き場で、本文を解析せずにファイルごと拒否する理由（なければ ""）。読み取りと棚卸しが同じ判定を使う。
 
-    判定は frontmatter だけで行う（visibility: private・常に非共有の取得元/channel/scope/フォルダ・
-    種類が非共有固定か未知・共有の上限が非共有のソース）。"""
+    判定は frontmatter だけで行う（visibility: private・非共有の取得元/channel/scope/フォルダ・
+    種類が非共有か未知・共有の上限が非共有のソース）。"""
     if meta.get("visibility", "").lower() == "private":
         return "共有の置き場に非共有（visibility: private）のファイルがあります。本文は取り込みません"
-    if forced_private(meta.get("source", ""), meta.get("channel", ""), meta.get("scope", ""), folder):
-        return MISROUTED.format("Teams のチャット・会議")
-    kind = kind_state(meta.get("kind", ""))
+    if reason := forced_private(meta.get("source", ""), meta.get("channel", ""), meta.get("scope", ""), folder,
+                                sources=sources):
+        return MISROUTED.format(reason)
+    kind = kind_state(meta.get("kind", ""), sources)
     if kind in KIND_REASONS:
         # 種類の明示は取得元の登録・visibility より強く、非共有に狭める方向にだけ効く。
         return MISROUTED.format(KIND_REASONS[kind])
@@ -1241,17 +1283,17 @@ def misplaced_reason(meta: dict, folder: str, sources: dict[str, str]) -> str:
     return ""
 
 
-def declared_private(meta: dict, post: dict, folder: str) -> str:
-    """投稿の宣言（ファイルから継ぐ visibility・kind・常に非共有の取得元/channel/scope/フォルダ）で非共有と
+def declared_private(meta: dict, post: dict, folder: str, sources: dict[str, str]) -> str:
+    """投稿の宣言（ファイルから継ぐ visibility・kind・非共有の取得元/channel/scope/フォルダ）で非共有と
     決まる理由（なければ ""）。必須欄の検証より先に使い、不完全な投稿でも非共有の宣言を効かせる。
     読み取りと棚卸しが同じ判定を使う。"""
     if strictest(post.get("visibility", ""), meta.get("visibility", "")).lower() == "private":
         return "共有の置き場に非共有（visibility: private）の投稿があります。読みません"
     channel = post.get("channel") or meta.get("channel", "")
-    if forced_private(meta.get("source", ""), channel, meta.get("scope", ""), folder):
-        return MISROUTED.format("Teams のチャット・会議")
+    if reason := forced_private(meta.get("source", ""), channel, meta.get("scope", ""), folder, sources=sources):
+        return MISROUTED.format(reason)
     # 投稿の種類はファイルの kind を継ぎ、両方あれば厳しい方。共有化には使わない。
-    kind = kind_state(strictest_kind(post.get("kind", ""), meta.get("kind", "")))
+    kind = kind_state(strictest_kind(post.get("kind", ""), meta.get("kind", "")), sources)
     if kind in KIND_REASONS:
         return MISROUTED.format(KIND_REASONS[kind])
     return ""
@@ -1265,11 +1307,11 @@ def _hold_declared(path: Path, out: _FileReader, meta: dict, folder: str, lines)
     front, _ = _front_records(meta)
     for heading, fields, _ in _sections(text, audit_comments=True) + comments + [("", record, "") for record in front]:
         post = _normalize(fields)
-        reason = declared_private(meta, post, folder)
+        reason = declared_private(meta, post, folder, out.sources)
         if not reason:
             # container と channel が競合しても、片方が非共有の場所なら共有版を止める。
             reason = next((r for channel in fields.get("_comment_channels", [])
-                           if (r := declared_private(meta, {**post, "channel": channel}, folder))), "")
+                           if (r := declared_private(meta, {**post, "channel": channel}, folder, out.sources))), "")
         if not reason:
             continue
         for ident in fields.get("_comment_ids", [post.get("id", "")]):
@@ -1420,7 +1462,7 @@ def _add(out: _FileReader, path: Path, place: str, base: dict, post: dict, body:
         return
     # ID が確定したら、必須欄の検証より先に共有区分を決める。非共有の宣言と不完全なデータが同時に来ても、
     # 共有側の既存のコピーと派生物を止める対象にする（欠落扱いで素通りさせない）。
-    if place == "public" and (reason := declared_private(base, post, base["folder"])):
+    if place == "public" and (reason := declared_private(base, post, base["folder"], out.sources)):
         out.warn("misplaced", path, reason, where, post_issue=True)
         return
     # 投稿の宣言はファイルの宣言を緩めない（厳しい方を効かせる）。
@@ -1536,7 +1578,8 @@ def connect_cache(path: Path):
 
 
 def _cache_stamp(sources):
-    return _hash(json.dumps([_hash(Path(__file__).read_text(encoding="utf-8")), sorted(sources.items())]))
+    return _hash(json.dumps([_hash(Path(__file__).read_text(encoding="utf-8")), sorted(sources.items()),
+                             getattr(sources, "meeting", False)]))
 
 
 class _Cache:
@@ -2771,7 +2814,7 @@ def _inventory_stream(lines, folder: str, place: str, local: dict, sources: dict
             # 「key: value の形の行」1 つだけ。空行・本文に入った後の行は数えない（本文の語をキー名として出さない）。
             # 投稿節で非共有を宣言した投稿（visibility: private）のキー名も出さない。
             if run["section"] and (generic := GENERIC_ATTRIBUTE.match(line)):
-                post_shared = shared and not declared_private(meta, _normalize(run["fields"]), folder)
+                post_shared = shared and not declared_private(meta, _normalize(run["fields"]), folder, sources)
                 run["unknown"][_name_label(generic[1], post_shared)] += 1
             sections += _finish_run(run, local)
             run = None
@@ -3005,7 +3048,7 @@ def _kind_narrowed_ids(hub: Path) -> tuple[set[str] | None, bool]:
                 if warning.get("kind") == "misplaced" and warning.get("identity")
                 and any(reason in str(warning.get("reason") or "") for reason in KIND_REASONS.values())}
     for item in items:
-        if kind_state(item.get("kind", "")) in KIND_REASONS and item.get("identity"):
+        if kind_state(item.get("kind", ""), sources) in KIND_REASONS and item.get("identity"):
             narrowed.add(item["identity"])
     return narrowed, complete
 

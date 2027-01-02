@@ -263,16 +263,23 @@ class PostsTests(unittest.TestCase):
 
     def test_forced_private_sources_ignore_spelling(self):
         # ウィザードと読み取りが同じ判定を使う。CamelCase・区切り文字・大文字小文字・全角の表記ゆれでも public を拒む。
-        for name in ("chat", "Teams-DM", "my_DM", "MeetingNotes", "teams_meeting", "TeamsDMs", "ＭｅｅｔｉｎｇＮｏｔｅｓ",
-                     "週次会議", "社内チャット"):
+        for name in ("chat", "Teams-DM", "my_DM", "TeamsDMs", "社内チャット", "meeting-chat", "会議チャット"):
             with self.subTest(name=name):
-                self.assertTrue(posts.forced_private_source(name))
+                self.assertEqual(posts.private_class(name), "fixed")
                 self.assertTrue(posts.forced_private(name))
                 with self.assertRaises(ValueError):
                     posts.read_sources({"sources": {name: "public"}})
                 self.assertEqual(posts.read_sources({"sources": {name: "private"}}), {posts._source_name(name): "private"})
+        for name in ("meeting", "MeetingNotes", "teams_meeting", "ＭｅｅｔｉｎｇＮｏｔｅｓ", "週次会議"):
+            with self.subTest(name=name):   # 会議は既定で非共有。public の登録で共有になりうる
+                self.assertEqual(posts.private_class(name), "meeting")
+                self.assertTrue(posts.forced_private(name))
+                self.assertTrue(posts.forced_private(name, sources=posts.read_sources({"sources": {name: "private"}})))
+                shared = posts.read_sources({"sources": {name: "public"}})
+                self.assertFalse(posts.forced_private(name, sources=shared))
+                self.assertTrue(posts.forced_private(name, "teams/chat/person", sources=shared))
         for name in ("teams", "mail", "gitlab"):
-            self.assertFalse(posts.forced_private_source(name))
+            self.assertEqual(posts.private_class(name), "")
             self.assertEqual(posts.read_sources({"sources": {name: "public"}}), {name: "public"})
 
     def test_audit_nested_places(self):
@@ -2355,7 +2362,7 @@ body
         self.assertEqual((private["d2"], private["m2"]), ("private", "private"))
 
     def test_source_ceiling_can_be_tightened_but_not_loosened(self):
-        configure(self.hub, [self.public], [self.private], sources={"teams": "public", "teams-meeting": "public"})
+        configure(self.hub, [self.public], [self.private], sources={"teams": "public", "teams-dm": "public"})
         with self.assertRaisesRegex(ValueError, "非共有に固定"):
             self.load()
         configure(self.hub, [self.public], [self.private], sources={"teams": "public", "chat": "maybe"})
@@ -2366,6 +2373,69 @@ body
         items, warnings = self.load()
         self.assertEqual(items, [])
         self.assertIn("非共有", warnings[0]["reason"])
+
+    def _set_kinds(self, kinds):
+        path = self.hub / posts.CONFIG
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["posts"]["kinds"] = kinds
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_meetings_are_shared_only_by_explicit_settings(self):
+        """会議は既定で非共有。取得元は sources、種類と Teams の会議の位置は kinds で、別々に共有へ切り替えられる。"""
+        at = "2026-12-19T09:00:00+09:00"
+        post_file(self.public, "source.md", id="source", source="teams-meeting")
+        post_file(self.public, "kind.md", id="kind", kind="meeting")
+        post_file(self.public, "place.md", id="place", channel="teams/meeting/定例")
+        thread_file(self.public, "section.md", [
+            {"id": "section", "posted_at": at, "author": "田中", "kind": "meeting", "body": "議事"}])
+        post_file(self.public, "dm.md", id="dm", kind="dm")
+        post_file(self.public, "chat.md", id="chat", channel="teams/chat/person")
+        post_file(self.public, "mixed.md", id="mixed", kind="meeting", channel="teams/meeting/dm")
+        self.write(self.public, "odd.md", "---\nschema_version: 1\nsource: teams\nscope: general\n"
+                   f"kind: meeting\nKind: whiteboard\nid: odd\nposted_at: {at}\nauthor: a\n---\n本文\n")
+        post_file(self.public, "declared.md", id="declared", kind="meeting", visibility="private")
+
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+
+        def shared(fresh=True):
+            if fresh:   # 一度非共有と記録した投稿は戻らないので、設定ごとに台帳の無い状態から読む
+                ledger.unlink(missing_ok=True)
+            return {row["external_id"] for row in self.load()[0] if row["visibility"] == "public"}
+
+        items, warnings = self.load()
+        self.assertEqual(items, [])
+        reasons = {w["identity"].rpartition(":")[2]: w["reason"] for w in warnings}
+        self.assertIn("posts.sources", reasons["source"])
+        for ident in ("kind", "place", "section"):
+            self.assertIn("posts.kinds", reasons[ident])
+        both = {"teams": "public", "teams-meeting": "public"}
+        configure(self.hub, [self.public], [self.private], sources=both)
+        self.assertEqual(shared(fresh=False), set())   # 過去の非共有の記録は設定を変えても戻さない
+        self.assertEqual(shared(), {"source"})
+        self._set_kinds({"meeting": "public"})
+        self.assertEqual(shared(), {"source", "kind", "place", "section"})
+        self.assertEqual({row["external_id"] for row in posts.model_items(self.hub)},
+                         {"source", "kind", "place", "section"})
+        self.assertIn("種類が会議の投稿は共有可", posts.sources_line(posts.read_config(self.hub)))
+        # kinds は取得元の登録の代わりにならない。
+        configure(self.hub, [self.public], [self.private], sources={})
+        self.assertEqual(shared(), set())
+        # 非共有に戻せる。
+        configure(self.hub, [self.public], [self.private], sources=both)
+        self.assertIn("kind", shared())
+        self._set_kinds({"meeting": "private"})
+        self.assertEqual(shared(fresh=False), {"source"})
+
+    def test_invalid_kinds_are_rejected_and_old_settings_do_not_widen(self):
+        for kinds in ({"dm": "public"}, {"meeting": "maybe"}, {"mail": "public"}, ["meeting"], {"meeting": ["public"]}):
+            with self.subTest(kinds=kinds):
+                self._set_kinds(kinds)
+                with self.assertRaisesRegex(ValueError, "posts.kinds"):
+                    self.load()
+        merged = posts.config_block({"posts": {"kinds": {"meeting": "public"}}, "intake": {}})
+        self.assertFalse(posts.read_sources(merged).meeting)
+        self.assertNotEqual(posts._cache_stamp(posts.read_sources({"kinds": {"meeting": "public"}})),
+                            posts._cache_stamp(posts.read_sources({})))
 
     def test_unregistered_source_is_private(self):
         post_file(self.public, "wiki.md", id="w1", source="wiki", body="未登録")
@@ -2488,9 +2558,10 @@ body
         self.assertIn("登録なし", posts.sources_line({"sources": {}}))
         self.assertIn("teams=共有可", posts.sources_line({"sources": {"teams": "public"}}))
         self.assertIn("登録エラー", posts.sources_line({"sources": ["teams"]}))
-        # チャット・DM・会議への public 指定は登録エラー（強制非共有は緩まない）。
+        # チャット・DM への public 指定は登録エラー（強制非共有は緩まない）。会議は登録できる。
         self.assertEqual(posts.sources_state({"sources": {"teams-dm": "public"}}), "invalid")
-        self.assertIn("登録エラー", posts.sources_line({"sources": {"MeetingNotes": "public"}}))
+        self.assertIn("登録エラー", posts.sources_line({"sources": {"TeamsDMs": "public"}}))
+        self.assertIn("meetingnotes=共有可", posts.sources_line({"sources": {"MeetingNotes": "public"}}))
         # doctor には保存操作が無いので、直し方はウィザードを対話で開く形で出す。
         doctor_line = posts.sources_line({}, doctor=True)
         self.assertIn("goalie system setup を対話で開いて保存を確定", doctor_line)

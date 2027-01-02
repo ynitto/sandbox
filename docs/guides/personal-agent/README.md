@@ -292,7 +292,7 @@ Wiki（wiki-use の `atom/`・`topic/`）の整理と、長期記憶（ltm-use �
 |---|---|---|
 | `enabled` | `true` | 「今日」を使う |
 | `private_hub` | `true` | ハブを他人と共有していないことの宣言。`true` でなければ動かない |
-| `sources` | `["teams-chat", "teams-channel", "teams-meeting", "mail"]` | 候補を作る取得元。集約の `source` と完全一致で絞る。ここへの追加は共有の許可ではない（共有は `posts.sources` の登録どおり。チャット・会議は常に非共有） |
+| `sources` | `["teams-chat", "teams-channel", "teams-meeting", "mail"]` | 候補を作る取得元。集約の `source` と完全一致で絞る。ここへの追加は共有の許可ではない（共有は `posts.sources` の登録どおり。チャット・DM は常に非共有、会議は既定で非共有） |
 | `link_hosts` | `[]` | ノートに元資料のリンクを出してよいホスト（空ならリンクを出さない） |
 | `prepare_candidates` | `true` | 新しい投稿から候補を作る |
 | `write_vault` | `true` | `agent/today.md` を書く |
