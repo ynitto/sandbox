@@ -1307,7 +1307,7 @@ def card_section(base: Path, event_id: str, event: dict, rows: list[dict], scann
 
 
 def write_cards(hub: Path, base: Path, events: dict, members, scanned: dict, verdicts: dict, now: dt.datetime,
-                options: dict) -> None:
+                options: dict, *, surfaces=True) -> None:
     """「今日」に出すカードの控えと、判断不要とみたものの一覧を書く。"""
     cards, rest, waiting = [], [], 0
     today, me = now.date(), config_me(hub)
@@ -1348,7 +1348,7 @@ def write_cards(hub: Path, base: Path, events: dict, members, scanned: dict, ver
             if floor:
                 row["floor"] = True
             cards.append(row)
-        elif event["note"]:
+        elif not surfaces or event["note"]:
             continue   # ノートのあるものは「全件」で見られる
         elif (now - created).days <= event_cards.LIST_DAYS:
             late = late and (now - created).days >= 1
@@ -1368,6 +1368,8 @@ def write_cards(hub: Path, base: Path, events: dict, members, scanned: dict, ver
             "recent": len(recent), "used_past": sum(event.get("card_used_past") is True for event in recent)}
     if ob.read(path) != data:
         ob.save(path, data)
+    if not surfaces:
+        return
     note_path, text = base / event_cards.LIST_NOTE, event_cards.list_text(rest)
     if note_path.exists():
         note = ob.Note(note_path)
@@ -1399,6 +1401,11 @@ def learning_scope(source: str, channel: str, visibility: str) -> str:
 
 def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime | None = None) -> None:
     """出来事ノートを作り・更新し、人の選択を取り込み、下書きの結果を提案キューに入れる。目標ロックの中で呼ぶ。"""
+    sync_internal(hub, g, base, config, settle, now, surfaces=True)
+
+
+def sync_internal(hub: Path, g, base: Path, config: dict, settle: int, now=None, *, surfaces=False) -> None:
+    """目標ロック内で実行。面を書かない場合も既存ノートの指定と入力は維持する。"""
     options = settings(config)
     if options is None:
         return
@@ -1414,8 +1421,12 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
     found_items, warnings = post_store.load(hub)
     post_store.report_warnings(warnings, "vault")
     scanned = {item["identity"]: item for item in found_items}
+    changed_sources = [key for key, row in scanned.items()
+                       if state["items"].get(key, {}).get("hash") != row["content_hash"]]
     assign(state, scanned, recurrence, now, options["backfill_hours"],
            complete_scan=all(w.get("heartbeat_only") for w in warnings))
+    if any(state["items"].get(key, {}).get("hash") == scanned[key]["content_hash"] for key in changed_sources):
+        state["last_received"] = stamp(now)
     events = state["events"]
     logs: dict[str, list[str]] = {}
 
@@ -1434,7 +1445,12 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         if line:
             logs.setdefault(event_id, []).append(line)
     import event_triage
-    verdicts = event_triage.judged(hub)
+    try:
+        ledger = event_triage.load_ledger(hub)
+    except (OSError, ValueError):
+        ledger = {"judged": {}, "attempts": {}}
+        warnings = [*warnings, {"error": "triage"}]
+    verdicts = ledger["judged"]
     used, skipped = take_choices(hub, g, roots, events, members, scanned, verdicts, logs, now, options)
     settle_answers(hub, g, events)
     list_path = base / event_cards.LIST_NOTE
@@ -1456,23 +1472,24 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
     def following(event_id, event):
         return follow(hub, event_id, event, members(event), scanned, ai_card(event_id, event), me, now, options)
 
-    for event_id, event in events.items():
-        if event["note"] and not missing(base, event, now):
-            continue
-        if sparse and not event["note"] and not wants_note(
-                hub, event, members(event), current(event, verdicts, event_id, pin(event, scanned)), now.date(), options["due_days"]) \
-                and not following(event_id, event):
-            continue
-        recreated = bool(event["note"])
-        try:
-            event["note"] = create_note(base, event_id, event, members(event), now)
-        except (OSError, ValueError) as exc:
-            print(f"vault: 出来事ノートを書けません {event_id}: {exc}", file=sys.stderr)
-            continue
-        event.pop("missing_since", None)
-        if recreated:
-            event.pop("read_at", None)   # 作り直したノートは未読から
-            logs.setdefault(event_id, []).append("ノートが見つからないので作り直した")
+    if surfaces:
+        for event_id, event in events.items():
+            if event["note"] and not missing(base, event, now):
+                continue
+            if sparse and not event["note"] and not wants_note(
+                    hub, event, members(event), current(event, verdicts, event_id, pin(event, scanned)), now.date(), options["due_days"]) \
+                    and not following(event_id, event):
+                continue
+            recreated = bool(event["note"])
+            try:
+                event["note"] = create_note(base, event_id, event, members(event), now)
+            except (OSError, ValueError) as exc:
+                print(f"vault: 出来事ノートを書けません {event_id}: {exc}", file=sys.stderr)
+                continue
+            event.pop("missing_since", None)
+            if recreated:
+                event.pop("read_at", None)   # 作り直したノートは未読から
+                logs.setdefault(event_id, []).append("ノートが見つからないので作り直した")
 
     # 人の選択（ノートを読む）。書きかけの保存を拾わないよう settle 秒より新しいノートは次の回に読む。
     found = {}
@@ -1725,21 +1742,32 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
         # 集約マークダウンに見当たらない投稿があるときは、全文の節を書き直さない（消えないように）。
         updates[event_id] = (note, fields, posts, complete)
     selected = event_audit.sample(state, audits, today, conf)
-    for event_id, (note, fields, posts, complete) in updates.items():
-        layer = state["strata"].get(fields["triage_audit_stratum"], {})
-        fields.update(triage_audit=event_id in selected, triage_extracted=layer.get("extracted", 0),
-                      triage_unreviewed=layer.get("unreviewed", 0), triage_severe=layer.get("severe", 0))
-        sections = {"投稿": posts_section(base, posts)} if complete else {}
-        readable = complete and isinstance(note, ob.Note)
-        again = following(event_id, events[event_id]) if readable else None
-        card = (again["card"] if again else ai_card(event_id, events[event_id])) if readable else None
-        if card:
-            sections = {event_cards.SECTION: card_section(base, event_id, events[event_id], members(events[event_id]),
-                                                         scanned, card, (again or {}).get("again", "")), **sections}
-        elif readable and f"\n## {event_cards.SECTION}\n" in note.body:
-            sections[event_cards.SECTION] = "いま決めることはありません。"
-        if note.update(fields, "。".join(logs.pop(event_id, [])), sections=sections):
-            events[event_id].pop("rule_requests", None)
+    # 監査用の出典別入力はメモリ内だけ。追加で保存するのは集計のみ。
+    population = event_audit.source_population(state, scanned, versions, verdicts, ledger["attempts"])
+    counts, reasons = Counter(), Counter()
+    for _, _, outcome, reason in population:
+        counts[outcome] += 1
+        if reason:
+            reasons[reason] += 1
+    state["source_counts"] = dict(counts)
+    state["excluded_reasons"] = dict(reasons)
+    state["scan_warning"] = bool(warnings)
+    if surfaces:
+        for event_id, (note, fields, posts, complete) in updates.items():
+            layer = state["strata"].get(fields["triage_audit_stratum"], {})
+            fields.update(triage_audit=event_id in selected, triage_extracted=layer.get("extracted", 0),
+                          triage_unreviewed=layer.get("unreviewed", 0), triage_severe=layer.get("severe", 0))
+            sections = {"投稿": posts_section(base, posts)} if complete else {}
+            readable = complete and isinstance(note, ob.Note)
+            again = following(event_id, events[event_id]) if readable else None
+            card = (again["card"] if again else ai_card(event_id, events[event_id])) if readable else None
+            if card:
+                sections = {event_cards.SECTION: card_section(base, event_id, events[event_id], members(events[event_id]),
+                                                             scanned, card, (again or {}).get("again", "")), **sections}
+            elif readable and f"\n## {event_cards.SECTION}\n" in note.body:
+                sections[event_cards.SECTION] = "いま決めることはありません。"
+            if note.update(fields, "。".join(logs.pop(event_id, [])), sections=sections):
+                events[event_id].pop("rule_requests", None)
     for event in events.values():
         event.pop("changed", None)
     if lessons:
@@ -1752,14 +1780,15 @@ def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime |
     ob.save(layout.at(hub, STATE), state)
     ob.save(layout.at(hub, RECURRENCE), {"version": 1, "entries": recurrence})
     try:
-        if picked:   # 取り込んだチェックを外してから書き直す
+        if surfaces and picked:   # 取り込んだチェックを外してから書き直す
             note = ob.Note(list_path)
             note.update({}, sections={"一覧": "更新中"})
-        write_cards(hub, base, events, members, scanned, verdicts, now, options)
+        write_cards(hub, base, events, members, scanned, verdicts, now, options, surfaces=surfaces)
         ob.save(layout.at(hub, STATE), state)   # 初めて表示した時刻
         for path in used:
             path.unlink(missing_ok=True)
-        write_stats_note(hub, g, base, now)
+        if surfaces:
+            write_stats_note(hub, g, base, now)
     except (OSError, ValueError) as exc:
         print(f"vault: 出来事一覧の計測を書けません: {exc}", file=sys.stderr)
 

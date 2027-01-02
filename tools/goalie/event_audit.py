@@ -176,3 +176,45 @@ def sample(state, pool, today, conf):
                      severe=len(rule["severe"]))
     state["audit"] = dict(date=day, ids=used, pending=len(pending) if limit else 0)
     return selected
+
+
+def source_population(state, scanned, versions, judged, attempts):
+    """全出典の現行版を一度ずつ返す。標本確認・採用の証拠には使わない。"""
+    for identity, source in scanned.items():
+        item = state["items"].get(identity)
+        eid = (item or {}).get("event")
+        event = state["events"].get(eid)
+        version = versions.get(eid)
+        rule = (event or {}).get("triage_rule", {})
+        proposal = (event or {}).get("propose", {})
+        verdict = judged.get(eid, {})
+        digest = rule.get("input_digest")
+        reason = ""
+        if not item:
+            outcome = "未処理"  # 同期の件数上限など
+        elif not eid:
+            outcome, reason = "対象外", "過去分・完了済み・移行済み"
+        elif not event or not version:
+            outcome = "判定不能"
+        elif proposal.get("proposal_id") and proposal.get("pinned") == version:
+            outcome = "提案化"
+        elif event["status"] in ("見送り", "完了") or event.get("backfilled"):
+            outcome, reason = "対象外", "過去分" if event.get("backfilled") else event["status"]
+        elif proposal.get("status") == "失敗":
+            outcome = "失敗・期限切れ"
+        elif rule.get("version") != version or not digest:
+            outcome = "判定不能"
+        elif proposal.get("status") in ("作成中", "上限"):
+            outcome = "未処理"
+        elif verdict.get("pin") == version and verdict.get("input_digest") == digest:
+            if verdict.get("card") or verdict.get("next"):
+                outcome = "未処理"
+            else:
+                outcome, reason = "対象外", "判定で行動案なし"
+        elif attempts.get(f"{eid}:{digest}", 0):
+            outcome = "失敗・期限切れ"
+        elif rule.get("clear") and rule.get("rule_id") != "strong":
+            outcome, reason = "対象外", "事前判定で確定"
+        else:
+            outcome = "未処理"
+        yield identity, source["content_hash"], outcome, reason

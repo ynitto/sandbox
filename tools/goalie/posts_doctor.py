@@ -194,6 +194,8 @@ def _report(hub, ledger, items, warnings, seen, held, scopes, cache):
 
 
 def run(hub: Path) -> int:
+    import event_switch
+    print(event_switch.route_message(hub))
     try:
         path = posts._scope_ledger_path(hub)
         if not path.is_file():

@@ -27,6 +27,7 @@ import sys
 import time
 from pathlib import Path
 
+import internal_transport
 import posts
 import runner
 
@@ -342,17 +343,6 @@ def apply_marks(ledger: dict, current: dict, pending_item: dict, mark: dict, sta
 
 # ---------------------------------------------------------------- 1 回の実行
 
-def _result(box: Path, job_id: str):
-    path = box / "results" / f"{job_id}.md"
-    if not path.is_file() or path.is_symlink():
-        return None
-    return runner.parse_result(path.read_text(encoding="utf-8", errors="replace"))
-
-
-def _job_alive(box: Path, job_id: str) -> bool:
-    return any((box / state / f"{job_id}.md").exists() for state in ("pending", "running", "dispatched", "done"))
-
-
 def _check(hub, item, snapshot):
     key = item["identity"]
     return posts.guard(hub, [key], recorded=item["visibility"], hashes={key: item["body_hash"]}, snapshot=snapshot)
@@ -384,40 +374,26 @@ def collect(hub: Path, ledger: dict, now: dt.datetime, me=()) -> dict:
     summary = {"state": "none"}
     if not pending:
         return summary
-    box = runner.box_of(hub)
     stamp = now.isoformat(timespec="seconds")
-    if runner.posts_unsent(box, pending["job_id"]):
+
+    def overdue():
+        try:
+            return now.timestamp() - dt.datetime.fromisoformat(pending["submitted_at"]).timestamp() > PENDING_STALE
+        except (KeyError, ValueError):
+            return True   # 置いた日時が読めない依頼は古いものとして扱う
+
+    # 出典待ち（posts_held）の印付けは、代わりの候補があるときだけ submit で選び直す。
+    state, report = internal_transport.collect(hub, pending, LABEL, overdue=overdue, held=runner.posts_held)
+    if state == "unsent":
         # 未送信なので失敗回数を増やさず、現在の投稿から作り直す。
         ledger["pending"] = None
-        return {"state": "unsent", "batch_id": pending["batch_id"]}
-    if pending.get("sending"):
-        # 送る前に「この ID で送る」とだけ残して止まった（batch の時間切れなど）。受け箱にあれば送れている。
-        if _job_alive(box, pending["job_id"]) or (box / "results" / f"{pending['job_id']}.md").exists():
-            pending.pop("sending")
-        else:
-            ledger["pending"] = None   # 送れていない。項目はこの回の submit で出し直す（同じ依頼を二重に置かない）
-            return {"state": "unsent", "batch_id": pending["batch_id"]}
-    parsed = _result(box, pending["job_id"])
-    if parsed is None:
-        try:
-            age = now.timestamp() - dt.datetime.fromisoformat(pending["submitted_at"]).timestamp()
-        except (KeyError, ValueError):
-            age = PENDING_STALE + 1
-        job_id = pending["job_id"]
-        if age > PENDING_STALE and (box / "pending" / f"{job_id}.md").is_file():
-            # 出典待ちの印付けは、代わりの候補があるときだけ submit で選び直す。
-            import job_sweep
-            if not runner.posts_held(box, job_id) and job_sweep.withdraw_unsent(hub, box, job_id, LABEL):
-                ledger["pending"] = None
-                return {"state": "unsent", "batch_id": pending["batch_id"]}
-        elif not _job_alive(box, job_id):
-            gave_up = _fail(hub, ledger, pending, "結果が出ないまま依頼が無くなった・古くなった", stamp)
-            return {"state": "expired", "batch_id": pending["batch_id"], "gave_up": gave_up}
-        return {"state": "waiting", "batch_id": pending["batch_id"], "job_id": pending["job_id"]}
-    status, report = parsed
-    if status != "ok":
-        gave_up = _fail(hub, ledger, pending, "Copilot が失敗を報告した", stamp)
-        return {"state": "failed", "batch_id": pending["batch_id"], "gave_up": gave_up}
+        return {"state": state, "batch_id": pending["batch_id"]}
+    if state == "waiting":
+        return {"state": state, "batch_id": pending["batch_id"], "job_id": pending["job_id"]}
+    if state in ("expired", "failed"):
+        reason = "Copilot が失敗を報告した" if state == "failed" else "結果が出ないまま依頼が無くなった・古くなった"
+        gave_up = _fail(hub, ledger, pending, reason, stamp)
+        return {"state": state, "batch_id": pending["batch_id"], "gave_up": gave_up}
     try:
         marks = parse_answer(report, pending["batch_id"], {item["id"] for item in pending["items"]})
     except ValueError as exc:
@@ -455,37 +431,33 @@ def collect(hub: Path, ledger: dict, now: dt.datetime, me=()) -> dict:
 
 def submit(hub: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int) -> dict:
     pending = ledger.get("pending")
-    if pending:
-        import job_sweep
-        rows = job_sweep.replacement_inputs(hub, pending, LABEL)
-        if not rows:
-            return {"state": "busy"}
-    else:
-        rows = posts.model_items(hub)
-    import event_list
-    items = candidates(rows, ledger, limit, me=me, horizon=event_list.backfill_horizon(hub, now))
-    if pending and (not items or not job_sweep.withdraw_unsent(hub, runner.box_of(hub), pending["job_id"], LABEL)):
-        return {"state": "busy"}
+
+    def select(rows):
+        import event_list
+        return candidates(rows, ledger, limit, me=me, horizon=event_list.backfill_horizon(hub, now))
+
+    items = internal_transport.replacement(hub, pending, LABEL, select) if pending else select(posts.model_items(hub))
+    if not items:
+        return {"state": "busy" if pending else "empty"}
     names = {name.strip().casefold() for name in me if name.strip()}
     for item in items:
         item["mine"] = item["author"].strip().casefold() in names if names and item["author"].strip() else None
-    if not items:
-        return {"state": "empty"}
     keys = [key_of(item["identity"], item["body_hash"]) for item in items]
     digest = hashlib.sha256(json.dumps(keys).encode()).hexdigest()[:10]
     batch_id = f"info-{now.strftime('%Y%m%d')}-{digest}"
     prompt = build_prompt(batch_id, items, me, now.date(), secrets.token_hex(8))
     job_id = runner.new_job_id(LABEL)
-    ledger["pending"] = {
-        "batch_id": batch_id, "job_id": job_id, "submitted_at": now.isoformat(timespec="seconds"), "sending": True,
+    pending = {
+        "batch_id": batch_id, "job_id": job_id, "submitted_at": now.isoformat(timespec="seconds"),
         "items": [{key: item[key] for key in ("id", "identity", "path", "body_hash", "title", "visibility", "mine", "context")} for item in items],
     }
-    # 送る前に「この ID で送る」を残す。送った直後に止められても、次の回は受け箱を照合してから決める。
-    save_ledger(hub, ledger)
-    hashes = {item["identity"]: item["body_hash"] for item in items}
-    check = {"identities": list(hashes), "hashes": hashes, "visibility": posts.visibility(*items), "shared": False}
-    runner.submit(runner.box_of(hub), prompt, LABEL, stage=STAGE, job_id=job_id, intake_guard=check)
-    ledger["pending"].pop("sending")
+
+    def intake_guard():
+        hashes = {item["identity"]: item["body_hash"] for item in items}
+        return {"identities": list(hashes), "hashes": hashes, "visibility": posts.visibility(*items), "shared": False}
+
+    internal_transport.submit(hub, ledger, pending, prompt, LABEL, STAGE,
+                              save_ledger=save_ledger, intake_guard=intake_guard)
     return {"state": "submitted", "batch_id": batch_id, "job_id": job_id, "items": len(items)}
 
 

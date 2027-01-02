@@ -501,6 +501,17 @@ class PostsMarkTests(unittest.TestCase):
         self.assertEqual(self.run_batch(now=NOW + dt.timedelta(hours=26))["collected"]["gave_up"], 1)
         self.assertEqual(list((self.box / "pending").glob("*.md")), [])
 
+    def test_unreadable_submitted_at_is_treated_as_stale(self):
+        self.post()
+        old = self.run_batch()["submitted"]["job_id"]
+        ledger = posts_mark.load_ledger(self.hub)
+        ledger["pending"]["submitted_at"] = "不明"
+        posts_mark.save_ledger(self.hub, ledger)
+        result = self.run_batch()
+        self.assertEqual((result["collected"]["state"], result["submitted"]["state"]), ("unsent", "submitted"))
+        self.assertTrue(runner.posts_unsent(self.box, old))
+        self.assertFalse(posts_mark.load_ledger(self.hub)["attempts"])
+
     def test_expired_pending_cannot_be_replaced_until_move_succeeds(self):
         from unittest.mock import patch
         self.post()
