@@ -128,8 +128,8 @@ def main(argv, dispatch):
             return 0
         return posts_mark.main([rest[0], *path, *rest[1:]])
     if command == "posts stats":
-        import feed_events
-        return feed_events.main([*path, *rest])
+        import event_list
+        return event_list.main([*path, *rest])
     if command == "posts normalize":
         import posts_normalize
         return posts_normalize.main([*path, *rest])

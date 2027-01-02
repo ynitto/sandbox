@@ -9,7 +9,7 @@ goalie は集約マークダウンを直接読みます。旧アダプタ・inbo
 ```
 外の仕組み（取得＋決定的集約マークダウン）
   → 集約マークダウンのフォルダ（共通資産）
-  → goalie（集約マークダウンは読むだけ。フィード・提案に使い、ナレッジのまとめ（goalie knowledge digest）は Wiki に書く）
+  → goalie（集約マークダウンは読むだけ。出来事一覧・提案に使い、ナレッジのまとめ（goalie knowledge digest）は Wiki に書く）
   → 他のエージェント（同じフォルダを読む）
 ```
 
@@ -54,7 +54,7 @@ python goalie.py posts check --dir C:/work/hub
 - 投稿の任意属性は `author`・`title`・`url`・`channel`・`thread_id`・`visibility`・`assignee`・`due_at`・`needs_reply`・`status`・`thread_rule` と、次の版の日時。`thread_id`・`channel` はファイルから継承できる。日やファイルをまたいでも投稿とスレッドの ID はそれぞれ `source` と `scope` の組の中で一意に保つ。
 - 投稿の `observed_at` → `updated_at` → `edited_at` → ファイルの `observed_at` → `updated_at` → 投稿の `posted_at` の順で最初にある時刻を版の日時とする。編集・削除時にはこの時刻を進める。古い版は無視し、同時刻の削除を優先する。稼働時刻だけの変更では更新扱いにならない。
 - 投稿なしでも必須 3 項目と `count: 0`（または `posts: []`）のファイルを残す。既存の投稿は保持する。`updated_at` は任意で、版の日時の既定値として使う。経過時間・未記載だけで警告しない。取得の稼働監視は集約側の責務。読み取れないファイルや以前存在した範囲の欠落は `python3 goalie.py posts check --dir HUB` で確認する。 廃止した旧取得範囲（例: mail / outlook）は、通常の対話ウィザードの「Teams・メールの読み込み」で候補が出たときに番号または all を選んで監視登録だけを解除できる。取得・集約とDaguを止めて確認する。Enter・確認モード・自動設定では解除しない。読めないルートや範囲不明のファイルがあるルートは解除候補にしない。投稿の版・既読・印・非共有の保護は保持し、元の範囲が戻ったら自動で再登録する。
-- ハブの `.goalie/config/goalie.json` に例として `{"posts":{"public":["/data/shared"],"private":["/data/local"],"sources":{"teams":"public","mail":"public"},"me":["山田"]}}` を指定する。共有側の private は読まず警告し、非共有側は常に private とする。フィード、要約、提案、結果にも厳しい方の区分を引き継ぐ。非共有の投稿は `posts.allow_private_copilot` が `true` のときだけ Copilot に渡す。未設定は渡さない（対話の初期設定で保存を確定すると `true` を記録する）。
+- ハブの `.goalie/config/goalie.json` に例として `{"posts":{"public":["/data/shared"],"private":["/data/local"],"sources":{"teams":"public","mail":"public"},"me":["山田"]}}` を指定する。共有側の private は読まず警告し、非共有側は常に private とする。出来事一覧、要約、提案、結果にも厳しい方の区分を引き継ぐ。非共有の投稿は `posts.allow_private_copilot` が `true` のときだけ Copilot に渡す。未設定は渡さない（対話の初期設定で保存を確定すると `true` を記録する）。
 - 共有の集約マークダウンはリンク用に Vault 内に置けます。非共有の原文は Vault・同期フォルダ・検索索引の外を推奨します。Wiki の `private/digest/` は非共有のまとめの出力先です。
 - `posts.sources` が未設定、または取得元が未登録なら非共有です。未設定のときはウィザードの確認画面と診断に警告が出ます。対話で保存を確定すると「すべて非共有」として `{}` を記録し、警告は出なくなります。明示の `{}` は意図してすべて非共有にしたものなので警告しません。確認だけ・中止では未設定のままです。形式不正や強制非共有の取得元への `public` 指定は設定エラーです。
 - 初期設定ウィザードで共有の置き場所を指定しても、`posts.sources` は自動登録しない。共有するソースは本人が明示的に `public` で登録する。既存の設定は空の `{}` も含めて保持する。不正な値を空の登録で消して隠さない。
@@ -142,8 +142,8 @@ python goalie.py posts check --dir C:/work/hub
 ## goalie 側が引き受けること（外の仕組みはやらなくてよい）
 
 - 集約マークダウンの差分検出（投稿ID＋本文ハッシュ）、既読管理。
-- フィードのトリアージ（L4〜L0）、提案の生成、学習。Luna では判断が必要な投稿だけを小さな構造化入力でモデルに渡す。自動降格や学習による並べ替えは shadow → 監査 → 採用の順で行う。
-- ナレッジのまとめ（`goalie knowledge digest`）。`goalie.json` の `knowledge_digest.enabled` が未指定なら、一覧が有効で `feed_triage` が設定され、かつ `feed_triage.enabled` が `false` でないときに振り分けに続いて動く。`true` なら振り分け停止中も同じ段でまとめを生成し、`false` なら生成を止める。
+- 出来事一覧のトリアージ（L4〜L0）、提案の生成、学習。Luna では判断が必要な投稿だけを小さな構造化入力でモデルに渡す。自動降格や学習による並べ替えは shadow → 監査 → 採用の順で行う。
+- ナレッジのまとめ（`goalie knowledge digest`）。`goalie.json` の `knowledge_digest.enabled` が未指定なら、一覧が有効で `event_triage` が設定され、かつ `event_triage.enabled` が `false` でないときに振り分けに続いて動く。`true` なら振り分け停止中も同じ段でまとめを生成し、`false` なら生成を止める。
 - 書式チェック（必須項目が欠けたファイルは goalie 側で検出して知らせる）と、書式の棚卸し（上の「実物が届いたときの棚卸し」）。
 - 設定チェック（`goalie.json` の `posts` に未知のキーがあれば、`goalie posts check` がキー名を示して警告し、終了コード 1 を返す。診断にもキー名だけの警告が出る）。
 - 投稿から作った依頼・提案・まとめの出典の追跡。goalie は作ったものに元の投稿 ID を記録し、毎日の棚卸しで照合します。投稿が非共有に変わったり削除されたりすると、まだ送っていない依頼を取り下げ、提案を非共有に移します。外の集約側に新しい作業は増えません（これまでどおり、安定した投稿 ID と明示的な共有区分・削除を書き出せば足ります）。すでにモデルへ送った内容は取り戻せません。

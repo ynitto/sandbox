@@ -12,7 +12,7 @@ import sys
 from contextlib import ExitStack
 from pathlib import Path
 
-import feed_triage
+import event_triage
 import knowledge_pages
 import layout
 import posts
@@ -22,14 +22,14 @@ import runner
 SUFFIX = runner.OPERATOR_WITHDRAWN_SUFFIX
 KINDS = {
     "posts-mark": (posts_mark.load_ledger, posts_mark.LOCK, ("-posts-mark", "-intake-mark")),
-    "feed-triage": (feed_triage.load_ledger, feed_triage.LOCK, ("-feed-triage",)),
+    "event-triage": (event_triage.load_ledger, event_triage.LOCK, ("-event-triage",)),
     "knowledge-pages": (knowledge_pages.load_ledger, knowledge_pages.LOCK, ("-knowledge-pages",)),
 }
 
 
 def _ledger(hub: Path, kind: str) -> Path:
     return hub / posts_mark.LEDGER if kind == "posts-mark" else layout.at(
-        hub, knowledge_pages.LEDGER if kind == "knowledge-pages" else feed_triage.LEDGER)
+        hub, knowledge_pages.LEDGER if kind == "knowledge-pages" else event_triage.LEDGER)
 
 
 def _path(path: Path) -> None:
@@ -69,7 +69,7 @@ def _candidate(hub: Path, box: Path, kind: str):
     if (meta.get("stage") != "candidate_generation" or not isinstance(guard, dict)
             or not isinstance(guard.get("hashes"), dict)
             # 振り分けの依頼は、会話の投稿のほかに、添えた参考資料の版も照合に含めている。
-            or not (hashes.items() <= guard["hashes"].items() if kind == "feed-triage" else guard["hashes"] == hashes) or guard.get("shared") is not False
+            or not (hashes.items() <= guard["hashes"].items() if kind == "event-triage" else guard["hashes"] == hashes) or guard.get("shared") is not False
             or any(key in meta for key in ("scope", "to", "handoff_target", "handoff_issued", "engine_run",
                                              "machine", "approval_id", "attempt"))):
         return None, "未送信の自動生成依頼と確認できない"

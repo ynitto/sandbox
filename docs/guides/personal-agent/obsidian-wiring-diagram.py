@@ -11,7 +11,7 @@
 矢印の色: 青=呼び出し、橙=読み書き、灰=人の操作。右上の「手動」は人の設定・操作が必要な箱。
 
 goalie の箱の見出しは公開コマンド名、2 行目以降は役割:
-posts=印付け（mark）・候補収集（harvest）・フィードの振り分け、knowledge=まとめ（digest）・整理（curate・audit）、
+posts=印付け（mark）・候補収集（harvest）・出来事一覧の振り分け、knowledge=まとめ（digest）・整理（curate・audit）、
 system=派生物の出典照合（derivatives）と受け箱の保守（jobs・targets）、vault=Obsidian との入出力、
 proposal・request・work=提案・承認・継続、job=受け渡し・結果・ナレッジ検索、policy=制約と検査。run・batch は起動・順序・キューだけ。
 """
@@ -70,7 +70,7 @@ BOXES = {
  'policy': ('goalie', 'policy', '制約', (1370, 775, 170, 80), 'program'),
  'aggregates': ('local', '集約マークダウン', 'public・private', (60, 1015, 300, 95), 'storage'),
  'wiki': ('vault', 'llm-wiki/', 'public・private', (415, 1015, 320, 95), 'storage'),
- 'agent': ('vault', 'agent/', 'today・feed', (765, 1015, 220, 95), 'storage'),
+ 'agent': ('vault', 'agent/', 'today・events', (765, 1015, 220, 95), 'storage'),
  'hub': ('local', 'ハブ', '.goalie/・.copilot-jobs/\npolicy.json', (1080, 960, 490, 150), 'storage'),
  'obsidian-app': ('local', 'Obsidian', '', (765, 1185, 220, 70), 'program'),
 }

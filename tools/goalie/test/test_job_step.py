@@ -810,10 +810,10 @@ class StepTest(unittest.TestCase):
         config.write_text("{}", encoding="utf-8")
         with patch.object(job.layout, "place", lambda hub, name: config):
             import obsidian_frontend
-            with patch.object(obsidian_frontend, "feed_link", return_value=None) as link:
+            with patch.object(obsidian_frontend, "event_link", return_value=None) as link:
                 self.assertEqual(self.report(job_id)[0], job.EXIT_FAILED)
             self.assertEqual(link.call_count, 1)
-            with patch.object(obsidian_frontend, "feed_link", return_value="feed/通知.md") as link:
+            with patch.object(obsidian_frontend, "event_link", return_value="events/通知.md") as link:
                 self.assertEqual(self.report(job_id)[0], job.EXIT_FAILED)
                 self.assertEqual(self.report(job_id)[0], job.EXIT_FAILED)
             self.assertEqual(link.call_count, 1)   # 予約できたら、それ以上は出さない
@@ -919,9 +919,9 @@ class StepTest(unittest.TestCase):
         config.write_text("{}", encoding="utf-8")
         import obsidian_frontend
         with patch.object(job.layout, "place", lambda hub, name: config):
-            with patch.object(obsidian_frontend, "feed_link", return_value=None):
+            with patch.object(obsidian_frontend, "event_link", return_value=None):
                 self.assertTrue(job.flag_job(self.box, job_id, "pinned-broken", "控えが欠けています"))
-            with patch.object(obsidian_frontend, "feed_link", return_value="feed/通知.md") as link:
+            with patch.object(obsidian_frontend, "event_link", return_value="events/通知.md") as link:
                 call("next", "--dir", str(self.hub))       # セッションが止まったままでも、取得のついでに出し直す
                 call("next", "--dir", str(self.hub))
             self.assertEqual(link.call_count, 1)
@@ -934,10 +934,10 @@ class StepTest(unittest.TestCase):
         config.write_text("{}", encoding="utf-8")
         import obsidian_frontend
         with patch.object(job.layout, "place", lambda hub, name: config):
-            with patch.object(obsidian_frontend, "feed_link", return_value=None):
+            with patch.object(obsidian_frontend, "event_link", return_value=None):
                 job.flag_job(self.box, job_id, "pinned-broken", "控えが欠けています")
             call("finish", "--dir", str(self.hub), "--id", job_id, "--status", "failed", "--note", "人が直した")
-            with patch.object(obsidian_frontend, "feed_link", return_value="feed/通知.md") as link:
+            with patch.object(obsidian_frontend, "event_link", return_value="events/通知.md") as link:
                 call("next", "--dir", str(self.hub))
             link.assert_not_called()   # 終わった依頼に「確認が必要です」を新しく出さない
         self.assertFalse((self.box / job.ATTENTION_DIR / f"{job_id}.json").exists())
@@ -956,9 +956,9 @@ class StepTest(unittest.TestCase):
         config.write_text("{}", encoding="utf-8")
         import obsidian_frontend
         with patch.object(job.layout, "place", lambda hub, name: config):
-            with patch.object(obsidian_frontend, "feed_link", return_value=None):
+            with patch.object(obsidian_frontend, "event_link", return_value=None):
                 job.flag_job(self.box, job_id, "pinned-broken", "控えが欠けています")
-            with patch.object(obsidian_frontend, "feed_link", return_value="feed/通知.md") as link:
+            with patch.object(obsidian_frontend, "event_link", return_value="events/通知.md") as link:
                 with job.step_job_lock(self.box, job_id):
                     self.assertEqual(job.resend_attention(self.box), 0)
                 link.assert_not_called()

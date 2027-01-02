@@ -39,7 +39,7 @@ def jobs_parser() -> argparse.ArgumentParser:
 
     withdraw = sub.add_parser("withdraw", help="自動生成の未送信の印付け・振り分け・ナレッジの再編を取り下げる（既定は確認のみ）")
     withdraw.add_argument("--dir", required=True, help="ハブのフォルダ")
-    withdraw.add_argument("--kind", choices=("auto", "posts-mark", "feed-triage", "knowledge-pages"), default="auto",
+    withdraw.add_argument("--kind", choices=("auto", "posts-mark", "event-triage", "knowledge-pages"), default="auto",
                           help="取り下げる種類（既定 auto: 印付け・振り分け・ナレッジの再編のすべて）")
     withdraw.add_argument("--confirm", help="確認番号を指定して適用する")
 

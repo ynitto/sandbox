@@ -915,7 +915,7 @@ class TodayPilot(unittest.TestCase):
     def test_cycle10_cli_end_to_end_with_dummy_classifier_and_worker(self):
         self.config["today_pilot"]["link_hosts"] = ["teams.example"]
         tp.write_json(self.conf, self.config)
-        tp.write_json(self.hub / ".goalie/obsidian.json", {"vault": str(self.vault), "feed": {"backfill_hours": 24 * 365}})
+        tp.write_json(self.hub / ".goalie/obsidian.json", {"vault": str(self.vault), "events": {"backfill_hours": 24 * 365}})
         self.post(url="https://teams.example/msg/17")
         self.post("外のリンク", ref="external", url="https://unapproved.example/msg/18")
         cmd = [sys.executable, str(GOALIE / "goalie.py")]

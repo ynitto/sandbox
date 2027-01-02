@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import feed_triage
+import event_triage
 import goalie
 import posts
 import runner
@@ -52,8 +52,8 @@ class PostsDoctorTests(unittest.TestCase):
         self.write("custom-source")
         items, _ = posts.load(self.hub)
         keys = [item["identity"] for item in items] + ["absent"]
-        runner.write_export_json(self.hub / feed_triage.LEDGER, {"pending": {
-            "job_id": runner.new_job_id("feed-triage"), "batch_id": "b", "submitted_at": "2026-12-19T10:00:00Z",
+        runner.write_export_json(self.hub / event_triage.LEDGER, {"pending": {
+            "job_id": runner.new_job_id("event-triage"), "batch_id": "b", "submitted_at": "2026-12-19T10:00:00Z",
             "events": [dict(id="e", event="event", pin="v", input_digest="i", identities=keys,
                             hashes=dict.fromkeys(keys, "hash"))]}})
         self.write("teams", "非公開の変更")

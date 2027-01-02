@@ -51,9 +51,9 @@ class PersonalOpsTest(unittest.TestCase):
             self.assertNotIn("private-value", lines[0])
 
     def test_doctor_and_notice_for_held_intake(self):
-        for label in ("feed-draft", "posts-mark"):
+        for label in ("event-draft", "posts-mark"):
             runner.submit(self.box, "旧題", label)
-        runner.submit(self.box, "旧題", "feed-triage", intake_guard={})
+        runner.submit(self.box, "旧題", "event-triage", intake_guard={})
         with patch.object(runner, "flag_job") as notice:
             for _ in range(2):
                 self.assertIsNone(runner.claim_next(self.box))
@@ -478,7 +478,7 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         return result.stdout
 
-    def test_e2e_feed_from_cli(self):
+    def test_e2e_events_from_cli(self):
         # 空白と日本語を含む深い階層の下に一時フォルダを置く。e2e は自分でもその下に「テスト 環境」を作る。
         # Windows の既定の上限（260 文字）に収まる範囲で深くし、上限を超えるパスは OS の設定次第なので扱わない。
         temp = self.root
@@ -488,7 +488,7 @@ class PersonalOpsTest(unittest.TestCase):
             temp /= f"深い 階層 {level:02d}"
         temp.mkdir(parents=True)
         output = self.e2e_cli(temp)
-        for check in ("合成 E2E 合格", "集約マークダウンからのフィード", "提案の方向性", "非共有の扱い", "固定", "学習",
+        for check in ("合成 E2E 合格", "集約マークダウンからの出来事一覧", "提案の方向性", "非共有の扱い", "固定", "学習",
                       "再実行", "テスト 環境", "BOM 付き・CRLF", "大文字小文字", "開いたまま"):
             self.assertIn(check, output)
         self.assertEqual(list(temp.iterdir()), [], "合成 E2E のフォルダが残りました")

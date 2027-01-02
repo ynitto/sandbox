@@ -747,7 +747,7 @@ def export_job_result(box: Path, outbox: Path, request_id: str, job_id: str,
             payload["report"] = "処理に失敗しました。運用担当者にお問い合わせください。"
     elif layout.place(box.parent, "obsidian.json").is_file():
         import obsidian_frontend
-        note = obsidian_frontend.feed_link(box.parent, request_id, "結果", report,
+        note = obsidian_frontend.event_link(box.parent, request_id, "結果", report,
                                            str(box / "results" / f"{job_id}.md"))
         if note:
             payload["note"] = note
@@ -1108,8 +1108,8 @@ def _pending_reason(box: Path, path: Path, hub: str, now: float, holders: dict) 
             return "工程の承認待ち"
         if hold:
             return "工程の入力待ち"
-    if path.stem.endswith(FEED_TRIAGE_LABEL) and not _feed_triage_active(box):
-        return "出来事の一覧か振り分けが止まっている"
+    if path.stem.endswith(EVENT_TRIAGE_LABEL) and not _event_triage_active(box):
+        return "出来事一覧か振り分けが止まっている"
     if path.stem.endswith(KNOWLEDGE_PAGES_LABEL) and not _pages_active(box):
         return "ナレッジの再編が止まっている"
     if path.stem.endswith(POSTS_MARK_LABELS) and _marks_split(box):
@@ -1284,11 +1284,11 @@ def can_claim_today(box: Path, job_id: str, now: float) -> bool:
     return today_pilot.may_claim(box, job_id, now)
 
 
-INTAKE_LABELS = ("-feed-draft", "-feed-triage", "-knowledge-pages", "-posts-mark", "-intake-mark")
-FEED_TRIAGE_LABEL = "-feed-triage"
+INTAKE_LABELS = ("-event-draft", "-event-triage", "-knowledge-pages", "-posts-mark", "-intake-mark")
+EVENT_TRIAGE_LABEL = "-event-triage"
 KNOWLEDGE_PAGES_LABEL = "-knowledge-pages"
 POSTS_MARK_LABELS = ("-posts-mark", "-intake-mark")
-POST_BATCH_LABELS = (*POSTS_MARK_LABELS, FEED_TRIAGE_LABEL, KNOWLEDGE_PAGES_LABEL)
+POST_BATCH_LABELS = (*POSTS_MARK_LABELS, EVENT_TRIAGE_LABEL, KNOWLEDGE_PAGES_LABEL)
 MISSING_WITHDRAWN_SUFFIX = ".missing-withdrawn.md"  # 更新前に退避して、まだ回収していない分
 UNSENT_WITHDRAWN_SUFFIX = ".unsent-withdrawn.md"
 OPERATOR_WITHDRAWN_SUFFIX = ".operator-withdrawn.md"
@@ -1305,18 +1305,18 @@ def _marks_split(box: Path) -> bool:
                for ledger in (posts.MARKS_LEDGER, posts.OLD_MARKS_LEDGER))
 
 
-def _feed_triage_active(box: Path) -> bool:
-    """振り分けの依頼を取り出してよいか。段の選択・feed_triage.run と同じ feed_switch の判定を使う。"""
-    import feed_switch
-    return feed_switch.effective(box.parent)["triage"]
+def _event_triage_active(box: Path) -> bool:
+    """振り分けの依頼を取り出してよいか。段の選択・event_triage.run と同じ event_switch の判定を使う。"""
+    import event_switch
+    return event_switch.effective(box.parent)["triage"]
 
 
 def _pages_active(box: Path) -> bool:
     """ナレッジの再編の依頼を取り出してよいか。設定を読めないときは取り出さない。"""
-    import feed_switch
+    import event_switch
     import layout
     try:
-        return feed_switch.pages(box.parent, feed_switch.read_config(box.parent))
+        return event_switch.pages(box.parent, event_switch.read_config(box.parent))
     except (ValueError, layout.Migrating):
         return False
 
@@ -1614,7 +1614,7 @@ def claim_available(box: Path, stale_sec: float, now: float, dispatch_stale: flo
         if (not can_claim_today(box, path.stem, now) or
                 (not is_today_job(path.stem) and engine_hold(meta, box, path))):
             continue
-        if path.stem.endswith(FEED_TRIAGE_LABEL) and not _feed_triage_active(box):
+        if path.stem.endswith(EVENT_TRIAGE_LABEL) and not _event_triage_active(box):
             continue                        # 一覧か振り分けが止まっている。消さずに残し、再開したら取る
         if path.stem.endswith(KNOWLEDGE_PAGES_LABEL) and not _pages_active(box):
             continue
@@ -4674,7 +4674,7 @@ def _stop_for_person(box: Path, job_id: str, reason: str, detail: str) -> int:
 
 
 def flag_job(box: Path, job_id: str, reason: str, detail: str) -> bool:
-    """確認が必要な依頼として記録し、Obsidian があればフィードに通知を出す。新しく知らせたら True。
+    """確認が必要な依頼として記録し、Obsidian があれば出来事一覧に通知を出す。新しく知らせたら True。
 
     記録と通知の予約は別に持つ。予約が一時的に失敗したら、次に止まったときに同じ通知 ID で予約し直す
     （ID が同じなので二重には出ない）。同じ依頼・同じ理由で予約済みなら何もしない。
@@ -4692,7 +4692,7 @@ def flag_job(box: Path, job_id: str, reason: str, detail: str) -> bool:
         "job_id": job_id, "reason": reason, "detail": detail, "detected_at": _now_iso(), "notification_id": ident}
     if obsidian:
         import obsidian_frontend
-        record["notified"] = bool(obsidian_frontend.feed_link(
+        record["notified"] = bool(obsidian_frontend.event_link(
             box.parent, ident, "通知", f"依頼 {job_id} は確認が必要です: {detail}", str(steps_path(box, job_id))))
     try:
         write_export_json(path, record)

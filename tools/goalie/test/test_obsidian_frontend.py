@@ -54,11 +54,11 @@ class VaultTests(unittest.TestCase):
 
     def test_zero_settle_reads_note_even_if_file_clock_is_ahead(self):
         self.install()
-        path = self.base / "feed" / "clock-skew.md"
+        path = self.base / "events" / "clock-skew.md"
         ob.create(path, {"note_type": "test"}, "body")
         with patch.object(ob.time, "time", return_value=path.stat().st_mtime - 0.01):
-            self.assertIn(path, [note.path for note in ob.notes(self.base, "feed", 0)])
-            self.assertNotIn(path, [note.path for note in ob.notes(self.base, "feed", 1)])
+            self.assertIn(path, [note.path for note in ob.notes(self.base, "events", 0)])
+            self.assertNotIn(path, [note.path for note in ob.notes(self.base, "events", 1)])
 
     def test_vault_normal_path_with_alternate_os_spelling(self):
         # Simulate the sole difference between a Windows 8.3 alias and
@@ -108,19 +108,19 @@ class VaultTests(unittest.TestCase):
     def test_home_turn_views(self):
         self.install()
         home = (self.base / "today.md").read_text(encoding="utf-8")
-        self.assertIn("![[agent/feed.base#確認待ち]]", home)
-        self.assertIn("![[agent/feed.base#エージェントの番]]", home)
+        self.assertIn("![[agent/events.base#確認待ち]]", home)
+        self.assertIn("![[agent/events.base#エージェントの番]]", home)
         self.assertNotIn("![[agent/ideas.base#判定待ち]]", home)
         self.assertNotIn("![[agent/threads.base#未読]]", home)
         self.assertNotIn("![[agent/threads.base#動いているもの]]", home)
-        self.assertNotIn("![[agent/feed.base#方向性あり]]", home)
-        self.assertIn("![[agent/feed.base#相手待ち]]", home)
+        self.assertNotIn("![[agent/events.base#方向性あり]]", home)
+        self.assertIn("![[agent/events.base#相手待ち]]", home)
         self.assertIn("> [!example]- 進行中", home)
         for view in ("新着", "計測", "番ボード"):
-            self.assertNotIn(f"![[agent/feed.base#{view}]]", home)
-            self.assertIn(f"[[agent/feed.base#{view}|{view}]]", home)
+            self.assertNotIn(f"![[agent/events.base#{view}]]", home)
+            self.assertIn(f"[[agent/events.base#{view}|{view}]]", home)
         self.assertIn("```tasks", home)
-        self.assertLess(home.index("![[agent/feed.base#確認待ち]]"), home.index("進行中と相手待ち"))
+        self.assertLess(home.index("![[agent/events.base#確認待ち]]"), home.index("進行中と相手待ち"))
 
     def test_pinned_templates(self):
         self.install()
@@ -823,11 +823,11 @@ process.stdout.write(result);
         runner.finish(self.box, job, "ok", "ツール: check")
         self.assertEqual(list(tools.history(self.box))[-1]["outcome"], "成功")
 
-    def test_feed_and_learning(self):
+    def test_events_and_learning(self):
         self.install()
         for _ in range(2):
-            ob.feed(self.ws, "notice", "期限", "期限が近づいています\nsecret=private")
-        path, = (self.base / "feed").rglob("*.md")
+            ob.events(self.ws, "notice", "期限", "期限が近づいています\nsecret=private")
+        path, = (self.base / "events").rglob("*.md")
         self.assertNotIn("private", path.read_text(encoding="utf-8"))
         with (self.ws / tools.LOG).open("w", encoding="utf-8") as stream:
             for i in range(10):
@@ -838,11 +838,11 @@ process.stdout.write(result);
         coverage, candidates, _ = goalie.discovery.harvest_sources(config, workspace.NOW)
         self.assertEqual(len([c for c in candidates if c["kind"].startswith("tool_directive_")]), 4)
 
-    def test_feed_recreates_a_deleted_feed_folder(self):
+    def test_events_recreates_a_deleted_events_folder(self):
         self.install()
-        shutil.rmtree(self.base / "feed", ignore_errors=True)
-        ob.feed(self.ws, "notice-gone", "期限", "期限が近づいています")
-        self.assertEqual(len(list((self.base / "feed").rglob("*.md"))), 1)
+        shutil.rmtree(self.base / "events", ignore_errors=True)
+        ob.events(self.ws, "notice-gone", "期限", "期限が近づいています")
+        self.assertEqual(len(list((self.base / "events").rglob("*.md"))), 1)
 
     def test_kiro_once(self):
         self.install()
@@ -1001,7 +1001,7 @@ process.stdout.write(result);
         self.base.rmdir()
         self.base.parent.rmdir()
         with contextlib.redirect_stderr(io.StringIO()):
-            self.assertIsNone(ob.feed_link(self.ws, "r1", "結果", "完了"))
+            self.assertIsNone(ob.event_link(self.ws, "r1", "結果", "完了"))
             with contextlib.redirect_stdout(io.StringIO()):
                 code = goalie.main(["proposal", "export", "--dir", str(self.ws),
                                     "--outbox", str(self.root / "outbox")])
@@ -1009,19 +1009,19 @@ process.stdout.write(result);
         self.assertTrue((self.root / "outbox/p1.proposal.json").exists())
 
     @unittest.skipIf(os.name == "nt", "symlink creation may require privileges")
-    def test_feed_inbox_directory_link_is_ignored(self):
+    def test_event_inbox_directory_link_is_ignored(self):
         self.install()
         outside = self.root / "external"
         outside.mkdir()
         (outside / "event.json").write_text(json.dumps(
             {"notification_id": "outside", "category": "通知", "summary": "external"}), encoding="utf-8")
-        (self.ws / ".goalie/feed-inbox").symlink_to(outside, target_is_directory=True)
+        (self.ws / ".goalie/event-inbox").symlink_to(outside, target_is_directory=True)
         self.sync()
-        self.assertFalse(list((self.base / "feed").rglob("*.md")))
+        self.assertFalse(list((self.base / "events").rglob("*.md")))
 
-    def test_broken_feed_inbox_event_does_not_stop_sync(self):
+    def test_broken_event_inbox_event_does_not_stop_sync(self):
         self.install()
-        inbox = self.ws / ".goalie/feed-inbox"
+        inbox = self.ws / ".goalie/event-inbox"
         inbox.mkdir(parents=True)
         (inbox / "a-torn.json").write_text('{"notification_id": "n', encoding="utf-8")
         (inbox / "b-missing.json").write_text(json.dumps({"category": "通知"}), encoding="utf-8")
@@ -1036,9 +1036,9 @@ process.stdout.write(result);
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             self.sync()
-        path, = (self.base / "feed").rglob("*.md")
+        path, = (self.base / "events").rglob("*.md")
         self.assertIn("届いた", path.read_text(encoding="utf-8"))
-        self.assertEqual(err.getvalue().count("vault: feed-inbox"), 6)
+        self.assertEqual(err.getvalue().count("vault: event-inbox"), 6)
 
     @unittest.skipIf(os.name == "nt", "symlink creation may require privileges")
     def test_markdown_symlink_loop_does_not_stop_sync(self):
@@ -1184,8 +1184,8 @@ class BundledSampleTests(unittest.TestCase):
             self.assertFalse((examples / name).exists(),
                              f"{name} の複製が docs にあります。雛形は setup_assets/obsidian-agent/ だけに置いてください")
         for example in ("ideas/p123 計画を確認する.md",
-                        "feed/2026-12/20261215-0905 手順書の確認.md",
-                        "feed/2026-12/20261219-1005 出来事 3f2a9c1d0b7e.md",
+                        "events/2026-12/20261215-0905 手順書の確認.md",
+                        "events/2026-12/20261219-1005 出来事 3f2a9c1d0b7e.md",
                         "threads/20261215-1000 売上報告の数字を確かめる.md"):
             self.assertTrue((examples / example).is_file(), example)
         # 提案ノートの例は、goalie が作るときと同じ判定パネルを持つ。

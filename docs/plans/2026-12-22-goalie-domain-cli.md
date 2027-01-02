@@ -38,7 +38,7 @@
 `agent-cycle` は変更受付の後に `goalie run` を毎分呼ぶ。
 `run` は `vault import` → `system derivatives run --if-due`（棚卸しの続き）→ `proposal import-decisions/export` → `work cycle` → 受け箱の保守（`system targets sync`・`system jobs export`・`system jobs notify-stuck`）→ `vault export` → `vault today-sync`（有効時）を順に呼ぶ。`vault today-sync` は一度の排他内でノート操作を読み、候補・依頼サービスと受け箱を処理してから表示を書き戻す。候補を新しく作らせる頻度は既定15分、受付と結果反映は毎分。確認期限は緩めない。
 
-`agent-batch` は毎分 `goalie batch` を呼ぶ。印付け（`marking`）、振り分けとまとめ（`feed_triage` 段。まとめは `knowledge digest`）、ナレッジ整理（`knowledge_curate` 段＝`knowledge curate`、未処理＋再訪待ちに応じて 15 分〜1 日）、共有境界の監査と回答処理（`knowledge_curate_audit` 段＝`knowledge audit`、15 分固定。整理を無効にしても撤回・監査は続く）、棚卸し開始（`derivatives` 段＝`system derivatives run`、既定 04:30）、候補収集（`harvest` 段＝`posts harvest`、既定は 6・13・20 時）のうち番が来た段を1件動かす。段名と `schedule` のキーは内部名のまま。
+`agent-batch` は毎分 `goalie batch` を呼ぶ。印付け（`marking`）、振り分けとまとめ（`event_triage` 段。まとめは `knowledge digest`）、ナレッジ整理（`knowledge_curate` 段＝`knowledge curate`、未処理＋再訪待ちに応じて 15 分〜1 日）、共有境界の監査と回答処理（`knowledge_curate_audit` 段＝`knowledge audit`、15 分固定。整理を無効にしても撤回・監査は続く）、棚卸し開始（`derivatives` 段＝`system derivatives run`、既定 04:30）、候補収集（`harvest` 段＝`posts harvest`、既定は 6・13・20 時）のうち番が来た段を1件動かす。段名と `schedule` のキーは内部名のまま。
 
 ## Copilot の実行境界
 

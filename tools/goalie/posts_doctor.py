@@ -8,7 +8,7 @@ from pathlib import Path
 import sqlite3
 import time
 
-import feed_triage
+import event_triage
 import layout
 import posts
 import runner
@@ -123,7 +123,7 @@ def _report(hub, ledger, items, warnings, seen, held, scopes, cache):
     if active:
         print(f"うち取得元を照合できない競合 {sum(active.values())} 件")
 
-    pending = feed_triage.load_ledger(hub).get("pending") or {}
+    pending = event_triage.load_ledger(hub).get("pending") or {}
     wanted = {key for event in pending.get("events", []) for key in event["identities"]}
     missing = wanted.copy()
     conflicts = set()

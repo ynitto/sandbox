@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import test_discovery_workspace as workspace
-import feed_switch
+import event_switch
 import goalie
 import layout
 import obsidian_frontend as ob
@@ -114,14 +114,14 @@ class RunTests(unittest.TestCase):
                                           "--outbox", str(self.outbox)]), 0)
         self.assertEqual(list((self.base / "ideas").glob("*.md")), [])
 
-    def test_feed_link_reserves_and_vault_export_writes_the_note(self):
+    def test_event_link_reserves_and_vault_export_writes_the_note(self):
         self.install()
-        note = ob.feed_link(self.ws, "n1", "通知", "受け箱で依頼が滞留しています")
+        note = ob.event_link(self.ws, "n1", "通知", "受け箱で依頼が滞留しています")
         self.assertIn("obsidian://open?", note["uri"])
         path = self.base.parent / note["path"]
         self.assertFalse(path.exists(), "jobs 段は Vault に書かない")
         # 同じ通知を何度予約しても、場所は変わらない。
-        self.assertEqual(ob.feed_link(self.ws, "n1", "通知", "受け箱で依頼が滞留しています"), note)
+        self.assertEqual(ob.event_link(self.ws, "n1", "通知", "受け箱で依頼が滞留しています"), note)
         ob.export_notes(self.ws, goalie, 0)
         self.assertTrue(path.exists())
         text = path.read_text(encoding="utf-8")
@@ -130,7 +130,7 @@ class RunTests(unittest.TestCase):
         before = path.stat().st_mtime_ns
         ob.export_notes(self.ws, goalie, 0)
         self.assertEqual(path.stat().st_mtime_ns, before)
-        self.assertNotIn("pending", ob.read(ob.feed_ledger(self.ws, "n1")))
+        self.assertNotIn("pending", ob.read(ob.event_ledger(self.ws, "n1")))
 
 
 
@@ -289,11 +289,11 @@ class SlowStageTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
 
-    def feed(self, on=True, **extra):
-        """obsidian.json の feed.events（出来事の一覧）。振り分けとまとめの実効はこれと goalie.json で決まる。"""
+    def events(self, on=True, **extra):
+        """obsidian.json の events.events（出来事一覧）。振り分けとまとめの実効はこれと goalie.json で決まる。"""
         path = layout.place(self.ws, "obsidian.json")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"feed": {"events": on}, **extra}), encoding="utf-8")
+        path.write_text(json.dumps({"events": {"events": on}, **extra}), encoding="utf-8")
 
     def quiet(self, fn, *args):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -326,14 +326,14 @@ class SlowStageTests(unittest.TestCase):
         return code, calls
 
     def test_only_missing_schedule_keys_use_defaults(self):
-        self.feed()
+        self.events()
         now = dt.datetime(2026, 12, 20, 9, tzinfo=dt.timezone.utc)
-        config = dict(posts={"public": ["C:/aggregated"], "me": ["にっと"]}, feed_triage={},
+        config = dict(posts={"public": ["C:/aggregated"], "me": ["にっと"]}, event_triage={},
                       knowledge_curate={}, harvest={}, retention={"enabled": True})
         rules = {key: rule for key, _, _, rule in stages.batch_stages(self.ws, config, now)}
         self.assertEqual(rules, {
             "marking": {"every_min": 5},
-            "feed_triage": {"every_min": 15},
+            "event_triage": {"every_min": 15},
             "knowledge_curate": stages.curate_rule(self.ws, config, now),
             "knowledge_curate_audit": {"every_min": 15, "max_every_min": 15, "reason": "共有境界の監査の"},
             "harvest": {"at": ["06:00", "13:00", "20:00"], "grace_hours": 6},
@@ -780,23 +780,23 @@ class SlowStageTests(unittest.TestCase):
         for old in ("intake_adapters", "intake_archive", "intake_cleanup", "raw_cleanup"):
             self.assertNotIn(old, stages.ALLOWED)
 
-    def test_feed_limits_ignore_booleans(self):
-        self.feed()
-        config = {"feed_triage": {"max_per_day": True}}
+    def test_event_limits_ignore_booleans(self):
+        self.events()
+        config = {"event_triage": {"max_per_day": True}}
         commands = {key: cmds[0] for key, _, cmds, _ in self.configured_stages(self.ws, config)}
-        self.assertNotIn("--max-per-day", commands["feed_triage"])
+        self.assertNotIn("--max-per-day", commands["event_triage"])
 
-    def test_feed_triage_stage_comes_from_config(self):
-        self.feed()
-        self.configure(posts={"me": ["にっと"]}, feed_triage={"max_per_day": 50}, intake_cleanup={"days": 14})
+    def test_event_triage_stage_comes_from_config(self):
+        self.events()
+        self.configure(posts={"me": ["にっと"]}, event_triage={"max_per_day": 50}, intake_cleanup={"days": 14})
         specs = {key: (commands, rule) for key, _name, commands, rule in self.configured_stages(self.ws, stages.read_config(self.ws))}
-        self.assertEqual(set(specs), {"feed_triage"})   # 旧の片付けの設定は読まない
-        (triage, digest, pages), rule = specs["feed_triage"]
+        self.assertEqual(set(specs), {"event_triage"})   # 旧の片付けの設定は読まない
+        (triage, digest, pages), rule = specs["event_triage"]
         self.assertEqual(rule, {"every_min": 15})
-        self.assertEqual(triage[:4], ["feed_triage", "--dir", str(self.ws), "run"])
+        self.assertEqual(triage[:4], ["event_triage", "--dir", str(self.ws), "run"])
         self.assertIn("にっと", triage)
         self.assertEqual(triage[-2:], ["--max-per-day", "50"])
-        self.assertIn("feed_triage", stages.ALLOWED)
+        self.assertIn("event_triage", stages.ALLOWED)
         # ナレッジのまとめは新しい段にせず、振り分けと同じ回の 2 つ目のコマンドにする
         self.assertEqual(digest, ["goalie", "knowledge", "digest", "--dir", str(self.ws)])
         self.assertEqual(pages, ["goalie", "knowledge", "pages", "--dir", str(self.ws)])
@@ -804,15 +804,15 @@ class SlowStageTests(unittest.TestCase):
 
     def test_digest_switches_in_one_slot(self):
         for listing in (True, False):
-            self.feed(listing)
-            for feed in (True, False):
+            self.events(listing)
+            for events in (True, False):
                 for digest in (None, True, False):
-                    with self.subTest(listing=listing, feed=feed, digest=digest):
-                        config = {"feed_triage": {"enabled": feed}, "knowledge_curate": {"enabled": False},
+                    with self.subTest(listing=listing, events=events, digest=digest):
+                        config = {"event_triage": {"enabled": events}, "knowledge_curate": {"enabled": False},
                                   "knowledge_digest": {} if digest is None else {"enabled": digest}}
                         specs = self.configured_stages(self.ws, config)
-                        triage = listing and feed
-                        expected = ["feed_triage"] if triage else []
+                        triage = listing and events
+                        expected = ["event_triage"] if triage else []
                         if digest is True or (digest is None and triage):
                             expected += ["goalie"] * (1 + triage)   # 再編は AI を使うので、振り分けが止まっていれば動かさない
                         self.assertEqual(len(specs), int(bool(expected)))
@@ -820,11 +820,11 @@ class SlowStageTests(unittest.TestCase):
                             self.assertEqual([cmd[0] for cmd in specs[0][2]], expected)
                             self.assertEqual(specs[0][3], {"every_min": 15})
 
-    def test_knowledge_digest_follows_feed_triage_and_can_be_disabled(self):
-        self.feed()
-        self.configure(feed_triage={}, knowledge_digest={"enabled": False})
+    def test_knowledge_digest_follows_event_triage_and_can_be_disabled(self):
+        self.events()
+        self.configure(event_triage={}, knowledge_digest={"enabled": False})
         specs = {key: commands for key, _name, commands, _rule in self.configured_stages(self.ws, stages.read_config(self.ws))}
-        self.assertEqual([argv[0] for argv in specs["feed_triage"]], ["feed_triage"])
+        self.assertEqual([argv[0] for argv in specs["event_triage"]], ["event_triage"])
         # 振り分けの設定がなくても、まとめの明示 ON なら同じ枠で単独実行する。
         specs = self.configured_stages(self.ws, {"knowledge_digest": {"enabled": True}})
         self.assertEqual([cmd[0] for cmd in specs[0][2]], ["goalie"])
@@ -832,12 +832,12 @@ class SlowStageTests(unittest.TestCase):
         self.assertEqual(self.configured_stages(self.ws, stages.read_config(self.ws)), [])
 
     def test_off_is_shared_by_stage_selection_and_runs(self):
-        import feed_triage
+        import event_triage
         import knowledge_digest
         cases = {
             "新規で一覧を使わない": (None, {}),
-            "一覧を止めた旧設定": (False, {"feed_triage": {"max_per_day": 50}}),
-            "振り分けを手で止めた": (True, {"feed_triage": {"enabled": False}}),
+            "一覧を止めた旧設定": (False, {"event_triage": {"max_per_day": 50}}),
+            "振り分けを手で止めた": (True, {"event_triage": {"enabled": False}}),
         }
         for name, (listing, config) in cases.items():
             with self.subTest(name):
@@ -845,13 +845,13 @@ class SlowStageTests(unittest.TestCase):
                 if listing is None:
                     path.unlink(missing_ok=True)
                 else:
-                    self.feed(listing)
+                    self.events(listing)
                 self.configure(**config)
                 read = stages.read_config(self.ws)
                 self.assertEqual(self.configured_stages(self.ws, read), [])
-                self.assertEqual(feed_switch.effective(self.ws)["triage"], False)
+                self.assertEqual(event_switch.effective(self.ws)["triage"], False)
                 self.assertIs(knowledge_digest.settings(self.ws)["enabled"], False)
-                self.assertEqual(feed_triage.run(self.ws)["submitted"]["state"], "disabled")
+                self.assertEqual(event_triage.run(self.ws)["submitted"]["state"], "disabled")
                 # まとめを明示 ON にすると、一覧が止まっていても単独で動く。
                 self.configure(**config, knowledge_digest={"enabled": True})
                 specs = self.configured_stages(self.ws, stages.read_config(self.ws))

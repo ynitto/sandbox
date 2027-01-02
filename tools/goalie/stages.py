@@ -28,7 +28,7 @@ import tempfile
 import time
 from pathlib import Path
 
-import feed_switch
+import event_switch
 import layout
 import posts
 
@@ -272,13 +272,13 @@ def slow_stages(hub: Path, config: dict, now: dt.datetime | None = None) -> list
         for name in block["me"]:
             mark += ["--me", name]
         specs.append(("marking", "marking", [mark], rules.get("marking", {"every_min": 5})))
-    # 振り分けとまとめを動かすかは feed_switch が一覧（obsidian.json）と goalie.json から決める。
+    # 振り分けとまとめを動かすかは event_switch が一覧（obsidian.json）と goalie.json から決める。
     # 各段の run と依頼の取り出しも同じ判定を使うので、ここで省いた段が別の経路で動くことはない。
-    state = feed_switch.effective(hub, config)
-    triage = config.get("feed_triage") if isinstance(config.get("feed_triage"), dict) else {}
+    state = event_switch.effective(hub, config)
+    triage = config.get("event_triage") if isinstance(config.get("event_triage"), dict) else {}
     commands = []
     if state["triage"]:
-        command = ["feed_triage", "--dir", d, "run"]
+        command = ["event_triage", "--dir", d, "run"]
         for name in block.get("me") or []:
             command += ["--me", name]
         if type(triage.get("max_per_day")) is int:
@@ -287,10 +287,10 @@ def slow_stages(hub: Path, config: dict, now: dt.datetime | None = None) -> list
     # 同じ枠で独立に実行する。未指定のまとめだけが振り分けに追随する。
     if state["digest"]:
         commands.append(["goalie", "knowledge", "digest", "--dir", d])
-    if feed_switch.pages(hub, config):
+    if event_switch.pages(hub, config):
         commands.append(["goalie", "knowledge", "pages", "--dir", d])
     if commands:
-        specs.append(("feed_triage", "feed_triage", commands, rules.get("feed_triage", {"every_min": 15})))
+        specs.append(("event_triage", "event_triage", commands, rules.get("event_triage", {"every_min": 15})))
     # ナレッジの整理（Wiki の整理と記憶の昇華の提案）は少しずつ進める独立段。間隔は未処理＋再訪待ちの件数で決める
     # （多い・不明なら 15 分、少なければ 30 分、0 件が続けば 60 分→360 分→日次）。schedule.knowledge_curate を
     # 書けば探索だけ固定する。共有の撤回と回答は安定期も 15 分ごとに確かめる。無効でも共有の撤回・監査は続ける。
@@ -468,7 +468,7 @@ def decide(rule: dict, row: dict, now: dt.datetime, limits: dict) -> tuple[bool,
     return True, slot, upcoming, f"毎日 {label}（猶予 {grace}）"
 
 
-ALLOWED = ("goalie", "posts_mark", "feed_triage", "auto_update")
+ALLOWED = ("goalie", "posts_mark", "event_triage", "auto_update")
 
 
 def call(argv: list[str], g) -> int:

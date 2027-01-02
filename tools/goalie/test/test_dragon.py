@@ -231,8 +231,8 @@ class CheckTests(Base):
         (public / "a.md").unlink()
         self.proposal("p4", evidence=evidence("a"), visibility="private", evaluation_id="e")
         self.proposal("p5", evidence=[dict(evidence("b")[0], content_hash="old")], evaluation_id="e")
-        self.proposal("p6", evidence=[{"kind": "post_feed", "locations": ["teams:general:b"]}], evaluation_id="e")
-        self.proposal("p7", evidence=[{"kind": "post_feed"}], evaluation_id="e")
+        self.proposal("p6", evidence=[{"kind": "post_event", "locations": ["teams:general:b"]}], evaluation_id="e")
+        self.proposal("p7", evidence=[{"kind": "post_event"}], evaluation_id="e")
         post_file(private, "a.md", id="a", visibility="private")
         sent = []
 

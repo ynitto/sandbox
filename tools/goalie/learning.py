@@ -28,7 +28,7 @@ from pathlib import Path
 
 import layout
 
-# ツールの順位変更は引き続き無効。フィードの採用は規則版ごとに feed_audit で管理する。
+# ツールの順位変更は引き続き無効。出来事一覧の採用は規則版ごとに event_audit で管理する。
 APPLY_AUTOMATION = False
 
 LEDGER = Path(".goalie/learning.jsonl")
@@ -244,7 +244,7 @@ def record(hub: Path, rows: list[dict], *, confirmed: set[str] | None = None) ->
 
 
 def enabled(hub: Path, domain: str) -> bool:
-    """.goalie/config/goalie.json の learning: false で全ドメインを止める。triage は feed_triage.learning でも止まる。"""
+    """.goalie/config/goalie.json の learning: false で全ドメインを止める。triage は event_triage.learning でも止まる。"""
     try:
         data = json.loads((Path(hub) / CONFIG).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
@@ -254,7 +254,7 @@ def enabled(hub: Path, domain: str) -> bool:
     if data.get("learning") is False:
         return False
     if domain == "triage":
-        triage = data.get("feed_triage")
+        triage = data.get("event_triage")
         return not (isinstance(triage, dict) and triage.get("learning") is False)
     return True
 

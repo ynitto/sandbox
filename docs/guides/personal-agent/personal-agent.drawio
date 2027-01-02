@@ -74,7 +74,7 @@
         <mxCell id="wiki-private" value="&lt;b&gt;private&lt;/b&gt;&lt;br&gt;実行の確認待ち" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fffaf2;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=10;spacing=7;" vertex="1" parent="wiki">
           <mxGeometry x="170" y="40" width="170" height="54" as="geometry" />
         </mxCell>
-        <mxCell id="feed" value="&lt;b&gt;agent/feed/&lt;/b&gt;&lt;br&gt;出来事・判断結果" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
+        <mxCell id="events" value="&lt;b&gt;agent/events/&lt;/b&gt;&lt;br&gt;出来事・判断結果" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
           <mxGeometry x="40" y="175" width="320" height="84" as="geometry" />
         </mxCell>
         <mxCell id="today-note" value="&lt;b&gt;agent/today.md ほか&lt;/b&gt;&lt;br&gt;ホーム・承認・確認待ち件数" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=14;spacing=7;" vertex="1" parent="vault">
@@ -92,7 +92,7 @@
         <mxCell id="harvest" value="&lt;b&gt;候補収集&lt;/b&gt;&lt;br&gt;posts harvest" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#f2f7fe;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="15" y="231" width="150" height="54" as="geometry" />
         </mxCell>
-        <mxCell id="triage" value="&lt;b&gt;振り分け→まとめ&lt;/b&gt;&lt;br&gt;feed_triage&lt;br&gt;knowledge digest" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="triage" value="&lt;b&gt;振り分け→まとめ&lt;/b&gt;&lt;br&gt;event_triage&lt;br&gt;knowledge digest" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="170" y="155" width="130" height="84" as="geometry" />
         </mxCell>
         <mxCell id="curate" value="&lt;b&gt;ナレッジ整理 既定ON&lt;/b&gt;&lt;br&gt;knowledge curate&lt;br&gt;audit 15分ごと&lt;br&gt;OFFでも撤回" style="rounded=1;absoluteArcSize=1;arcSize=24;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=10;spacing=7;" vertex="1" parent="goalie">
@@ -316,7 +316,7 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="e-feed-vault" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.77381;entryX=0;entryY=0.222222;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="feed" target="vault-cmd">
+        <mxCell id="e-events-vault" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=block;endFill=1;strokeWidth=1.5;strokeColor=#a66b2b;fontColor=#253956;fontSize=13;labelBackgroundColor=#ffffff;exitX=1;exitY=0.77381;entryX=0;entryY=0.222222;jumpStyle=arc;startArrow=block;startFill=1;" edge="1" parent="1" source="events" target="vault-cmd">
           <mxGeometry relative="1" x="0" as="geometry">
             <Array as="points">
               <mxPoint x="520" y="805" />

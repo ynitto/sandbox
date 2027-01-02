@@ -3527,9 +3527,9 @@ def proposal_queue(d: Path) -> list[dict]:
 
 
 def proposal_remaining(config: dict, rows: list[dict], ts: float) -> int:
-    # フィードで人が選んだ出来事の提案は、フィード側の上限（feed.max_drafts_per_day）で数える。
+    # 出来事一覧で人が選んだ出来事の提案は、出来事一覧側の上限（events.max_drafts_per_day）で数える。
     used = sum(today(dt.datetime.fromisoformat(received).timestamp()) == today(ts)
-               for row in rows if (received := row.get("received_at")) and row.get("origin") not in ("feed", "knowledge"))
+               for row in rows if (received := row.get("received_at")) and row.get("origin") not in ("events", "knowledge"))
     return max(0, config["proposals_per_day"] - used)
 
 
@@ -7469,7 +7469,7 @@ def build_parser() -> argparse.ArgumentParser:
     diagnosis.add_argument("--trace-test-event", nargs="?", const="setup-wizard-test", metavar="REQUEST_ID",
                         help="テストイベントが同期 inbox から outbox までどこで止まったかを追う（既定 setup-wizard-test）")
 
-    e2e = sub.add_parser("system e2e", help="合成データで依頼・フィード・提案の方向性・集約マークダウンの読み取りを確認する")
+    e2e = sub.add_parser("system e2e", help="合成データで依頼・出来事一覧・提案の方向性・集約マークダウンの読み取りを確認する")
     e2e.add_argument("--dir", help="ハブのフォルダ（ウィザードのツールパスを参照する場合）")
     e2e.add_argument("--change-watch", help="change-watch の実行ファイル、.pyz または .py")
     e2e.add_argument("--bridge", help="teams_bridge.py のパス")

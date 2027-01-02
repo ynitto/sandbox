@@ -107,7 +107,7 @@ class RejectedProposalTest(WorkspaceBase):
         self.reject("p1", "設計済みで未実装の plan を進める", "来期まで\n待つ")
         self.reject("p2", "lunch menu", "関係ない理由")
         self.reject("p3", "設計済みで未実装の plan を直す", "極秘の理由", visibility="private")
-        self.reject("p4", "設計済みで未実装の plan を消す", "出典不明の理由", origin="feed",
+        self.reject("p4", "設計済みで未実装の plan を消す", "出典不明の理由", origin="events",
                     evidence=[], source_ids=["x"], source_held={"state": "missing"})
         text, ids = self.section()
         self.assertEqual(ids, ["p1"])

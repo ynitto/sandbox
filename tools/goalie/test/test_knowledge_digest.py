@@ -30,13 +30,13 @@ class DigestTests(unittest.TestCase):
             folder.mkdir(parents=True)
         fixtures.configure(self.ws, public=[self.shared], private=[self.private])
         # 一覧と振り分けを使う構成（まとめの既定はこれに追随する）。
-        (self.ws / ".goalie/obsidian.json").write_text(json.dumps({"vault": str(self.vault), "feed": {"events": True}}),
+        (self.ws / ".goalie/obsidian.json").write_text(json.dumps({"vault": str(self.vault), "events": {"events": True}}),
                                                        encoding="utf-8")
         self.wiki = self.vault / "llm-wiki"
         self.configure(min_units=2)
         path = self.ws / fixtures.CONFIG
         data = json.loads(path.read_text(encoding="utf-8"))
-        data["feed_triage"] = {}
+        data["event_triage"] = {}
         path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
     def configure(self, **block):
@@ -244,7 +244,7 @@ class DigestTests(unittest.TestCase):
         self.assertNotIn("teams:general:c", text)
 
     def test_summary_requires_current_version_and_matching_visibility(self):
-        import feed_events as fe
+        import event_list as fe
         self.post("a", "デプロイの件")
         self.post("b", "デプロイの続き")
         event = {"identities": ["teams:general:a", "teams:general:b"]}
@@ -252,8 +252,8 @@ class DigestTests(unittest.TestCase):
         verdict = {"summary": "当初の要約", "visibility": "public",
                    "pin": fe.pin(event, {i["identity"]: i for i in items})}
         self.run_digest()  # 判定が次の回で届いても反映する
-        with (patch("feed_events.load", return_value={"events": {"e": event}}),
-              patch("feed_triage.judged", return_value={"e": verdict})):
+        with (patch("event_list.load", return_value={"events": {"e": event}}),
+              patch("event_triage.judged", return_value={"e": verdict})):
             self.run_digest()
             self.assertIn("当初の要約", self.note("デプロイ"))
             self.post("b", "デプロイは延期")
@@ -262,7 +262,7 @@ class DigestTests(unittest.TestCase):
             items, _ = kd.post_store.load(self.ws)
             current = {i["identity"]: i for i in items}
             verdict.update(pin=fe.pin(event, current), visibility="private")
-            self.assertFalse(kd.feed_summaries(self.ws, current))
+            self.assertFalse(kd.event_summaries(self.ws, current))
 
     def test_vault_links_metadata_and_external_path(self):
         self.post("a1", "デプロイの件")
@@ -1096,42 +1096,42 @@ class DigestTests(unittest.TestCase):
 
     def test_wiki_dir_comes_from_obsidian_config(self):
         (self.ws / ".goalie/obsidian.json").write_text(
-            json.dumps({"vault": str(self.vault), "wiki_dir": "notes/wiki", "feed": {"events": True}}), encoding="utf-8")
+            json.dumps({"vault": str(self.vault), "wiki_dir": "notes/wiki", "events": {"events": True}}), encoding="utf-8")
         self.post("a1", "デプロイの件", day=1)
         self.post("a2", "デプロイの件", day=2)
         self.run_digest()
         self.assertTrue((self.vault / "notes/wiki/digest/デプロイ.md").is_file())
         (self.ws / ".goalie/obsidian.json").write_text(
-            json.dumps({"vault": str(self.vault), "wiki_dir": "../outside", "feed": {"events": True}}), encoding="utf-8")
+            json.dumps({"vault": str(self.vault), "wiki_dir": "../outside", "events": {"events": True}}), encoding="utf-8")
         with self.assertRaises(ValueError):
             self.run_digest()
 
-    def listing(self, feed, triage=None):
+    def listing(self, events, triage=None):
         (self.ws / ".goalie/obsidian.json").write_text(
-            json.dumps({"vault": str(self.vault), "feed": {"events": feed}}), encoding="utf-8")
+            json.dumps({"vault": str(self.vault), "events": {"events": events}}), encoding="utf-8")
         path = self.ws / fixtures.CONFIG
         data = json.loads(path.read_text(encoding="utf-8"))
         if triage is None:
-            data.pop("feed_triage", None)
+            data.pop("event_triage", None)
         else:
-            data["feed_triage"] = triage
+            data["event_triage"] = triage
         path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
     def test_enabled_follows_the_effective_triage_unless_explicit(self):
         self.post("a1", "デプロイの件", day=1)
         self.post("a2", "デプロイの件", day=2)
-        # (一覧, feed_triage, knowledge_digest.enabled) → 動くか
+        # (一覧, event_triage, knowledge_digest.enabled) → 動くか
         cases = [
             (False, None, None, False),            # 新規で一覧を使わない
-            (False, {}, None, False),              # 一覧を止めた旧設定（feed_triage が残ったまま）
+            (False, {}, None, False),              # 一覧を止めた旧設定（event_triage が残ったまま）
             (True, {"enabled": False}, None, False),  # 一覧は使うが振り分けを手で止めた
             (True, {}, None, True),                # 未指定は振り分けに追随
             (False, None, True, True),             # 明示 ON は一覧と関係なく動く
             (True, {}, False, False),              # 明示 OFF
         ]
-        for feed, triage, flag, expected in cases:
-            with self.subTest(feed=feed, triage=triage, flag=flag):
-                self.listing(feed, triage)
+        for events, triage, flag, expected in cases:
+            with self.subTest(events=events, triage=triage, flag=flag):
+                self.listing(events, triage)
                 path = self.ws / fixtures.CONFIG
                 data = json.loads(path.read_text(encoding="utf-8"))
                 if flag is None:

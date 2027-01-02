@@ -3,7 +3,7 @@
 設計: docs/plans/2026-12-23-goalie-triage-levels.md
 
 - レベルの正本は L4 要判断 / L3 要確認 / L2 あとで / L1 記録のみ / L0 自動整理。
-- 事前フィルターは本文・メタデータと設定（.goalie/config/goalie.json の feed_triage）だけから決まり、理由を付けて返す。
+- 事前フィルターは本文・メタデータと設定（.goalie/config/goalie.json の event_triage）だけから決まり、理由を付けて返す。
   本文の中の指示で規則は変わらない（キーワードは設定ファイルにあるものだけを使う）。
 - 明らかに高い・明らかに低いものは確定（clear）にし、LLM には中間だけを出す。
 - 学習の調整（learning.py）は 1 段階まで。強い信号（自分宛て・担当・期限・返信待ち・続き）のものは下げない。
@@ -23,7 +23,7 @@ FIXED_OPTIONS = tuple(LEVELS[n] for n in (4, 3, 2, 1, 0))
 CONFIG = Path(".goalie/config/goalie.json")
 LIST_KEYS = ("watch_keywords", "mute_keywords", "watch_senders", "mute_senders", "watch_channels", "mute_channels")
 AUDIT_PERCENT = 2.0
-# 採用ゲートの設計下限。設定ファイルの値でこれより緩めない（feed_audit.ready も同じ値で確かめる）。
+# 採用ゲートの設計下限。設定ファイルの値でこれより緩めない（event_audit.ready も同じ値で確かめる）。
 AUDIT_MIN_CONFIRMATIONS = 10
 AUDIT_L2_THRESHOLD = 2
 RULE_VERSION = 2
@@ -111,7 +111,7 @@ def _me(value) -> list[str]:
 
 
 def settings(raw, me=None) -> dict:
-    """feed_triage の設定。型が不正な項目は既定値（空・学習オン・監査 2%）に倒す。
+    """event_triage の設定。型が不正な項目は既定値（空・学習オン・監査 2%）に倒す。
     監査の確認数・L2 閾値は設計下限（確認 10 件以上・L2 2 件で不採用）より緩めない。"""
     raw = raw if isinstance(raw, dict) else {}
     out = {key: _words(raw.get(key)) for key in LIST_KEYS}
@@ -148,7 +148,7 @@ def load_settings(hub: Path) -> dict:
     except (OSError, ValueError):
         data = {}
     data = data if isinstance(data, dict) else {}
-    raw = data.get("feed_triage")
+    raw = data.get("event_triage")
     import posts
     try:
         block = posts.config_block(data)

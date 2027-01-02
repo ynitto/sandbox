@@ -3,11 +3,11 @@ from contextlib import redirect_stdout, redirect_stderr
 from io import StringIO
 import unittest
 
-import feed_triage as ft
+import event_triage as ft
 import goalie
 import posts_mark as pm
 import runner
-from test_feed_triage import Base, NOW
+from test_event_triage import Base, NOW
 
 
 class SweepTests(Base):
@@ -95,7 +95,7 @@ class SweepTests(Base):
 
     def test_different_kind_cannot_use_token(self):
         token = self.preview("--kind", "posts-mark")
-        self.assertNotEqual(self.cli("--kind", "feed-triage", "--confirm", token)[0], 0)
+        self.assertNotEqual(self.cli("--kind", "event-triage", "--confirm", token)[0], 0)
         self.assertEqual(self.cli("--kind", "posts-mark", "--confirm", token)[0], 0)
         self.assertFalse(self.pending(self.mark).exists())
         self.assertTrue(self.pending(self.triage).exists())

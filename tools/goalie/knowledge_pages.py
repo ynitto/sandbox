@@ -2,7 +2,7 @@
 
 設計: docs/plans/2027-01-01-goalie-knowledge-for-judgment.md の「段階 2」
 
-    1 回の run でやること（feed_triage 段の 3 つ目のコマンドとして 15 分ごとに呼ぶ）:
+    1 回の run でやること（event_triage 段の 3 つ目のコマンドとして 15 分ごとに呼ぶ）:
       1. 削除・非共有になった投稿を出典に持つ行を外す（設定で止めていても、撤回だけは動く）
       2. ノートで本人が消した行・直した行を台帳に取り込む
       3. 前に置いた依頼の結果を検証し、ページに反映する
@@ -27,7 +27,7 @@ import secrets
 import sys
 from pathlib import Path
 
-import feed_switch
+import event_switch
 import knowledge_digest as kd
 import layout
 import posts as post_store
@@ -80,10 +80,10 @@ IDENTIFIER = re.compile(r"https?://[^\s<>\"'）)」]+|(?<![A-Za-z0-9])[A-Z][A-Z0
 # ---------------------------------------------------------------- 設定と台帳
 
 def settings(hub: Path) -> dict:
-    data = feed_switch.read_config(hub)
+    data = event_switch.read_config(hub)
     raw = data.get("knowledge_pages")
     raw = raw if isinstance(raw, dict) else {}
-    return {"enabled": feed_switch.pages(hub, data), **{
+    return {"enabled": event_switch.pages(hub, data), **{
         key: raw[key] if type(raw.get(key)) is int and low <= raw[key] <= high else default
         for key, (default, low, high) in LIMITS.items()}}
 
@@ -295,15 +295,15 @@ def _attempt_key(keys: list[str], items: dict) -> str:
 
 def cited_posts(hub: Path) -> set[str]:
     """判断カードが、まとめの話題から根拠にした投稿。先に読む。"""
-    import feed_triage
-    return {ref["identity"] for row in feed_triage.judged(hub).values() for ref in (row.get("card") or {}).get("sources", [])
+    import event_triage
+    return {ref["identity"] for row in event_triage.judged(hub).values() for ref in (row.get("card") or {}).get("sources", [])
             if ref.get("via") == "topic"}
 
 
 def used_pages(hub: Path) -> collections.Counter:
     """判断カードが根拠にしたページのファイル名。検索での利用は記録が無いので数えない。"""
-    import feed_triage
-    return collections.Counter(Path(ref["page"]).name for row in feed_triage.judged(hub).values()
+    import event_triage
+    return collections.Counter(Path(ref["page"]).name for row in event_triage.judged(hub).values()
                                for ref in (row.get("card") or {}).get("sources", []) if ref.get("page"))
 
 
@@ -321,7 +321,7 @@ def usage(hub: Path) -> dict:
 
 def human_pages(hub: Path, wiki: Path) -> dict[str, dict]:
     """人が書いたページ。直す案を既存の承認に回せるときだけ返す（回せないなら AI にも見せない）。"""
-    import feed_events as fe
+    import event_list as fe
     import goalie
     import knowledge_curate as kc
     try:
@@ -421,7 +421,7 @@ def _fence_rule(nonce: str) -> str:
 
 
 def build_prompt(batch_id: str, rows: list[dict], ledger: dict, humans: dict, items: dict, nonce: str) -> str:
-    import feed_events as fe
+    import event_list as fe
     example = {"batch_id": batch_id, "bundles": [
         {"id": "b1", "actions": [{"op": "new", "type": "対処", "title": "…", "question": "…？",
                                   "lines": [{"section": "原因", "text": "…", "sources": ["m1"]}]}]},
@@ -522,7 +522,7 @@ def _cancelled(ledger: dict, text: str, sources) -> bool:
 
 def _make_lines(ledger: dict, pid: str, page: dict, rows: list[dict], items: dict) -> list[dict]:
     """取り消した行と重複を除いた、新しい行。"""
-    import feed_events as fe
+    import event_list as fe
     out = []
     for row in rows:
         if _cancelled(ledger, row["text"], row["sources"]):
@@ -634,7 +634,7 @@ def apply_action(ledger: dict, action: dict, visibility: str, items: dict, past:
 def propose_human(hub: Path, page: dict, action: dict, items: dict, now: dt.datetime) -> None:
     """人が書いたページを直す案を、既存の提案の承認に入れる。本文には触れない。"""
     import derivatives
-    import feed_events as fe
+    import event_list as fe
     import goalie as g
     members = [items[key] for key in sorted({key for row in action["lines"] for key in row["sources"]})]
     rows = fe.evidence(g, post_store.all_roots(post_store.read_roots(hub)), members)

@@ -254,15 +254,15 @@ class Pilot:
             state.mark_handled_history(scans)
 
     def _candidate_items(self, cat):
-        import feed_events
+        import event_list
         import obsidian_frontend as ob
 
         items = self._items(excerpts=True)
         if not items:
             return []
         config = read_json(layout.at(self.hub, ob.CONFIG), {})
-        feed_events.settings(config)  # フィード停止中も設定の型を検査する
-        hours = config.get("feed", {}).get("backfill_hours", feed_events.DEFAULTS["backfill_hours"])
+        event_list.settings(config)  # 出来事一覧停止中も設定の型を検査する
+        hours = config.get("events", {}).get("backfill_hours", event_list.DEFAULTS["backfill_hours"])
         horizon = self.now.timestamp() - hours * 3600
         prior = cat["revisions"]
         initial = []
@@ -294,14 +294,14 @@ class Pilot:
         def priority(item):
             deadline = item.get("due_at", "")[:10]
             return (not (deadline and deadline <= due), item.get("assignee") != "self",
-                    not item.get("needs_reply"), deadline or "9999", feed_events.item_time(item), item["identity"])
+                    not item.get("needs_reply"), deadline or "9999", event_list.item_time(item), item["identity"])
 
         pending = [item for item in items if candidates.source_key(item) not in ignored
                    and item["status"].strip().lower() not in candidates.CLOSED]
         pending.sort(key=priority)
         # 高優先の投稿が続いても、待ちが最も長い投稿の枠を残す。
         if len(pending) > candidates.MAX_PROPOSALS:
-            oldest = min(pending, key=feed_events.item_time)
+            oldest = min(pending, key=event_list.item_time)
             if oldest not in pending[:candidates.MAX_PROPOSALS]:
                 pending.insert(candidates.MAX_PROPOSALS - 1, pending.pop(pending.index(oldest)))
         return pending
@@ -476,7 +476,7 @@ class Pilot:
                 self._apply_preferences(row)
         # 会話に1件追加されても、確認済みの過去の投稿すべてを再起案しない。
         reviewed = {ref: current[ref]["scan_revision"] for ref in revision}
-        # 返信の採用はフィード・Discovery と同じ排他で確定する。
+        # 返信の採用は出来事一覧・Discovery と同じ排他で確定する。
         with posts.reply_lock(self.hub):
             return self._accept_candidates(checked, current, before, reviewed, data)
 

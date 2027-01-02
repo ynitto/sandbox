@@ -704,11 +704,15 @@ class DiscoveryTests(unittest.TestCase):
             self.assertTrue(collectors["posts"][key])
 
     def test_post_hash_compatibility(self):
-        for suffix in ("assigned", "due_soon", "unanswered", "feed"):
+        for suffix in ("assigned", "due_soon", "unanswered", "events"):
             old = {"identity_key": "teams:general:m1", "kind": "info_" + suffix}
             new = dict(old, kind="post_" + suffix)
             self.assertEqual(discovery.item_signal_id(new), discovery.item_signal_id(old))
             self.assertEqual(discovery.signal_id(self.goal, new["kind"]), discovery.signal_id(self.goal, old["kind"]))
+        old = {"identity_key": "teams:general:m1", "kind": "post_feed"}
+        new = dict(old, kind="post_event")
+        self.assertEqual(discovery.item_signal_id(new), discovery.item_signal_id(old))
+        self.assertEqual(discovery.signal_id(self.goal, new["kind"]), discovery.signal_id(self.goal, old["kind"]))
 
     def test_posts_signal_survives_moving_the_file(self):
         root = (self.root / "inbox").resolve()

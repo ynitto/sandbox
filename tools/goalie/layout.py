@@ -1,6 +1,6 @@
 """ハブの .goalie/ の置き場所を 1 つの表で引く。
 
-.goalie/ の直下に平置きしていた Obsidian・取り込み・フィード・起動まわりのファイルを、書き手と役割で 4 つに分ける。
+.goalie/ の直下に平置きしていた Obsidian・取り込み・出来事一覧・起動まわりのファイルを、書き手と役割で 4 つに分ける。
 
   config/  人とウィザードが書く設定。goalie は読むだけ
   ledger/  goalie だけが書く状態（再開に要る）
@@ -34,22 +34,22 @@ PLACES = {
     # 設定（人とウィザードが書く）
     "obsidian.json": "config",
     # 状態（goalie だけが書く）
-    "feed-events.json": "ledger",
-    "feed-recurrence.json": "ledger",
-    "feed-triage.json": "ledger",
-    "feed-cards.json": "ledger",       # 「今日」に出す判断カードの控え（feed_cards.py）
+    "events.json": "ledger",
+    "event-recurrence.json": "ledger",
+    "event-triage.json": "ledger",
+    "event-cards.json": "ledger",       # 「今日」に出す判断カードの控え（event_cards.py）
     "knowledge-digest.json": "ledger",   # ナレッジのまとめの処理済み（knowledge_digest.py）
     "knowledge-pages.json": "ledger",    # 再編したページの正本と、読み終えた投稿（knowledge_pages.py）
     "knowledge-curate.json": "ledger",   # ナレッジの整理の処理済み・提案・警告（knowledge_curate.py）
     "derivative-inventory.json": "ledger",  # 派生物の出典ID棚卸しの状態（derivatives.py）
     "derivative-restricted": "ledger",  # 厳格化の逆引きの受け口（イベントごとのファイル。ロック競合でも失わない）
-    "feed": "ledger",                  # フィードノートの予約（feed/<sha>.json）
+    "events": "ledger",                  # 一覧ノートの予約（events/<sha>.json）
     "schedule.json": "ledger",
     "batch.json": "ledger",
     "today-pilot": "ledger",
     # 受け口（外から入り、処理したら消す）
     "vault-decisions": "queue",
-    "feed-inbox": "queue",
+    "event-inbox": "queue",
     "card-choices": "queue",             # 「今日」で押した判断カードの答え（1 回答 1 ファイル）
     "tool-directives.jsonl": "ledger",   # ツール指示の実績の正本（診断ログではない）
     "learning.jsonl": "ledger",          # トリアージの学習台帳（learning.py）
@@ -131,7 +131,7 @@ def rel(root: Path, name: str) -> Path:
 # 3. 新しい場所へ移すときは最後に layout.json を書き、台帳を消す。戻すときは layout.json を先に消す。
 # 途中で止まったら（強制終了など）、台帳を見て再開するか元に戻す。両方にある・中身が違うときは上書きしない。
 
-LOCKS = ("learning.jsonl.lock", ".obsidian.lock", "feed-triage.lock", "batch.lock", "update.lock", "cycle.lock", "lock",
+LOCKS = ("learning.jsonl.lock", ".obsidian.lock", "event-triage.lock", "batch.lock", "update.lock", "cycle.lock", "lock",
          "derivative-inventory.lock")
 
 
