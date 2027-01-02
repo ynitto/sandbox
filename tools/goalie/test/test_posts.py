@@ -2410,7 +2410,7 @@ body
         self.assertEqual(shared(), {"source", "kind", "place", "section"})
         self.assertEqual({row["external_id"] for row in posts.model_items(self.hub)},
                          {"source", "kind", "place", "section"})
-        self.assertIn("種類が会議の投稿は共有可", posts.sources_line(posts.read_config(self.hub)))
+        self.assertIn("共有可: meeting", posts.sources_line(posts.read_config(self.hub)))
         # kinds は取得元の登録の代わりにならない。
         configure(self.hub, [self.public], [self.private], sources={})
         self.assertEqual(shared(), set())
@@ -2420,11 +2420,70 @@ body
         self._set_kinds({"meeting": "private"})
         self.assertEqual(shared(fresh=False), {"source"})
 
-    def release(self, *args):
+    def release(self, *args, target=("--release-meetings",)):
         out = io.StringIO()
         with redirect_stdout(out), redirect_stderr(out):
-            code = posts.main(["check", "--dir", str(self.hub), "--release-meetings", *args])
+            code = posts.main(["check", "--dir", str(self.hub), *target, *args])
         return code, out.getvalue()
+
+    def test_unknown_kinds_are_shared_only_when_registered(self):
+        at = "2026-12-19T09:00:00+09:00"
+        header = "---\nschema_version: 1\nsource: teams\nscope: general\nvisibility: public\n"
+        post_file(self.public, "board.md", id="board", kind="White_Board")
+        post_file(self.public, "memo.md", id="memo", kind="memo")
+        post_file(self.private, "private.md", id="private", kind="white-board")
+        # 重ねた種類は、1 つでも共有可でなければ非共有（順番によらない）。
+        for name, kinds in {"bm": ("white-board", "memo"), "mb": ("memo", "white-board"),
+                            "bg": ("white-board", "meeting"), "gb": ("meeting", "white-board"),
+                            "bd": ("white-board", "dm")}.items():
+            self.write(self.public, f"{name}.md", header + f"kind: {kinds[0]}\nKind: {kinds[1]}\nid: {name}\n"
+                       f"posted_at: {at}\nauthor: a\n---\n本文\n")
+            self.write(self.public, f"{name}-post.md", header + f"kind: {kinds[0]}\ncount: 1\n---\n\n## a\n"
+                       f"kind: {kinds[1]}\nid: {name}-post\nposted_at: {at}\nauthor: a\n\n本文\n")
+        ledger = self.hub / ".goalie/discovery/intake-versions.json"
+
+        def shared(kinds):
+            self._set_kinds(kinds)
+            ledger.unlink(missing_ok=True)
+            return {key for key, value in self._visibilities().items() if value == "public"}
+
+        self.assertEqual(shared({}), set())
+        self.assertTrue(any("posts.kinds" in w["reason"] for w in self.load()[1] if w["identity"].endswith(":memo")))
+        self.assertEqual(shared({"white-board": "public"}), {"board"})
+        self.assertEqual(shared({"white-board": "public", "memo": "private"}), {"board"})
+        self.assertEqual(shared({"meeting": "public"}), set())
+        self.assertEqual(shared({"white-board": "public", "memo": "public", "meeting": "public"}),
+                         {"board", "memo", "bm", "mb", "bg", "gb", "bm-post", "mb-post", "bg-post", "gb-post"})
+        self.assertEqual(self._visibilities()["private"], "private")
+
+    def test_release_source_returns_other_recorded_posts_after_confirmation(self):
+        moved = post_file(self.private, "moved.md", id="moved")
+        other = post_file(self.private, "other.md", id="other", scope="別")
+        post_file(self.private, "keep.md", id="keep")
+        post_file(self.private, "keep2.md", id="keep2", scope="別")
+        post_file(self.public, "board.md", id="board", kind="whiteboard")
+        post_file(self.public, "wiki.md", id="wiki", source="wiki")
+        post_file(self.public, "dm.md", id="dm", kind="dm")
+        self.load()
+        for file in (moved, other):
+            file.rename(self.public / file.name)
+        self._set_kinds({"whiteboard": "public"})
+        self.assertNotIn("public", self._visibilities().values())
+        self.assertIn("戻せる会議の投稿: 0 件", self.release()[1])
+        target = ("--release-source", "Teams", "--release-scope", "general")
+        code, output = self.release(target=target)
+        self.assertEqual(code, 0, output)
+        self.assertIn("戻せる投稿: 2 件", output)
+        for name in ("other.md", "wiki.md", "dm.md", "keep.md"):
+            self.assertNotIn(name, output)
+        token = output.split("確認番号: ")[1].splitlines()[0]
+        # 確認番号は対象の指定にも固定する。
+        self.assertEqual(self.release("--confirm-release", token, target=target[:2])[0], 1)
+        self.assertEqual(self.release("--confirm-release", token, target=target)[0], 0)
+        self.assertEqual({key for key, value in self._visibilities().items() if value == "public"}, {"moved", "board"})
+        for bad in (("--release-scope", "general"), ("--release-meetings", "--release-source", "teams"), ()):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                self.release("--confirm-release", token, target=bad)
 
     def _visibilities(self):
         return {row["external_id"]: row["visibility"] for row in self.load()[0]}
@@ -2496,13 +2555,14 @@ body
         self.assertEqual(self._visibilities(), {"kind": "private"})
 
     def test_invalid_kinds_are_rejected_and_old_settings_do_not_widen(self):
-        for kinds in ({"dm": "public"}, {"meeting": "maybe"}, {"mail": "public"}, ["meeting"], {"meeting": ["public"]}):
+        for kinds in ({"dm": "public"}, {"DM": "private"}, {"meeting-chat": "public"}, {"meeting": "maybe"}, {"mail": "public"},
+                      {"会議": "public"}, {" ": "public"}, {"a\nb": "public"}, ["meeting"], {"meeting": ["public"]}):
             with self.subTest(kinds=kinds):
                 self._set_kinds(kinds)
                 with self.assertRaisesRegex(ValueError, "posts.kinds"):
                     self.load()
         merged = posts.config_block({"posts": {"kinds": {"meeting": "public"}}, "intake": {}})
-        self.assertFalse(posts.read_sources(merged).meeting)
+        self.assertFalse(posts.read_sources(merged).kinds)
         self.assertNotEqual(posts._cache_stamp(posts.read_sources({"kinds": {"meeting": "public"}})),
                             posts._cache_stamp(posts.read_sources({})))
 

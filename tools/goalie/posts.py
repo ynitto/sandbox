@@ -15,7 +15,7 @@ sources はソースごとの共有の上限。未登録のソースは非共有
 ファイルの frontmatter（必須）: schema_version・source・scope。
 visibility（public か private）は任意。省略時は置き場所に従い、共有には取得元の public 登録も必要。
 任意: title・thread_id（ファイル単位の所属）・channel・updated_at（版の日時の既定値）・count（属性行の複数投稿では必須、明示された JSON の投稿境界では任意）・
-kind（投稿の種類。投稿の属性でも書け、無ければファイルから継ぐ）。kind が DM、共有可にしていない会議、または未知の
+kind（投稿の種類。投稿の属性でも書け、無ければファイルから継ぐ）。kind が DM か、kinds で共有可にしていない会議・未知の
 種類なら、取得元・visibility・posts.sources にかかわらず常に非共有（共有の置き場にあれば読まずに警告する）。
 既知の共有 kind（channel・mail など）と kind: chat・group-chat は種類だけで非共有にせず、置き場所・
 visibility・取得元の上限に従う。kind の無いファイルは従来どおり。kind は共有化の根拠にしない。
@@ -89,7 +89,8 @@ FILE_OPTIONAL_KEYS = ("title", "thread_id", "channel", "updated_at", "count", "k
 # goalie.json の posts で読むキー。これ以外（旧設定の archive_shared・teams・wiki など）は読まない。
 CONFIG_KEYS = frozenset({"public", "private", "sources", "kinds", "me", "allow_private_copilot"})
 # 投稿の種類（kind）。KINDS は共有の上限に従う既知の種類。DM・会議は既知の集合に
-# 入れず private_class で見分ける（DM は常に非共有、会議は posts.kinds で共有可にできる）。未知の値は安全側で非共有として扱う。kind は共有化しない。
+# 入れず private_class で見分ける（DM は常に非共有）。未知の値は安全側で非共有として扱う。会議と未知の値は
+# posts.kinds で共有可にできる。kind は共有化しない。
 KINDS = frozenset({"channel", "mail", "email", "thread", "post", "announcement", "task", "ticket", "document",
                    "chat", "group-chat", "groupchat", "チャット", "グループチャット"})
 UNRESOLVED_IDS = {"未確定", "id未確定", "unresolved", "undetermined", "unknown", "tbd", "?"}
@@ -135,9 +136,9 @@ FIXED_PRIVATE_PLACES = frozenset({"chat", "chats", "dm"})
 
 
 class Ceilings(dict):
-    """取得元ごとの共有の上限（read_sources の結果）。meeting は posts.kinds で会議を共有可にしたか。"""
+    """取得元ごとの共有の上限（read_sources の結果）。kinds は posts.kinds で共有可にした種類。"""
 
-    meeting = False
+    kinds = frozenset()
 
 
 def _source_name(source: str) -> str:
@@ -182,7 +183,7 @@ def forced_private(source: str, *places: str, sources: dict[str, str] | None = N
     parts = {part for place in places for part in str(place or "").casefold().replace("\\", "/").split("/")}
     if FIXED_PRIVATE_PLACES & parts:
         return FIXED_REASON
-    if name == "teams" and MEETING_WORDS & parts and not getattr(sources, "meeting", False):
+    if name == "teams" and MEETING_WORDS & parts and "meeting" not in getattr(sources, "kinds", ()):
         return f"Teams の会議。{MEETING_HINT}"
     return ""
 
@@ -193,27 +194,30 @@ def kind_name(kind: str) -> str:
 
 def kind_state(kind: str, sources: dict[str, str] | None = None) -> str:
     """投稿の種類（kind）の扱い。"" は記載なし、known は既知、private は DM（常に非共有）、meeting は共有可に
-    していない会議（非共有）、unknown は未知の値（安全側で非共有として扱う）。posts.kinds で共有可にした会議は
-    known。kind は共有化の根拠にしない。"""
-    if not str(kind or "").strip():
-        return ""
-    # 種類の明示と公開範囲は別。既知の chat は取得元・配置・visibility の判定に委ねる。
-    if kind_name(kind) in KINDS:
-        return "known"
-    group = private_class(kind)
-    if group == "fixed":
-        return "private"
-    if group == "meeting":
-        return "known" if getattr(sources, "meeting", False) else "meeting"
-    return "unknown"
+    していない会議（非共有）、unknown は未知の値（安全側で非共有として扱う）。posts.kinds で共有可にした会議・
+    未知の種類は known。複数の種類（merged_kind）なら最も厳しい扱い。kind は共有化の根拠にしない。"""
+    shared = getattr(sources, "kinds", frozenset())
+
+    def state(text):
+        # 種類の明示と公開範囲は別。既知の chat は取得元・配置・visibility の判定に委ねる。
+        if kind_name(text) in KINDS:
+            return "known"
+        group = private_class(text)
+        if group == "fixed":
+            return "private"
+        if group == "meeting":
+            return "known" if "meeting" in shared else "meeting"
+        return "known" if kind_name(text) in shared else "unknown"
+
+    found = {state(text) for text in str(kind or "").splitlines() if text.strip()}
+    return next((name for name in ("private", "meeting", "unknown", "known") if name in found), "")
 
 
 FIXED_REASON = "Teams のチャット・DM"
 MEETING_HINT = "共有するには goalie.json の posts.kinds で meeting を public にします"
 KIND_REASONS = {"private": "種類がチャット・DM", "meeting": f"種類が会議。{MEETING_HINT}",
-                "unknown": "未知の種類（kind）のため安全側で非共有"}
-# 設定を見ずに重ねる順。会議は設定で共有になりうるので、未知の種類より緩い側に置く（未知を隠さない）。
-_KIND_STRICTNESS = {"private": 4, "unknown": 3, "meeting": 2, "known": 1}
+                "unknown": "未知の種類（kind）のため安全側で非共有。共有するには goalie.json の posts.kinds に"
+                           "その種類を public で登録します"}
 
 
 def _strictness(value) -> int:
@@ -231,26 +235,27 @@ def strictest(*values) -> str:
     return best
 
 
-def strictest_kind(*values) -> str:
-    """kind の宣言のうち最も厳しい値（非共有固定 ＞ 未知 ＞ 会議 ＞ 既知。同じ強さなら先の値、無ければ ""）。"""
-    best = ""
+def merged_kind(*values) -> str:
+    """重ねて書かれた kind の宣言を、違う種類をすべて残して改行でつなぐ（無ければ ""）。
+
+    どの種類を共有にしてよいかは設定で変わるので、設定を見ない段階では 1 つに絞らない。kind_state が全部を見て、
+    最も厳しい扱いにする。"""
+    found = {}
     for value in values:
-        text = str(value or "").strip()
-        if not text:
-            continue
-        if not best or _KIND_STRICTNESS[kind_state(text)] > _KIND_STRICTNESS[kind_state(best)]:
-            best = text
-    return best
+        for text in str(value or "").splitlines():
+            if text.strip():
+                found.setdefault(kind_name(text), text.strip())
+    return "\n".join(found.values())
 
 
 def _put(fields: dict, name: str, value: str, *, first: bool = False) -> None:
-    """属性を 1 つ貯める。visibility・kind は同じ名前で重ねても厳しい方を残し、それ以外は first なら先、
+    """属性を 1 つ貯める。visibility・kind は同じ名前で重ねても厳しい扱いになるよう残し、それ以外は first なら先、
     でなければ後の値を使う。"""
     key = _key(name)
     if key == "visibility":
         fields[name] = strictest(fields.get(name, ""), value) or value
     elif key == "kind":
-        fields[name] = strictest_kind(fields.get(name, ""), value) or value
+        fields[name] = merged_kind(fields.get(name, ""), value) or value
     elif first:
         fields.setdefault(name, value)
     else:
@@ -373,8 +378,9 @@ def config_block(data: dict, *, migrate=False) -> dict:
         merged["sources"] = {k: "public" if a.get(k) == b.get(k) == "public" else "private"
                              for k in dict.fromkeys([*a, *b])}
     if "kinds" in old or "kinds" in current:
-        both = read_kinds(current).get("meeting") == read_kinds(old).get("meeting") == "public"
-        merged["kinds"] = {"meeting": "public" if both else "private"}
+        a, b = read_kinds(current), read_kinds(old)
+        merged["kinds"] = {k: "public" if a.get(k) == b.get(k) == "public" else "private"
+                           for k in dict.fromkeys([*a, *b])}
     flag = "allow_private_copilot"
     if flag in current or flag in old:   # 明示した側だけで止める。未設定は明示 false にしない
         merged[flag] = all(block[flag] is True for block in (current, old) if flag in block)
@@ -404,13 +410,26 @@ def read_roots(hub: Path, *, migrate=False) -> dict[str, list[Path]] | None:
 
 
 def read_kinds(block: dict) -> dict[str, str]:
-    """種類ごとの共有の上限（posts.kinds: {"meeting": "public"}）。書けるのは会議だけで、省略時は非共有。"""
+    """種類ごとの共有の上限（posts.kinds: {"meeting": "public", "whiteboard": "public"}）。省略した種類は非共有。
+
+    書けるのは会議（meeting）と、goalie が知らない種類。DM などは共有にできず、既知の種類は取得元の上限に従うので拒否する。"""
     kinds = block.get("kinds", {})
     if not isinstance(kinds, dict) or any(value not in VISIBILITIES for value in kinds.values()):
-        raise ValueError("goalie.json の posts.kinds は {\"meeting\": \"public\" か \"private\"} にしてください")
-    if kinds.keys() - {"meeting"}:
-        raise ValueError("goalie.json の posts.kinds で指定できる種類は meeting だけです（DM は非共有に固定されています）")
-    return dict(kinds)
+        raise ValueError("goalie.json の posts.kinds は {\"種類の名前\": \"public\" か \"private\"} にしてください")
+    out = {}
+    for name, ceiling in kinds.items():
+        key = kind_name(name)
+        if not key or len(key.splitlines()) != 1:
+            raise ValueError("goalie.json の posts.kinds に空か複数行の名前があります")
+        if key in KINDS:
+            raise ValueError(f"goalie.json の posts.kinds: {name} は既知の種類です（posts.sources の登録に従うので不要です）")
+        group = private_class(name)
+        if group == "fixed":
+            raise ValueError(f"goalie.json の posts.kinds: {name} は非共有に固定されています")
+        if group == "meeting" and key != "meeting":
+            raise ValueError(f"goalie.json の posts.kinds: {name} は meeting と書いてください（会議の種類をまとめて扱います）")
+        out[key] = "private" if out.get(key) == "private" else ceiling
+    return out
 
 
 def read_sources(block: dict) -> Ceilings:
@@ -422,7 +441,7 @@ def read_sources(block: dict) -> Ceilings:
     if not isinstance(sources, dict):
         raise ValueError("goalie.json の posts.sources は {\"ソース名\": \"public\" か \"private\"} にしてください")
     ceilings = Ceilings()
-    ceilings.meeting = read_kinds(block).get("meeting") == "public"
+    ceilings.kinds = frozenset(name for name, value in read_kinds(block).items() if value == "public")
     for name, ceiling in sources.items():
         if not isinstance(name, str) or not name.strip() or ceiling not in VISIBILITIES:
             raise ValueError("goalie.json の posts.sources の値は public か private にしてください")
@@ -470,8 +489,8 @@ def sources_line(block, *, doctor: bool = False) -> str:
                 "goalie system setup の「Teams・メールの読み込み」で共有区分を直してください")
     ceilings = read_sources(block)
     registered = "、".join(f"{key}={'共有可' if value == 'public' else '非共有'}" for key, value in ceilings.items())
-    meeting = "共有可" if ceilings.meeting else "非共有"
-    return registered + f"（未登録は非共有、チャット・DM は非共有固定、種類が会議の投稿は{meeting}）"
+    kinds = "・".join(sorted(ceilings.kinds)) or "なし"
+    return registered + f"（未登録は非共有、チャット・DM は非共有固定、会議と未知の種類のうち共有可: {kinds}）"
 
 
 def all_roots(places: dict[str, list[Path]] | None) -> list[Path]:
@@ -601,7 +620,7 @@ def _normalize(fields: dict) -> dict:
             if picked := strictest(out.get(key, ""), value):
                 out[key] = "private" if picked.lower() == "private" else picked
         elif key == "kind":
-            if picked := strictest_kind(out.get(key, ""), value):
+            if picked := merged_kind(out.get(key, ""), value):
                 out[key] = picked
         elif key not in out and str(value).strip():
             out[key] = str(value).strip()
@@ -1293,7 +1312,7 @@ def declared_private(meta: dict, post: dict, folder: str, sources: dict[str, str
     if reason := forced_private(meta.get("source", ""), channel, meta.get("scope", ""), folder, sources=sources):
         return MISROUTED.format(reason)
     # 投稿の種類はファイルの kind を継ぎ、両方あれば厳しい方。共有化には使わない。
-    kind = kind_state(strictest_kind(post.get("kind", ""), meta.get("kind", "")), sources)
+    kind = kind_state(merged_kind(post.get("kind", ""), meta.get("kind", "")), sources)
     if kind in KIND_REASONS:
         return MISROUTED.format(KIND_REASONS[kind])
     return ""
@@ -1579,7 +1598,7 @@ def connect_cache(path: Path):
 
 def _cache_stamp(sources):
     return _hash(json.dumps([_hash(Path(__file__).read_text(encoding="utf-8")), sorted(sources.items()),
-                             getattr(sources, "meeting", False)]))
+                             sorted(getattr(sources, "kinds", ()))]))
 
 
 class _Cache:
@@ -2466,17 +2485,25 @@ def reconcile_versions(hub: Path, source: str, scope: str | None = None, confirm
 
 def _without_meetings(sources: Ceilings) -> Ceilings:
     """会議の共有設定だけを外した上限。今の設定で共有になる投稿のうち、会議の設定によるものを見分けるために使う。"""
-    return Ceilings({name: value for name, value in sources.items() if private_class(name) != "meeting"})
+    strict = Ceilings({name: value for name, value in sources.items() if private_class(name) != "meeting"})
+    strict.kinds = sources.kinds - {"meeting"}
+    return strict
 
 
-def release_meetings(hub: Path, confirm: str | None = None) -> int:
-    """会議を共有にする設定の前に非共有と記録された会議の投稿を、人が確認した場合だけ共有に戻す。
+def release_posts(hub: Path, confirm: str | None = None, *, source: str | None = None, scope: str | None = None) -> int:
+    """以前に非共有と記録された投稿を、人が確認した場合だけ共有に戻す。
 
-    候補は、今の集約と設定では共有になり、会議の設定を外すと共有にならず、版か印の台帳にだけ非共有の記録が残る投稿。
+    候補は、今の集約と設定では共有になり、版か印の台帳にだけ非共有の記録が残る投稿。source（と scope）を指定すると
+    その取得元の投稿、省略すると会議の投稿（会議の設定を外すと共有にならないもの）に絞る。
     今も非共有の写し・宣言がある投稿と、読み取りに異常がある取得範囲は戻さない。作成済みの出来事・提案は変えない。"""
     import posts_mark
     import runner
     hub = Path(hub)
+    if source is not None:
+        source = _source_name(source)
+        if not source:
+            raise ValueError("共有に戻す source を指定してください")
+    label = "会議の" if source is None else ""
     path = _scope_ledger_path(hub)
     _check_scope_path(path)
     with posts_mark.LedgerLock(hub), runner.result_export_lock(path.with_suffix(".lock"), blocking=True):
@@ -2495,39 +2522,47 @@ def release_meetings(hub: Path, confirm: str | None = None) -> int:
         seen, held, file_scopes = {}, {}, {}
         # 控えではなく、今ある集約を直接走査する。
         items, warnings = read_places(places, seen_scopes=seen, held=held, sources=sources, file_scopes=file_scopes)
-        strict, _ = read_places(places, sources=_without_meetings(sources))
-        closed = {item["identity"] for item in strict if item["visibility"] == "public"}
+        if source is None:
+            strict, _ = read_places(places, sources=_without_meetings(sources))
+            closed = {item["identity"] for item in strict if item["visibility"] == "public"}
+
+        def wanted(item):
+            if source is None:
+                return item["identity"] not in closed
+            return _source_name(item["source"]) == source and scope in (None, item["scope"])
+
         # ID まで分かった誤配置は held で除外済み。ほかの投稿は止めない。
         warnings = [w for w in warnings if not (w["kind"] == "misplaced" and w["identity"])]
         versions = ledger["versions"]
-        meetings, problems, blocked = [], {}, 0
+        targets, problems, blocked = [], {}, 0
         for item in items:
-            if item["visibility"] == "public" and not item["deleted"] and item["identity"] not in closed:
-                meetings.append(item)
+            if item["visibility"] == "public" and not item["deleted"] and wanted(item):
+                targets.append(item)
         blockers = {}
-        for source in sorted({item["source"] for item in meetings}):
-            ids, scopes, unknown, found = _reconcile_blockers(source, None, ledger, seen, held, warnings, file_scopes)
+        for name in sorted({_source_name(item["source"]) for item in targets}):
+            ids, scopes, unknown, found = _reconcile_blockers(name, scope, ledger, seen, held, warnings, file_scopes)
             problems.update({(w["kind"], w["path"], w["reason"]): w for w in found})
             if unknown:
                 _print_reconcile_problems(list(problems.values()), ids, scopes, True)
                 return 1
-            blockers[source] = ids, scopes
+            blockers[name] = ids, scopes
         candidates, files = {}, Counter()
-        for item in meetings:
+        for item in targets:
             key = item["identity"]
             prior, mark = versions.get(key), marks["marks"].get(key)
             recorded = isinstance(prior, dict) and prior.get("visibility") == "private"
             marked = isinstance(mark, dict) and mark.get("visibility") == "private"
             if not recorded and not marked:
                 continue
-            ids, scopes = blockers[item["source"]]
+            name = _source_name(item["source"])
+            ids, scopes = blockers[name]
             rank = [_moment(item["observed_at"]).timestamp(), item["deleted"]]
             # 競合・古い版は先に再受理で解消する。版の記録が無いもの（誤配置で読まなかった分）は新しく受理される。
             readable = not recorded or prior == {"visibility": "private"} or (
                 _valid_rank(prior.get("rank")) and _valid_reaccepted_rank(prior)
                 and (rank > prior["rank"] or (rank == _accepted_rank(prior)
                                               and prior.get("hash") == item["content_hash"])))
-            if key in ids or (item["source"], item["scope"]) in scopes or not readable:
+            if key in ids or (name, item["scope"]) in scopes or not readable:
                 blocked += 1
                 continue
             candidates[key] = {"rank": rank, "hash": item["content_hash"], "path": item["path"],
@@ -2536,19 +2571,19 @@ def release_meetings(hub: Path, confirm: str | None = None) -> int:
         if problems:
             _print_reconcile_problems(list(problems.values()), set().union(*(b[0] for b in blockers.values())),
                                       set().union(*(b[1] for b in blockers.values())), False)
-        token = _hash(json.dumps([str(hub.resolve()), "release-meetings", block, candidates],
+        token = _hash(json.dumps([str(hub.resolve()), "release", source, scope, block, candidates],
                                  ensure_ascii=False, sort_keys=True))
-        print(f"共有に戻せる会議の投稿: {len(candidates)} 件 / 競合・読み取りの異常で保留: {blocked} 件")
+        print(f"共有に戻せる{label}投稿: {len(candidates)} 件 / 競合・読み取りの異常で保留: {blocked} 件")
         if not confirm:
             for name, count in sorted(files.items()):
                 print(f"  {name}: {count} 件")
             if candidates:
-                print("以前に別の理由で非共有にした会議が含まれることがあります。上のファイルを確かめてください。")
+                print("以前に意図して非共有にした投稿が含まれることがあります。上のファイルを確かめてください。")
                 print(f"確認番号: {token}")
                 print("共有してよければ、取得・集約・goalie の定期処理を停止してから"
                       " --confirm-release に確認番号を指定してください。")
-            elif not meetings:
-                print("今の設定で共有になる会議の投稿はありません。posts.sources と posts.kinds を確認してください。")
+            elif not targets:
+                print(f"今の設定で共有になる{label}投稿はありません。posts.sources と posts.kinds を確認してください。")
             return int(bool(blocked))
         if confirm != token or not candidates:
             raise ValueError("確認番号が一致しないか対象が変わりました。再度確認してください")
@@ -2567,6 +2602,7 @@ def release_meetings(hub: Path, confirm: str | None = None) -> int:
             elif row["version"]:
                 versions[key] = dict(row["version"], visibility="public")
         audit.append({"at": dt.datetime.now(dt.timezone.utc).isoformat(), "digest": token,
+                      "source": source, "scope": scope,
                       "identities": sorted(candidates)})
         _atomic_write(path, json.dumps(ledger, ensure_ascii=False).encode())
     print(f"共有に戻しました: {len(candidates)} 件。次の読み込みから共有として扱います。"
@@ -3250,19 +3286,25 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--confirm-reconcile", help="再受理候補の確認番号を指定して適用する")
     check.add_argument("--release-meetings", action="store_true",
                        help="会議を共有にする設定の前に非共有と記録した会議の投稿を、共有に戻す候補を確認する（既定は確認のみ）")
-    check.add_argument("--confirm-release", help="共有に戻す候補の確認番号を指定して適用する（--release-meetings と併用）")
+    check.add_argument("--release-source", help="指定した取得元の、以前に非共有と記録した投稿を共有に戻す候補を確認する（既定は確認のみ）")
+    check.add_argument("--release-scope", help="共有に戻す候補を指定 scope に限定する（--release-source と併用）")
+    check.add_argument("--confirm-release", help="共有に戻す候補の確認番号を指定して適用する")
     for command in (listing, check):
         command.add_argument("--dir", required=True, help="ハブのフォルダ")
     args = parser.parse_args(argv)
     try:
-        if args.command == "check" and (args.release_meetings or args.confirm_release is not None):
-            if not args.release_meetings:
-                parser.error("--release-meetings が必要です")
+        if args.command == "check" and (args.release_meetings or args.release_source is not None
+                                        or args.release_scope is not None or args.confirm_release is not None):
+            if args.release_meetings == (args.release_source is not None):
+                parser.error("--release-meetings か --release-source のどちらか一方を指定してください")
+            if args.release_scope is not None and args.release_source is None:
+                parser.error("--release-scope は --release-source と一緒に指定してください")
             if (args.refresh_cache or args.summary or args.reconcile_source is not None
                     or args.reconcile_scope is not None or args.confirm_reconcile is not None
                     or args.reconcile_older or args.reconcile_deletion):
-                parser.error("--release-meetings は再受理・--summary・--refresh-cache と併用できません")
-            return release_meetings(Path(args.dir), args.confirm_release)
+                parser.error("共有に戻す操作は再受理・--summary・--refresh-cache と併用できません")
+            return release_posts(Path(args.dir), args.confirm_release, source=args.release_source,
+                                 scope=args.release_scope)
         if args.command == "check" and (args.reconcile_source is not None or args.reconcile_scope is not None
                                         or args.confirm_reconcile is not None or args.reconcile_older or args.reconcile_deletion):
             if args.refresh_cache:

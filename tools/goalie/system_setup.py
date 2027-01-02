@@ -2507,7 +2507,7 @@ class Wizard:
             self.note("集約マークダウン: フィード・「今日」・印付けが、共有と非共有の置き場所の集約マークダウンを読みます"
                       "（書き換えません）。非共有の投稿は posts.allow_private_copilot が true のときだけ Copilot に渡します。")
             self.note("共有として扱うのは posts.sources に public で登録したソースだけです（未登録は非共有。"
-                      "チャット・DM は登録にかかわらず非共有。会議の種類は posts.kinds の meeting を public にしたときだけ共有）。")
+                      "チャット・DM は登録にかかわらず非共有。会議と未知の種類は posts.kinds に public で登録したときだけ共有）。")
         if private:
             self.note("非共有投稿の本文は出来事ノートに、題名・パスはハブの索引や収穫結果に残ります。"
                       "本人専用の Vault とハブを使い、Git の送信先や同期先のアクセス権を確認してください。")
