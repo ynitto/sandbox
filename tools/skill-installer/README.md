@@ -63,13 +63,13 @@ python install_external.py --audit-skills --agent kiro --only custom
 python install_external.py --audit-skills --agent copilot --skip custom
 ```
 
-Copilot / Kiro の手動配置分も含め、各スキル直下の `SKILL.md` を frontmatter やコードブロックも含めて行単位で点検する。ファイルの変更、コマンド実行、通信は行わず、シンボリックリンクはたどらない。
+Copilot / Kiro の手動配置分も含め、各スキル直下の `SKILL.md` を frontmatter やコードブロックも含めて行単位で点検する。`hidden-unicode` だけは `references/` などスキル内のほかの `.md` も点検する。ファイルの変更、コマンド実行、通信は行わず、シンボリックリンクはたどらない。
 
 - `install-time-exec` は導入直後の実行やダウンロードして実行するよう促す日英の指示。
 - `suspicious-source` は `surge.sh` や `/.well-known/skills/` への言及。
 - `bundled-exec` は同梱のスクリプト・実行ファイルの拡張子、隠しファイル・フォルダ、`node_modules`。名前だけを再帰的に調べ、隠しフォルダと `node_modules` は配下を調べず各1件とする。
 - `script-candidate` は、`SKILL.md` に計算・集計・合計・件数・日付の差・calculate・total・count などの語があり、かつスキル内に `scripts/` も実行ファイルも無いときの目印。スキルごとに最初の該当行1件だけを出す。`script-candidate` は、決まった計算を AI に暗算させていないか見直す目印であり、スクリプト化すべきという判定ではない。
-- `hidden-unicode` は画面に見えない Unicode タグ文字（U+E0000〜U+E007F）で指示を埋める手口の目印。国旗絵文字のタグ列（例: subdivision flag）のような正当な使用もありうる。スキルごとに最初の該当行1件だけを出し、その行の該当文字数を添える。本文は表示しない。ゼロ幅接合子やソフトハイフンなど他の不可視文字は対象にしない。
+- `hidden-unicode` は画面に見えない Unicode タグ文字（U+E0000〜U+E007F）や、表示の向きだけを入れ替えて本文と見た目を食い違わせる制御文字（U+202A〜U+202E、U+2066〜U+2069）で指示を埋める手口の目印。国旗絵文字のタグ列（例: subdivision flag）や、アラビア語・ヘブライ語を混ぜた文のような正当な使用もありうる。スキル内の `.md` 全体で最初の該当行1件だけを出し、その行の該当文字数を種類ごとに添える。本文は表示しない。ゼロ幅接合子、ソフトハイフン、向きの印（U+200E、U+200F）など他の不可視文字は対象にしない。
 
 検出箇所は分類、スキル名、相対パス、該当行番号（本文の検出時）のみを表示する。`hidden-unicode` は該当文字数も添える。`install-time-exec` / `suspicious-source` / `bundled-exec` / `hidden-unicode` が1件以上なら終了コード1、それらが無ければ0。`script-candidate` は総数の行に別枠で件数を添え、終了コードには含めない。
 
