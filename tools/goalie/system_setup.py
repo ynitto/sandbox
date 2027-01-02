@@ -469,7 +469,9 @@ def today_label(mode: str, block) -> str:
 
 def today_vault_label(block) -> str:
     """確認画面の「今日のノートを見る範囲」。未設定は本人だけとして扱い、true・未設定以外は伏せる。"""
-    value = block.get("private_vault", True) if isinstance(block, dict) else True
+    if not isinstance(block, dict):
+        return "未設定（「今日」の設定がありません）"
+    value = block.get("private_vault", True)
     return "本人だけ（非共有の問いも表示）" if value is True else "共有または不明（非共有の詳細は伏せる）"
 
 
