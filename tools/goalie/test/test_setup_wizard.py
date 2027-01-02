@@ -103,11 +103,14 @@ class SetupWizardTests(unittest.TestCase):
         wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
         with patch("builtins.input", return_value="teams=public"):
             wizard.pick_sources()
-        for answer in ("chat=public", "Teams-DM=public", "MeetingNotes=public",
+        for answer in ("chat=public", "Teams-DM=public", "meeting-chat=public",
                        "mail=other", "teams=public, teams=private"):
             with self.subTest(answer=answer), patch("builtins.input", return_value=answer), redirect_stdout(io.StringIO()):
                 wizard.pick_sources()
                 self.assertEqual(wizard.posts_changes, {"sources": {"teams": "public"}})
+        with patch("builtins.input", return_value="teams-meeting=public"):
+            wizard.pick_sources()
+        self.assertEqual(wizard.posts_changes, {"sources": {"teams-meeting": "public"}})
 
     def test_groups_and_feature_choices(self):
         self.assertEqual(len(system_setup.GROUPS), 7)
@@ -126,12 +129,14 @@ class SetupWizardTests(unittest.TestCase):
         self.converse([""], *options)   # 選び直さない再実行では登録を変えない
         data = system_setup.read_object(path)
         self.assertEqual(data["posts"]["sources"], {"teams": "public", "mail": "private"})
+        data["posts"]["kinds"] = {"meeting": "public"}   # 本人が書いた設定は再実行でも残る
         data["feed_triage"]["watch_keywords"] = ["保持"]
         path.write_text(json.dumps(data), encoding="utf-8")
         self.converse(edit("feed", "0") + edit("posts_sources", "0") + [""], *options)
         self.converse([""], *options)
         data = system_setup.read_object(path)
         self.assertEqual(data["posts"]["sources"], {})
+        self.assertEqual(data["posts"]["kinds"], {"meeting": "public"})
         self.assertIs(data["posts"]["allow_private_copilot"], True)
         self.assertIs(data["knowledge_digest"]["enabled"], True)
         self.assertIs(data["feed_triage"]["enabled"], False)
