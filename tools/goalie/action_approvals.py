@@ -1154,7 +1154,7 @@ def take(box: Path, text: "str | None") -> int:
 
 
 def _notify(hub: Path, box: Path, outbox: "Path | None", ledger: "str | None" = None) -> int:
-    """新しい承認待ち・止めた操作を、出来事一覧と同期フォルダに 1 回だけ出す。操作の内容・送信先は外へ出さない。
+    """新しい承認待ち・止めた操作を、通知ノートと同期フォルダに 1 回だけ出す。操作の内容・送信先は外へ出さない。
 
     依頼 JSON で受けた依頼だけ、呼び元のフローが元の投稿と照合できるよう、受け取った依頼をそのまま添える。"""
     requests = runner.submitted_requests(ledger, hub) if outbox else {}

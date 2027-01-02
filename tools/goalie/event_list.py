@@ -1,17 +1,16 @@
-"""新しい投稿を Obsidian の出来事一覧に「出来事ノート」として出し、人が選んだ出来事にだけ提案を下書きさせる。
+"""集約した投稿を出来事の台帳にまとめ、本人の答えを提案・見送りにつなぐ。Vault に面は作らない。
 
-毎分の `goalie vault import` から呼ぶ（設計: docs/plans/2026-12-19-goalie-feed-first-proposal-design.md の段階 1）。
+毎分の `goalie vault import` から呼ぶ（動く条件は event_switch.internal_on）。
 
-1. 出来事を出す（モデルなし）: 未完了の新着・変化した項目を 1 出来事 1 ノートにする。同じスレッドの続報は
-   同じノートにまとめる。一覧の要約には親投稿と最新の返信の冒頭（各 120 字まで）だけを機械的に抜き出し、
-   ノートの「## 投稿」にはまとめた投稿の全文を時刻順に書く（利用者の希望。上限 MAX_FULL 文字）。方向性の一言は規則で付ける。
-   読んだ後に新しい返信が来たら、最初の 1 件でだけ「読んだ」を外して一覧の上に戻す。
-2. 人が選ぶ: ノートの「提案を作る」（propose: true）か「見送る」（dismiss: true）を読む。
-3. 提案を下書きする: 押した時点の元の本文を固定してハブの受け箱に工程 proposal_draft の依頼を置く。
-   ハブの Copilot 自動実行が job next で受け取り、報告の最後の行に提案 JSON を書く。goalie が検証して
-   既存の提案キューに入れ、提案ノート・採否台帳・Teams 承認はこれまでどおりに使う。
+1. 出来事にまとめる（モデルなし）: 未完了の新着・変化した投稿を、スレッドごとに台帳の 1 件にする。
+   方向性の一言と振り分けの入力は規則で付ける。「今日」に出すカードは控え（event_cards.CARDS）に書く。
+2. 本人の答えを読む: 「今日」のカードのボタン。以前の版が作った出来事ノートのチェック
+   （propose: true・dismiss: true）も、外して付け直すごとに 1 回だけ受け付ける。ノートは書き換えない。
+3. 提案にする: カードの「進める」は表示した文で、ノートのチェックは工程 proposal_draft の依頼で下書きする。
+   goalie が検証して既存の提案キューに入れ、提案ノート・採否台帳・Teams 承認はこれまでどおりに使う。
 
 状態はハブの .goalie/events.json、再発の判定に使う事実だけを .goalie/event-recurrence.json に置く。
+面を書く経路（surfaces=True）は切り戻しの確認のためだけに残す。本番からは呼ばない。
 """
 from __future__ import annotations
 
@@ -62,7 +61,7 @@ ROUTES = ("routine", "goal", "one-shot")
 EXCERPT = 120                 # 一覧に出す冒頭の文字数（親投稿・最新の返信それぞれ）
 MAX_FULL = 20000              # ノートに書く会話の全文の上限（文字）。超えたら古い投稿からリンクだけにする
 SKIP_LABELS = ("宛先", "CC", "BCC", "添付", "重要度", "message_id")   # 抜粋に使わない見出し行（メールの頭など）
-DEFAULTS = dict(events=False, max_drafts_per_day=10, direction_days=7, backfill_hours=24 * 7, notes="needed",
+DEFAULTS = dict(max_drafts_per_day=10, direction_days=7, backfill_hours=24 * 7, notes="needed",
                 due_days=3, remind_days=1, chase_after_days=1, chase_within_days=14)
 DUE_DAYS = DEFAULTS["due_days"]
 MAX_DAYS = 365                # 日数の設定の上限
@@ -104,35 +103,14 @@ actions:
 
 # ---------------------------------------------------------------- 設定と台帳
 
-def settings(config: dict) -> dict | None:
-    """obsidian.json の events。events が true のときだけ動かす（段階 1 は既定で無効）。"""
-    raw = config.get("events", {})
-    if not isinstance(raw, dict):
-        raise ValueError("obsidian.json の events はオブジェクトで指定してください")
-    result = {**DEFAULTS, **raw}
-    if type(result["events"]) is not bool:
-        raise ValueError("events.events は true か false で指定してください")
-    if result["notes"] not in ("needed", "all"):
-        raise ValueError("events.notes は needed か all で指定してください")
-    for key, low in (("max_drafts_per_day", 0), ("direction_days", 1), ("backfill_hours", 0)):
-        if type(result[key]) is not int or result[key] < low:
-            raise ValueError(f"events.{key} は {low} 以上の整数で指定してください")
-    # 期限の何日前から「近い」とみなすか / 「自分でやる」を何日前に戻すか / 相手の約束を何日過ぎたら・何日過ぎるまで聞くか
-    for key, low in (("due_days", 0), ("remind_days", 0), ("chase_after_days", 1), ("chase_within_days", 0)):
-        if type(result[key]) is not int or not low <= result[key] <= MAX_DAYS:
-            raise ValueError(f"events.{key} は {low}〜{MAX_DAYS} の整数で指定してください")
-    if 0 < result["chase_within_days"] < result["chase_after_days"]:
-        raise ValueError("events.chase_within_days は events.chase_after_days 以上か 0（聞かない）で指定してください")
-    return result if event_switch.events_enabled(raw) else None
+def settings() -> dict:
+    """件数と日数の調整値。obsidian.json の events は廃止したので読まず、常に既定値を使う。"""
+    return dict(DEFAULTS)
 
 
-def backfill_horizon(hub: Path, now: dt.datetime) -> float:
-    """これより前の投稿は過去分として、一覧にも AI の判定にも出さない（時刻）。"""
-    raw = ob.read(layout.at(Path(hub), ob.CONFIG)).get("events")
-    hours = raw.get("backfill_hours") if isinstance(raw, dict) else None
-    if type(hours) is not int or hours < 0:
-        hours = DEFAULTS["backfill_hours"]
-    return now.timestamp() - hours * 3600
+def backfill_horizon(now: dt.datetime) -> float:
+    """これより前の投稿は過去分として、台帳にも AI の判定にも出さない（時刻）。"""
+    return now.timestamp() - settings()["backfill_hours"] * 3600
 
 
 def sha(text: str) -> str:
@@ -830,7 +808,7 @@ def create_note(base: Path, event_id: str, event: dict, members: list[dict], now
 
 def build_prompt(draft_id: str, event: dict, members: list[dict], note: str, nonce: str) -> str:
     out = [
-        "出来事一覧で利用者が選んだ出来事について、具体的な提案を 1 件だけ下書きしてください。",
+        "利用者が選んだ出来事について、具体的な提案を 1 件だけ下書きしてください。",
         "",
         f"- 出来事: {title_of(members)}",
         f"- 方向性: {event['direction'] or '（指定なし。内容から最も役に立つ次の一手を選ぶ）'}",
@@ -1209,6 +1187,14 @@ def go(hub: Path, g, roots: list[Path], event_id: str, event: dict, members: lis
     queue = g.discovery.index_dir(hub) / "proposals"
     approve = event.get("visibility") == "public" and not card.get("draft")
     try:
+        # 同じ出典・版の既存案は、カードで見せた案とは文面が異なり得る。承認は引き継がない。
+        # 却下済みの案には結び付けない（本人が今おすすめを選んだのに、却下と記録してしまうため）。
+        wanted = {m["identity"]: m["content_hash"] for m in members}
+        for existing in g.proposal_queue(hub):
+            if existing.get("status") != "rejected" and post_store.proposal_hashes(existing) == wanted and all(
+                    post_store._posts_evidence(row) for row in existing["evidence"]):
+                event["propose"]["proposal_id"] = existing["id"]
+                return f"同じ投稿の提案があります（{existing['id']}）。採否は既存の提案で確認する"
         pid = enqueue_proposal(hub, g, roots, event_id, event, members, event_cards.proposal_of(card), now)
         row, digest = g.read_sync_proposal(queue / f"{pid}.json")
         if approve and row["status"] == "pending":
@@ -1219,6 +1205,41 @@ def go(hub: Path, g, roots: list[Path], event_id: str, event: dict, members: lis
         return f"おすすめを仕事にできません（{exc}）"
     event["propose"]["proposal_id"] = pid
     return f"おすすめで進める（{pid}）" if approve else f"提案を作った（{pid}）。承認は別に確認する"
+
+
+def settled(hub: Path, proposal: dict, queue: list[dict]) -> bool:
+    """自動の提案が、本人が既に扱いを決めた投稿だけを根拠にしているか。同じ投稿の版を二重に聞かない。"""
+    wanted = post_store.proposal_hashes(proposal)
+    if not wanted or not all(wanted.values()) or not all(post_store._posts_evidence(row) for row in proposal["evidence"]):
+        return False   # 投稿以外の根拠がある・版が分からないものは、同じ件と決めつけない
+    done = {pair for row in queue if row.get("origin") == "events"
+            for pair in (post_store.proposal_hashes(row) or {}).items()}
+    state = load(hub)
+
+    def answered(ident, digest):
+        item = state["items"].get(ident, {})
+        eid = item.get("event")
+        event = state["events"].get(eid, {})
+        if event.get("self_versions", {}).get(ident) == digest:
+            return True
+        if item.get("hash") != digest:
+            return False
+        if event.get("status") == DISMISSED:
+            return True
+        # 旧台帳では、回答時のカードを同じ投稿の版から再現できたときだけ決定済みとする。
+        if event.get("card_choice") != "self" or "self_versions" in event:
+            return False
+        import event_triage
+        try:
+            judged = event_triage.load_ledger(hub)["judged"]
+        except (OSError, ValueError):
+            return False
+        pinned = pin(event, {key: {"content_hash": state["items"].get(key, {}).get("hash")}
+                             for key in event["identities"]})
+        card = (current(event, judged, eid, pinned) or {}).get("card")
+        return event.get("card_done") == event_cards.version(eid, pinned, card, event.get("visibility") or "private")
+
+    return all(pair in done or answered(*pair) for pair in wanted.items())
 
 
 def settle_answers(hub: Path, g, events: dict) -> None:
@@ -1269,6 +1290,7 @@ def take_choices(hub: Path, g, roots: list[Path], events: dict, members, scanned
             skipped.add(event_id)
             line = ""
         else:
+            event["self_versions"] = {key: scanned[key]["content_hash"] for key in event["identities"] if key in scanned}
             line = "自分でやる"
         if first:
             event["card_done"], event["card_choice"], event["card_at"] = row["version"], choice, stamp(now)
@@ -1308,7 +1330,7 @@ def card_section(base: Path, event_id: str, event: dict, rows: list[dict], scann
 
 def write_cards(hub: Path, base: Path, events: dict, members, scanned: dict, verdicts: dict, now: dt.datetime,
                 options: dict, *, surfaces=True) -> None:
-    """「今日」に出すカードの控えと、判断不要とみたものの一覧を書く。"""
+    """「今日」に出すカードの控えを書く（surfaces=True のときだけ、判断不要とみたものの一覧も）。"""
     cards, rest, waiting = [], [], 0
     today, me = now.date(), config_me(hub)
     for event_id, event in events.items():
@@ -1338,6 +1360,8 @@ def write_cards(hub: Path, base: Path, events: dict, members, scanned: dict, ver
         # 相手の返事や約束を待つだけの間は本人の番でない。「相手待ち」に並び、期限を過ぎたら follow が聞く。
         mine = event["direction"] != WAITING and (strong or bool(due))
         floor = (not card) and bool(verdict) and (mine or bool(verdict.get("next")))
+        # 以前の「判断不要」の一覧で取り上げたもの。ノートを作らないので、ここに出す。
+        floor = floor or ((not card) and not surfaces and bool(event.get("rescued")) and not event["note"])
         held = (not card) and (not verdict) and mine and ready   # 整理できなかった強い信号・近い期限
         if card or floor or held:
             if card:   # 計測は、問いのそろったカードだけを数える
@@ -1400,31 +1424,67 @@ def learning_scope(source: str, channel: str, visibility: str) -> str:
 
 
 def sync(hub: Path, g, base: Path, config: dict, settle: int, now: dt.datetime | None = None) -> None:
-    """出来事ノートを作り・更新し、人の選択を取り込み、下書きの結果を提案キューに入れる。目標ロックの中で呼ぶ。"""
-    sync_internal(hub, g, base, config, settle, now, surfaces=True)
+    """互換の入口。面は書かない。"""
+    sync_internal(hub, g, base, config, settle, now)
+
+
+def newly_checked(event: dict, note, name: str) -> bool:
+    """以前の版が作ったノートのチェックが、まだ取り込んでいないものか。
+
+    ノートは書き換えないので、取り込んだ印を台帳の任意項目 checks に残し、外して付け直したときだけ受け直す。"""
+    checked = note.fields.get(name) == "true"
+    taken = event.get("checks") if isinstance(event.get("checks"), dict) else {}
+    fresh = checked and taken.get(name) is not True
+    if isinstance(note, ob.Note):
+        if checked:
+            event["checks"] = {**taken, name: True}
+        elif name in taken:
+            event["checks"] = {key: value for key, value in taken.items() if key != name}
+    return fresh
 
 
 def sync_internal(hub: Path, g, base: Path, config: dict, settle: int, now=None, *, surfaces=False) -> None:
-    """目標ロック内で実行。面を書かない場合も既存ノートの指定と入力は維持する。"""
-    options = settings(config)
-    if options is None:
+    """目標ロック内で実行。既存ノートの指定は読むが、面は書かない。
+
+    surfaces=True は台帳からノートと一覧を作り直せることを確かめるテスト専用。"""
+    if not event_switch.internal_on(hub):
         return
+    clock = now or dt.datetime.now().astimezone()
+    try:
+        _sync_internal(hub, g, base, config, settle, clock, surfaces=surfaces)
+    except Exception:
+        import daily_report
+        daily_report.failed(base, clock)
+        raise
+
+
+def _sync_internal(hub: Path, g, base: Path, config: dict, settle: int, now, *, surfaces=False) -> None:
+    import daily_report
+    stopped = event_switch.triage_stopped(event_switch.read_config(hub))
+    state = load(hub)
+    # 読み込み途中の例外やカード保存失敗でも前回の成功を使わない。
+    state["sync_ok"] = False
+    ob.save(layout.at(hub, STATE), state)
+    options = settings()
+    reveal = daily_report.reveal_private(hub)
     places = post_store.read_roots(hub)
     if places is None:
-        print("vault: 出来事一覧には集約マークダウンの置き場所（goalie.json の posts.public・posts.private）が必要です",
+        print("vault: 投稿の取り込みには集約マークダウンの置き場所（goalie.json の posts.public・posts.private）が必要です",
               file=sys.stderr)
+        daily_report.reconcile(base, state, {}, now.astimezone().date(), reveal)
+        daily_report.failed(base, now)
         return
     roots = post_store.all_roots(places)
-    now = now or dt.datetime.now().astimezone()
-    state = load(hub)
     recurrence = load_recurrence(hub, now)
     found_items, warnings = post_store.load(hub)
     post_store.report_warnings(warnings, "vault")
     scanned = {item["identity"]: item for item in found_items}
+    daily_report.reconcile(base, state, scanned, now.astimezone().date(), reveal)
     changed_sources = [key for key, row in scanned.items()
                        if state["items"].get(key, {}).get("hash") != row["content_hash"]]
-    assign(state, scanned, recurrence, now, options["backfill_hours"],
-           complete_scan=all(w.get("heartbeat_only") for w in warnings))
+    if not stopped:
+        assign(state, scanned, recurrence, now, options["backfill_hours"],
+               complete_scan=all(w.get("heartbeat_only") for w in warnings))
     if any(state["items"].get(key, {}).get("hash") == scanned[key]["content_hash"] for key in changed_sources):
         state["last_received"] = stamp(now)
     events = state["events"]
@@ -1436,8 +1496,10 @@ def sync_internal(hub: Path, g, base: Path, config: dict, settle: int, now=None,
         return rows or [missing_item(ident) for ident in event["identities"][:1]]
 
     for event_id, event in events.items():
-        sync_source_ids(event)   # 旧台帳の出来事にも共通欄を刻む（identities から。推測はしない）
         event["visibility"] = post_store.visibility(event, *members(event))
+        if stopped:
+            continue
+        sync_source_ids(event)   # 旧台帳の出来事にも共通欄を刻む（identities から。推測はしない）
         backfilled(event, members(event), options["backfill_hours"])
         line = refresh(event, members(event), state["items"], now, options["direction_days"], options["due_days"])
         if event.pop("reopened", False):
@@ -1451,7 +1513,9 @@ def sync_internal(hub: Path, g, base: Path, config: dict, settle: int, now=None,
         ledger = {"judged": {}, "attempts": {}}
         warnings = [*warnings, {"error": "triage"}]
     verdicts = ledger["judged"]
-    used, skipped = take_choices(hub, g, roots, events, members, scanned, verdicts, logs, now, options)
+    used, skipped = [], set()
+    if not stopped:
+        used, skipped = take_choices(hub, g, roots, events, members, scanned, verdicts, logs, now, options)
     settle_answers(hub, g, events)
     list_path = base / event_cards.LIST_NOTE
     picked = set()
@@ -1459,9 +1523,10 @@ def sync_internal(hub: Path, g, base: Path, config: dict, settle: int, now=None,
         if list_path.is_file() and (settle <= 0 or time.time() - list_path.stat().st_mtime >= settle):
             picked = event_cards.rescued(ob.Note(list_path).body) & events.keys()
     except (OSError, ValueError) as exc:
+        warnings = [*warnings, {"error": "list"}]
         print(f"vault: 判断不要の一覧を読めません: {exc}", file=sys.stderr)
     for event_id in picked:
-        events[event_id]["rescued"] = True
+        events[event_id]["rescued"] = True   # ノートの無いものは「今日」に出す（write_cards）
     # 振り分けが動いている間は、決めることと本人宛てだけをノートにする。止めていれば全部をノートにする。
     sparse = options["notes"] == "needed" and event_switch.effective(hub)["triage"]
     me = config_me(hub)
@@ -1472,7 +1537,7 @@ def sync_internal(hub: Path, g, base: Path, config: dict, settle: int, now=None,
     def following(event_id, event):
         return follow(hub, event_id, event, members(event), scanned, ai_card(event_id, event), me, now, options)
 
-    if surfaces:
+    if surfaces and not stopped:
         for event_id, event in events.items():
             if event["note"] and not missing(base, event, now):
                 continue
@@ -1518,15 +1583,17 @@ def sync_internal(hub: Path, g, base: Path, config: dict, settle: int, now=None,
         if note is None:
             continue
         event, f = events[event_id], note.fields
-        again = following(event_id, event) if "true" in (f.get("dismiss"), f.get("propose")) else None
+        dismissing, proposing = (newly_checked(event, note, name) for name in ("dismiss", "propose"))
+        again = following(event_id, event) if dismissing or proposing else None
         card = again["card"] if again else ai_card(event_id, event)
-        if f.get("dismiss") == "true":
+        if dismissing:
             if event["status"] == OPEN and event["propose"].get("status") not in (WORKING, READY):
                 event_cards.record(event, card, "skip", stamp(now))
             dismiss(event_id, event)
         p = event["propose"]
         if f.get("propose") == "true":
             resets.setdefault(event_id, {})["propose"] = False
+        if proposing:
             text = ob.safe(f.get("propose_note", "")).replace("\n", " ").strip()[:MAX_NOTE]
             if event["status"] != DISMISSED and not event.get("picked_at"):
                 event["picked_at"] = stamp(now)   # 計測: 選ばれた出来事
@@ -1554,6 +1621,12 @@ def sync_internal(hub: Path, g, base: Path, config: dict, settle: int, now=None,
             line = collect(hub, g, roots, event_id, event, members(event), scanned, now)
             if line:
                 logs.setdefault(event_id, []).append(line)
+
+    if stopped:
+        daily_report.write(base, now, daily_report.STOPPED)
+        ob.save(layout.at(hub, STATE), state)
+        ob.save(layout.at(hub, RECURRENCE), {"version": 1, "entries": recurrence})
+        return
 
     today = now.date()
     conf = fl.load_settings(hub)
@@ -1599,7 +1672,7 @@ def sync_internal(hub: Path, g, base: Path, config: dict, settle: int, now=None,
     # 保存待ちのノートも含め、全投稿が照合できる出来事だけを監査に使う。
     versions = {eid: pin(event, scanned) for eid, event in events.items()
                 if event["identities"] and all(scanned.get(i, {}).get("content_hash") for i in event["identities"])}
-    if event_audit.review(state, found, now, conf, logs, versions):
+    if event_audit.review(state, found, now, conf, logs, versions, allow_adopt=surfaces):
         # ノート書き込みが途中で失敗しても停止と本人操作の記録を失わない。
         ob.save(layout.at(hub, STATE), state)
     lessons = []
@@ -1697,7 +1770,8 @@ def sync_internal(hub: Path, g, base: Path, config: dict, settle: int, now=None,
         decision.update(eligible=eligible, sampled=bool(
             eligible and previous.get("sampled") and previous.get("stratum") == stratum
             and previous.get("version") == version))
-        if eligible and event["note"]:   # ノートの無いものは本人が点検できないので、監査に選ばない
+        # 面が無ければ点検はできないが、母集団と抽出の記録は続け、点検できない件数を残す。
+        if eligible and (event["note"] or not surfaces):
             risk = "期限" in rule["kws"] or bool(re.search(r"担当|assignee|assigned", text, re.I))
             reply = len(posts) > 1 and previous.get("version") != version
             audits[event_id] = (not risk, not reply, extra["triage_group_7d"] > 1, extra["triage_group_7d"])
@@ -1742,8 +1816,9 @@ def sync_internal(hub: Path, g, base: Path, config: dict, settle: int, now=None,
         # 集約マークダウンに見当たらない投稿があるときは、全文の節を書き直さない（消えないように）。
         updates[event_id] = (note, fields, posts, complete)
     selected = event_audit.sample(state, audits, today, conf)
+    state["audit"]["unreviewable"] = 0 if surfaces else len(audits)
     # 監査用の出典別入力はメモリ内だけ。追加で保存するのは集計のみ。
-    population = event_audit.source_population(state, scanned, versions, verdicts, ledger["attempts"])
+    population = list(event_audit.source_population(state, scanned, versions, verdicts, ledger["attempts"]))
     counts, reasons = Counter(), Counter()
     for _, _, outcome, reason in population:
         counts[outcome] += 1
@@ -1768,6 +1843,8 @@ def sync_internal(hub: Path, g, base: Path, config: dict, settle: int, now=None,
                 sections[event_cards.SECTION] = "いま決めることはありません。"
             if note.update(fields, "。".join(logs.pop(event_id, [])), sections=sections):
                 events[event_id].pop("rule_requests", None)
+            if isinstance(note, ob.Note):
+                events[event_id].pop("checks", None)   # ノートのチェックを外したので、取り込んだ印も要らない
     for event in events.values():
         event.pop("changed", None)
     if lessons:
@@ -1784,13 +1861,17 @@ def sync_internal(hub: Path, g, base: Path, config: dict, settle: int, now=None,
             note = ob.Note(list_path)
             note.update({}, sections={"一覧": "更新中"})
         write_cards(hub, base, events, members, scanned, verdicts, now, options, surfaces=surfaces)
-        ob.save(layout.at(hub, STATE), state)   # 初めて表示した時刻
         for path in used:
             path.unlink(missing_ok=True)
         if surfaces:
             write_stats_note(hub, g, base, now)
+        text = daily_report.render(base, state, scanned, population, now, reveal)
+        state["sync_ok"] = True
+        ob.save(layout.at(hub, STATE), state)
     except (OSError, ValueError) as exc:
-        print(f"vault: 出来事一覧の計測を書けません: {exc}", file=sys.stderr)
+        state["sync_ok"] = False
+        print(f"vault: カードの控えを書けません: {exc}", file=sys.stderr)
+    daily_report.write(base, now, text if state["sync_ok"] else daily_report.FAILED)
 
 
 def prune(state: dict, now: dt.datetime) -> None:
@@ -1807,34 +1888,6 @@ def prune(state: dict, now: dt.datetime) -> None:
                 state["items"][ident]["event"] = ""
         if state["keys"].get(event["key"]) == event_id:
             del state["keys"][event["key"]]
-
-
-def link(hub: Path, g, base: Path, config: dict) -> None:
-    """提案ノートができた出来事に、提案ノートへのリンクを書く（ideas の書き出しの後に呼ぶ）。"""
-    if settings(config) is None or not (layout.at(hub, STATE)).exists():
-        return
-    state = load(hub)
-    exports = ob.read(g.discovery.index_dir(hub) / "vault-export.json")
-    changed = False
-    for event in state["events"].values():
-        p = event["propose"]
-        if p.get("status") != READY or p.get("linked") or not event.get("note"):
-            continue
-        entry = exports.get(p.get("proposal_id", ""), {})
-        target = (entry.get("note") or {}).get("path", "")
-        note_path = base.parent / event["note"]
-        if (not target or not note_path.is_file() or not note_path.is_relative_to(base / "events")
-                or note_path.resolve() != note_path):
-            continue
-        try:
-            note = ob.Note(note_path)
-        except (OSError, ValueError):
-            continue
-        if note.update(dict(proposal=f"[[{target.removesuffix('.md')}]]"), "提案ノートを作った"):
-            p["linked"] = True
-            changed = True
-    if changed:
-        ob.save(layout.at(hub, STATE), state)
 
 
 # ---------------------------------------------------------------- 計測（段階 2・3 の判断に使う）
@@ -1864,7 +1917,7 @@ def stats(hub: Path, now: dt.datetime | None = None, days: int = STATS_DAYS) -> 
     - 表示までの時間: 元のメモの更新から出来事ノートを作るまで（作った出来事ごと）
     - 選択率: 期間内に作った出来事のうち、提案を作る・見送る・放置の割合（方向性あり・なし別）
     - 重複: 同じ内容（本文のハッシュ）の項目が別々の出来事になった数
-    - 承認率: 期間内に出来事一覧から入った提案の承認・却下・判定待ち
+    - 承認率: 期間内に出来事から入った提案の承認・却下・判定待ち
     - 判断カード: 問いのそろったカードだけ。「おすすめどおり」は最初の答えで数え、あとで却下した提案は含めない
     - 再編したページ: いまあるページのうち、カードの根拠に使われた数（検索での利用は記録が無い）
     """
@@ -1964,15 +2017,15 @@ def summary_line(data: dict) -> str:
 
 
 def describe_stats(data: dict) -> str:
-    out = [f"出来事一覧の計測（直近 {data['days']} 日、{data['since'][:10]} 以降に作った出来事 {data['events']} 件）",
+    out = [f"出来事の計測（直近 {data['days']} 日、{data['since'][:10]} 以降に作った出来事 {data['events']} 件）",
            f"- 取り込みから表示まで: 中央値 {_duration(data['latency_median_sec'])}・最大 {_duration(data['latency_max_sec'])}"]
     for name, label in (("with_direction", "方向性あり"), ("without_direction", "方向性なし")):
         g = data["selection"][name]
         out.append(f"- {label}: {g['events']} 件。提案を作る {_percent(g['picked'], g['events'])}・"
-                   f"見送る {_percent(g['dismissed'], g['events'])}・放置 {_percent(g['ignored'], g['events'])}")
+                   f"見送り {_percent(g['dismissed'], g['events'])}・放置 {_percent(g['ignored'], g['events'])}")
     p = data["proposals"]
     out.append(f"- 同じ内容が別の出来事になった重複: {data['duplicates']} 件")
-    out.append(f"- 出来事一覧から作った提案: 承認 {p['approved']}・却下 {p['rejected']}・判定待ち {p['pending']}"
+    out.append(f"- 出来事から作った提案: 承認 {p['approved']}・却下 {p['rejected']}・判定待ち {p['pending']}"
                f"（承認率 {_percent(p['approved'], p['approved'] + p['rejected'])}）")
     c = data.get("cards") or {"shown": 0, "same_day": 0, "skipped": 0}
     out.append(f"- 判断カード: {c['shown']} 件。出した日に答えた {_percent(c['same_day'], c['shown'])}・"
@@ -2005,7 +2058,7 @@ def write_stats_note(hub: Path, g, base: Path, now: dt.datetime) -> None:
 def main(argv: list[str] | None = None) -> int:
     import argparse
     parser = argparse.ArgumentParser(prog="goalie posts stats",
-                                     description="出来事一覧の、直近の表示までの時間・選択率・重複・承認率を表示する")
+                                     description="出来事の、直近の表示までの時間・選択率・重複・承認率を表示する")
     parser.add_argument("--dir", required=True, help="ハブのフォルダ")
     parser.add_argument("--days", type=int, default=STATS_DAYS, help=f"集計する日数（既定 {STATS_DAYS}）")
     parser.add_argument("--json", action="store_true", help="JSON で表示")

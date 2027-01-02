@@ -1,4 +1,4 @@
-<mxfile host="app.diagrams.net" modified="2026-12-31T08:00:00+09:00" agent="Muse" version="24.0.0">
+<mxfile host="app.diagrams.net" modified="2027-01-02T15:00:00+09:00" agent="Muse" version="24.0.0">
   <diagram id="obsidian-wiring" name="Obsidian 周りの配線">
     <mxGraphModel dx="1200" dy="800" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1990" pageHeight="1350" math="0" shadow="0">
       <root>
@@ -55,7 +55,7 @@
         <mxCell id="system" value="&lt;b&gt;system&lt;/b&gt;&lt;br&gt;照合・保守" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=16;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="505" y="220" width="160" height="125" as="geometry" />
         </mxCell>
-        <mxCell id="posts" value="&lt;b&gt;posts&lt;/b&gt;&lt;br&gt;収集&lt;br&gt;振り分け" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=17;spacing=7;" vertex="1" parent="goalie">
+        <mxCell id="posts" value="&lt;b&gt;posts&lt;/b&gt;&lt;br&gt;収集（既定ON）&lt;br&gt;振り分け" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=13;spacing=7;" vertex="1" parent="goalie">
           <mxGeometry x="30" y="220" width="190" height="125" as="geometry" />
         </mxCell>
         <mxCell id="knowledge" value="&lt;b&gt;knowledge&lt;/b&gt;&lt;br&gt;まとめ&lt;br&gt;整理" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#e5f0ff;strokeColor=#5384bf;fontColor=#173858;fontSize=17;spacing=7;" vertex="1" parent="goalie">
@@ -82,7 +82,7 @@
         <mxCell id="wiki" value="&lt;b&gt;llm-wiki/&lt;/b&gt;&lt;br&gt;public・private" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=17;spacing=7;" vertex="1" parent="vault">
           <mxGeometry x="25" y="55" width="320" height="95" as="geometry" />
         </mxCell>
-        <mxCell id="agent" value="&lt;b&gt;agent/&lt;/b&gt;&lt;br&gt;today・events" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=17;spacing=7;" vertex="1" parent="vault">
+        <mxCell id="agent" value="&lt;b&gt;agent/&lt;/b&gt;&lt;br&gt;today・提案" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=17;spacing=7;" vertex="1" parent="vault">
           <mxGeometry x="375" y="55" width="220" height="95" as="geometry" />
         </mxCell>
         <mxCell id="hub" value="&lt;b&gt;ハブ&lt;/b&gt;&lt;br&gt;.goalie/・.copilot-jobs/&lt;br&gt;policy.json" style="rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=#fff0db;strokeColor=#cc7923;fontColor=#6b3b13;fontSize=17;spacing=7;" vertex="1" parent="local">

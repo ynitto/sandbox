@@ -193,9 +193,27 @@ def _report(hub, ledger, items, warnings, seen, held, scopes, cache):
             print(f"  {index}. {tip}")
 
 
+def _audit_line(hub: Path) -> str:
+    """振り分けの監査の記録。点検する画面が無いので、件数が黙って増えないようにここで見せる。"""
+    import event_list
+    import event_switch
+    if not event_switch.internal_on(hub):
+        return ""
+    try:
+        audit = event_list.load(hub).get("audit")
+    except (OSError, ValueError, layout.Migrating):
+        return "振り分けの監査　記録を読めません"
+    if not isinstance(audit, dict):
+        return ""
+    return (f"振り分けの監査（見逃し発見のための標本確認）　今日の抽出 {len(audit.get('ids') or [])} 件 / 待ち {audit.get('pending') or 0} 件 / "
+            f"点検できない対象 {audit.get('unreviewable') or 0} 件（点検する画面が無いため、自動で下げる規則は採用しません）")
+
+
 def run(hub: Path) -> int:
     import event_switch
     print(event_switch.route_message(hub))
+    for line in filter(None, (event_switch.retired_notice(hub), _audit_line(hub))):
+        print(line)
     try:
         path = posts._scope_ledger_path(hub)
         if not path.is_file():

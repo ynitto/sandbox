@@ -1356,8 +1356,8 @@ def status(hub: Path, now: dt.datetime | None = None) -> tuple[str, str]:
 OPS = {"fix": "直した", "new": "作った", "add": "足した"}
 
 
-def today_lines(hub: Path, now: dt.datetime, limit: int = 3) -> list[str]:
-    """「今日」の「覚えたこと」。過去分と非共有は件数だけを出す。"""
+def today_lines(hub: Path, now: dt.datetime, limit: int = 3, *, public_only=False) -> list[str]:
+    """「今日」の「覚えたこと」。共有側では、非共有と区分を分けられない集計は件数も出さない。"""
     import today_candidates as candidates
     hub = Path(hub)
     try:
@@ -1395,6 +1395,10 @@ def today_lines(hub: Path, now: dt.datetime, limit: int = 3) -> list[str]:
                            for line in valid_lines(page)) // 2
     skipped = sum(row.get("outcome") == "skip" and bool(row.get("past")) and (_time(row["at"]) or since) > since
                   for row in ledger["posts"].values())
+    if public_only:
+        rows = public
+        past_pages = {key for key in past_pages if ledger["pages"][key]["visibility"] == "public"}
+        hidden_conflicts = skipped = 0
     if not (rows or conflicts or hidden_conflicts or past_pages or skipped):
         return []
     out = ["", f"## 覚えたこと（きのうから {len(rows)} ページ）"]
@@ -1411,7 +1415,8 @@ def today_lines(hub: Path, now: dt.datetime, limit: int = 3) -> list[str]:
         + f"（[[{base}/private/{kd.FOLDER}/{LIST_NAME}（非共有）|一覧]]）" if private or hidden_conflicts else "")))
     out += [rest] if rest else []
     if past_pages or skipped:
-        out += ["", f"過去分から {len(past_pages)} ページ ・ 残さなかった投稿 {skipped:,} 件"
+        detail = "" if public_only else f" ・ 残さなかった投稿 {skipped:,} 件"
+        out += ["", f"過去分から {len(past_pages)} ページ{detail}"
                 f"（[[{base}/{kd.FOLDER}/{LIST_NAME}|一覧]]）"]
     return out
 

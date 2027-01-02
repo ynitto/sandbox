@@ -29,6 +29,7 @@ class CardTests(unittest.TestCase):
     sync = base.EventListTests.sync
     events = base.EventListTests.events
     at = base.EventListTests.at
+    tune = base.EventListTests.tune
 
     def prepare(self, **events):
         base.EventListTests.prepare(self, **{"backfill_hours": 168, **events})
@@ -98,8 +99,10 @@ class CardTests(unittest.TestCase):
         self.assertIn("**決めること 1件**", page)
         self.assertIn("### 田中さんに、移行を B 案で進めてよいと返しますか？　今日中", page)
         for part in ("**背景**　12/12", "**おすすめ**　B 案で進める（停止時間が短い）", "**不明な点**　夜間作業の担当者",
-                     "返信の下書き", "判断不要とみたもの 1件", "|別の答えにする]]"):
+                     "返信の下書き", "別の答えにするときは「自分でやる」を選び"):
             self.assertIn(part, page)
+        for gone in ("判断不要とみたもの", "agent/events", "出来事を開く"):
+            self.assertNotIn(gone, page)   # ノートや一覧へは誘導しない
         listed = (self.base / fc.LIST_NOTE).read_text(encoding="utf-8")
         self.assertIn("**noise** 要約（理由）", listed)
 
@@ -309,7 +312,7 @@ class CardTests(unittest.TestCase):
         [card] = self.asked(4)
         page = self.today(self.day(4) + 1)
         for part in ("### 佐藤さんに、「quote」の状況を確認しますか？　期限切れ（12/22）", "期限の 12/22 を過ぎました",
-                     "**不明な点**　別の場所で連絡が済んでいないか", "状況はいかがでしょうか", "|別の答えにする]]"):
+                     "**不明な点**　別の場所で連絡が済んでいないか", "状況はいかがでしょうか", "別の答えにするときは「自分でやる」を選び"):
             self.assertIn(part, page)
         self.click("提案を作る（承認は別に確認）", self.day(4) + 2)
         [path] = (self.ws / ".goalie/discovery/proposals").glob("pf*.json")
@@ -362,11 +365,17 @@ class CardTests(unittest.TestCase):
         self.promise(chase_within_days=0)
         self.assertEqual(self.asked(4), [])
 
-    def test_wrong_day_settings_are_reported(self):
-        for events in ({"due_days": -1}, {"remind_days": "1"}, {"remind_days": True}, {"chase_after_days": 0},
-                     {"chase_within_days": 366}, {"chase_after_days": 5, "chase_within_days": 4}):
-            with self.subTest(events), self.assertRaises(ValueError):
-                fe.settings({"events": {"events": True, **events}})
+    def test_retired_settings_are_never_read(self):
+        """廃止した設定は、値も型も見ない。壊れていても止まらず、既定値で動き、書き換えもしない。"""
+        self.prepare()
+        for events in ({"due_days": -1}, {"remind_days": "1"}, {"events": False}, {"chase_within_days": 366}, [], "x", None):
+            with self.subTest(events):
+                path = self.ws / ob.CONFIG
+                ob.save(path, {**ob.read(path), "events": events})
+                before = path.read_bytes()
+                self.sync()
+                self.assertEqual(fe.settings(), fe.DEFAULTS)
+                self.assertEqual(path.read_bytes(), before)
 
     def test_due_days_decides_what_is_near(self):
         item = dict(status="open", needs_reply=False, due_at="2026-12-24")
@@ -518,16 +527,49 @@ class CardTests(unittest.TestCase):
 
     def test_untouched_old_home_gets_the_new_sections(self):
         self.scene()
-        old = ("## あなたの番\n\n![[agent/events.base#あなたの番]]\n\n![[agent/events.base#方向性あり]]\n")
-        new = "## 確認待ち\n\n![[agent/events.base#確認待ち]]\n"
         path = self.base / "today.md"
-        text = path.read_text(encoding="utf-8").replace(new, old).replace(
-            "[[agent/events/判断不要|判断不要の一覧]] ・ ", "")
-        self.assertIn(old, text)
-        path.write_text(text, encoding="utf-8")
-        page = self.today()
-        self.assertIn(new, page)
-        self.assertNotIn("方向性あり", page)
+        stock = path.read_text(encoding="utf-8")
+        new = stock[stock.index("## 確認待ち"):]
+        # 直前の版が配った形。一覧が無くなったので、手を入れていなければ新しい形に置き換える。
+        last = """## 確認待ち
+
+![[agent/events.base#確認待ち]]
+
+> [!example]- 進行中と相手待ち
+> ![[agent/events.base#エージェントの番]]
+> ![[agent/events.base#相手待ち]]
+> [[agent/requests.base|依頼]] ・ [[agent/threads.base|スレッド]] ・ [[agent/events.base#番ボード|番ボード]]
+
+> [!calendar]- 今週の期限
+> ```tasks
+> not done
+> path includes agent/
+> due before in 7 days
+> sort by due
+> ```
+
+[[agent/events/判断不要|判断不要の一覧]] ・ [[agent/events.base#新着|新着]] ・ [[agent/events.base|全件]] ・ [[agent/ideas.base|提案]] ・ [[agent/events.base#計測|計測]]
+"""
+        # その前の版が配った形。
+        older = last.replace("## 確認待ち\n\n![[agent/events.base#確認待ち]]\n",
+                             "## あなたの番\n\n![[agent/events.base#あなたの番]]\n\n![[agent/events.base#方向性あり]]\n"
+                             ).replace("[[agent/events/判断不要|判断不要の一覧]] ・ ", "")
+        views = self.base / "threads.base"
+        current = views.read_bytes()
+        views.write_text('views: []', encoding="utf-8")
+        path.write_text(stock.replace(new, last), encoding="utf-8")
+        self.assertIn("events.base#確認待ち", self.today())
+        views.write_bytes(current)
+        self.assertIn(new.strip(), self.today())
+        for old in (last, older):
+            with self.subTest(old[:10]):
+                path.write_text(stock.replace(new, old), encoding="utf-8")
+                page = self.today()
+                self.assertIn(new.strip(), page)
+                self.assertNotIn("events.base", page)
+                self.assertNotIn("agent/events/", page)
+        path.write_text(stock.replace(new, last.replace("今週の期限", "自分で直した見出し")), encoding="utf-8")
+        self.assertIn("自分で直した見出し", self.today())   # 手を入れたホームは書き換えない
 
     def test_history_that_already_leaked_is_not_judged_or_shown(self):
         self.prepare(backfill_hours=24 * 365, notes="all")
@@ -539,9 +581,7 @@ class CardTests(unittest.TestCase):
         for event in state["events"].values():
             event.pop("backfilled")   # 前の版が作った台帳
         ob.save(self.ws / fe.STATE, state)
-        config = ob.read(self.ws / ob.CONFIG)
-        config["events"]["backfill_hours"] = 168
-        ob.save(self.ws / ob.CONFIG, config)
+        self.tune(backfill_hours=168)
         self.sync(NOW + dt.timedelta(minutes=1))
         self.assertEqual(ft.run(self.ws, ["山田"], now=NOW + dt.timedelta(minutes=2))["submitted"]["state"], "empty")
         self.assertEqual(fc.load(self.ws)["cards"], [])
@@ -612,22 +652,22 @@ class CardTests(unittest.TestCase):
         data["cards"][0]["problem"] = "PRIVATE-ERROR-MARKER"
         ob.save(path, data)
         page = self.today()
-        self.assertIn("非共有の出来事を確認", page)
-        self.assertIn("問いとおすすめは出来事のノートで確認", page)
-        self.assertIn("出来事を開く", page)
-        self.assertIn("提案を作る（承認は別に確認）", page)
-        self.assertNotIn("PRIVATE-", page)
+        self.assertIn("この画面には非共有の判断は出ません", page)
+        for hidden in ("PRIVATE-", "today_card_", "決めること ", "非共有の出来事"):
+            self.assertNotIn(hidden, page)
         for hidden in (CARD["background"], CARD["recommend"], CARD["why"], CARD["unknown"], CARD["draft"],
                        "**背景**", "返信の下書き"):
             self.assertNotIn(hidden, page)
+        self.set_private_vault(True)   # 非共有の vault と明示したときだけ、カードで決められる
+        self.today()
         self.click("提案を作る（承認は別に確認）")
         [path] = (self.ws / ".goalie/discovery/proposals").glob("pf*.json")
         self.assertEqual(ob.read(path)["status"], "pending")
-        # 提案ノート名にも問いが含まれる。今日にはリンク先名も出さない。
+        # 提案ノート名にも問いが含まれる。今日にはリンク先名も件数も出さない。
+        self.set_private_vault(False)
         page = self.today(4)
-        self.assertIn("非共有のため詳細は提案ノートで確認", page)
-        self.assertIn("提案一覧を開く", page)
-        self.assertNotIn("PRIVATE-", page)
+        for hidden in ("PRIVATE-", "決めること ", "非共有のため"):
+            self.assertNotIn(hidden, page)
         for hidden in (CARD["background"], CARD["why"], CARD["draft"]):
             self.assertNotIn(hidden, page)
 
@@ -662,14 +702,13 @@ class CardTests(unittest.TestCase):
         self.assertIn(CARD["background"], page)
         self.assertIn("提案を作る（承認は別に確認）", page)
         self.assertNotIn("おすすめで進める", page)
-        self.assertNotIn("非共有の出来事を確認", page)
+        self.assertNotIn("この画面には非共有の判断は出ません", page)
         self.click("提案を作る（承認は別に確認）")
         [path] = (self.ws / ".goalie/discovery/proposals").glob("pf*.json")
         self.assertEqual(ob.read(path)["status"], "pending")
         page = self.today(4)
         self.assertIn("PRIVATE-ASK-MARKER", page)
         self.assertIn("提案を開いて判定する", page)
-        self.assertNotIn("非共有のため詳細は提案ノートで確認", page)
         proposal = ob.read(path)
         self.assertIn(proposal["title"], page)
         self.assertIn(CARD["draft"], page)
@@ -677,8 +716,8 @@ class CardTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.set_private_vault(value)
                 page = self.today(5)
-                self.assertIn("非共有のため詳細は提案ノートで確認", page)
-                self.assertIn("提案一覧を開く", page)
+                self.assertIn("この画面には非共有の判断は出ません", page)
+                self.assertNotIn("決めること ", page)
                 self.assertNotIn("提案を開いて判定する", page)
                 self.assertNotIn(proposal["title"], page)
                 self.assertNotIn(proposal["why"], page)
@@ -691,7 +730,8 @@ class CardTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.set_private_vault(value)
                 page = self.today()
-                self.assertIn("非共有の出来事を確認", page)
+                self.assertIn("この画面には非共有の判断は出ません", page)
+                self.assertNotIn("today_card_", page)
                 self.assertNotIn(card["ask"], page)
                 self.assertNotIn("PRIVATE-", page)
                 self.assertNotIn(CARD["draft"], page)
@@ -732,9 +772,9 @@ class CardTests(unittest.TestCase):
         card = {"event": "fe-" + "a" * 24, "version": "1"*64, "title": "SECRET-TITLE",
                 "note": "agent/events/SECRET-NOTE", "due": "", "sources": ["SECRET-SOURCE"],
                 "visibility": "private", "problem": "SECRET-ERR"}
-        page = "\n".join(tv.card_lines(card, now, buttons=True))
-        self.assertNotIn("SECRET-", page)
-        self.assertIn("出来事一覧を開く", page)
+        self.assertEqual(tv.card_lines(card, now, buttons=True), [])
+        page = "\n".join(tv.card_lines(card, now, buttons=True, reveal_private=True))
+        self.assertNotIn("SECRET-NOTE", page)   # 見せるときも、残った出来事ノートへは誘導しない
 
     def open_private(self, *, allow=True):
         private = self.inbox.parent / "dm"
@@ -755,9 +795,8 @@ class CardTests(unittest.TestCase):
         data["cards"][0].pop("visibility", None)
         ob.save(path, data)
         page = self.today()
-        self.assertIn("問いとおすすめは出来事のノートで確認", page)
-        self.assertIn("提案を作る（承認は別に確認）", page)
-        for hidden in (CARD["background"], CARD["recommend"], CARD["why"], CARD["unknown"], "**背景**"):
+        self.assertIn("この画面には非共有の判断は出ません", page)
+        for hidden in (CARD["ask"], "today_card_", CARD["background"], CARD["recommend"], CARD["why"], CARD["unknown"], "**背景**"):
             self.assertNotIn(hidden, page)
 
     def test_held_keeps_strong_without_due_when_model_is_blocked(self):
@@ -772,8 +811,12 @@ class CardTests(unittest.TestCase):
         self.assertNotIn("ask", row)
         self.assertNotIn("floor", row)
         page = self.today()
-        self.assertIn("### 非共有の出来事を確認", page)
-        self.assertNotIn("### mine", page)
+        self.assertIn("この画面には非共有の判断は出ません", page)   # 固定文だけ。有無も件数も出さない
+        for hidden in ("### mine", "決めること ", "today_card_", "おすすめで進める"):
+            self.assertNotIn(hidden, page)
+        self.set_private_vault(True)
+        page = self.today()
+        self.assertIn("### mine", page)
         self.assertIn("判断カードはありません。元の会話を見てください。", page)
         self.assertNotIn("おすすめで進める", page)
 
@@ -801,6 +844,7 @@ class CardTests(unittest.TestCase):
         self.sync()
         card = {**CARD, "draft": "", "sources": ["s0"]}
         self.judge({"plan": (card, 4)})
+        self.set_private_vault(True)
         page = self.today()
         self.assertIn("提案を作る（承認は別に確認）", page)
         self.assertNotIn("おすすめで進める", page)
@@ -813,11 +857,12 @@ class CardTests(unittest.TestCase):
         self.judge({"plan": ({**CARD, "draft": ""}, 4)})
         self.assertIn(CARD["ask"], self.today())
         fixtures.configure(self.ws, [], [self.inbox])
-        # 出来事一覧の控えはまだ公開のまま。今日の描画は最新の出典区分を使う。
+        # カードの控えはまだ公開のまま。今日の描画は最新の出典区分を使う。
         self.set_private_vault(False)
         page = self.today(3)
         self.assertEqual(self.cards()[0]["visibility"], "public")
-        self.assertIn("非共有の出来事を確認", page)
+        self.assertIn("この画面には非共有の判断は出ません", page)
+        self.assertNotIn("today_card_", page)
         self.assertNotIn(CARD["ask"], page)
         self.assertNotIn("おすすめで進める", page)
 

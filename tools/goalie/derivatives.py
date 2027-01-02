@@ -12,7 +12,7 @@
 
 出典 ID の無い旧形式は推測せず（本文の類似から出典を探さない）、削除もせず、一度だけ保留にする（fail-closed）。
 単なる欠落は保留して待つ。明示の非共有化・削除・版違いは未送信分を止める（依頼の取り下げ・prompt.md の削除・
-提案の非共有化）。出来事は一覧が止まっていても state とノートの区分を非共有にし、ナレッジまとめは生成が
+提案の非共有化）。出来事は取り込みが止まっていても 台帳の区分を非共有にし（既存ノートは変更しない）、ナレッジまとめは生成が
 止まっていても knowledge_digest.retract で共有側から外す。取りかかり中・振った後の依頼は結果不明なので触らず、
 送信済みとして保留に数える。
 
@@ -117,7 +117,7 @@ def proposal_ids(row: dict) -> list[str] | None:
         ids.update(stored)
     if ids:
         return normalize_ids(ids)
-    # 出来事一覧から作った提案は必ず集約投稿に由来する。根拠を失った旧形式は出典不明。
+    # 出来事から作った提案は必ず集約投稿に由来する。根拠を失った旧形式は出典不明。
     # 旧 origin "feed" と未知の origin も、移行前・想定外として保留する。
     origin = row.get("origin")
     if origin in (None, "", "knowledge"):
@@ -543,17 +543,6 @@ def collect_events(hub: Path, ctx: Context) -> Iterable[Record]:
                      extra={"note": note, "base": base})
 
 
-def _note_visibility(path: Path | None) -> str:
-    if path is None or not path.is_file() or path.is_symlink():
-        return ""
-    try:
-        head = path.read_text(encoding="utf-8-sig")[:4096]
-    except (OSError, UnicodeError):
-        return ""
-    fields, _ = posts.parse_frontmatter(head)
-    return str(fields.get("visibility", "")).strip().strip('"').lower()
-
-
 def _event_id(rec: Record) -> str:
     return rec.key.split(":", 1)[1]
 
@@ -581,46 +570,19 @@ def _privatize_event_state(ctx: Context, rec: Record) -> str:
         raise Failure("stop_failed") from error
 
 
-def _privatize_event_note(path: Path, event_id: str) -> None:
-    """出来事ノートの frontmatter の visibility だけを private にする。本文・人の欄は変えない。"""
+def _verify_private_event_note(path: Path, event_id: str) -> None:
+    """以前のノートは読み取り専用。公開のままなら撤回済みとせず、確認を待つ。"""
     try:
-        raw = path.read_bytes()
-    except OSError as error:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as error:
         raise Failure("stop_failed") from error
-    bom = raw.startswith(b"\xef\xbb\xbf")
-    try:
-        text = raw.decode("utf-8-sig")
-    except UnicodeError as error:
-        raise Failure("stop_failed") from error
-    nl = "\r\n" if "\r\n" in text else "\n"
-    norm = text.replace("\r\n", "\n")
-    if not norm.startswith("---\n"):
+    if not text.startswith("---\n") or "\n---" not in text[4:]:
         raise Failure("stop_failed")
-    end = norm.find("\n---", 4)
-    if end < 0:
+    fields, _ = posts.parse_frontmatter(text)
+    if (str(fields.get("note_type", "")).strip().strip('"') != "goalie-event"
+            or str(fields.get("event_id", "")).strip().strip('"') != event_id
+            or str(fields.get("visibility", "")).strip().strip('"').lower() != "private"):
         raise Failure("stop_failed")
-    fields, _ = posts.parse_frontmatter(norm)
-    note_type = str(fields.get("note_type", "")).strip().strip('"')
-    note_event_id = str(fields.get("event_id", "")).strip().strip('"')
-    if note_type != "goalie-event" or note_event_id != event_id:
-        raise Failure("stop_failed")
-    vis = str(fields.get("visibility", "")).strip().strip('"').lower()
-    if vis not in ("public", "private"):
-        raise Failure("stop_failed")
-    if vis == "private":
-        return
-    head, count = re.subn(r"(?m)^visibility:\s*.*$", "visibility: private", norm[4:end], count=1)
-    if count != 1:
-        raise Failure("stop_failed")
-    new_norm = "---\n" + head + norm[end:]
-    import obsidian_frontend as ob
-    out = new_norm.replace("\n", nl).encode("utf-8")
-    try:
-        # 確認したときから変わっていたら書かない（人の編集を上書きしない）。次の回にやり直す。
-        if not ob.publish(path, (b"\xef\xbb\xbf" + out) if bom else out, raw):
-            raise Failure("stop_failed")
-    except OSError as error:
-        raise Failure("stop_failed") from error
 
 
 def _event_note_path(rec: Record) -> Path | None:
@@ -678,26 +640,24 @@ def check_event(ctx: Context, rec: Record) -> tuple[str, str]:
         return HELD, "legacy_unknown"                 # 台帳は同期が持つので書き換えない
     if not rec.ids:
         return OK, ""
-    # 一覧が止まっていても、非共有になった出典の出来事は state とノートの区分を自分で直す。
-    # 下書きの依頼は依頼の種類（job）が取り下げる。欠落は出来事一覧の通常の状態なので保留にしない。
+    # 取り込みが止まっていても、非共有になった出典の出来事は台帳を非共有にし、既存ノートの区分を確認する。
+    # 下書きの依頼は依頼の種類（job）が取り下げる。欠落は取り込みの通常の状態なので保留にしない。
     verdict = ctx.guard(rec.ids, recorded=posts.visibility(rec.data), shared=True)
     if verdict != "private" and rec.data.get("visibility") != "private":
         return OK, ""
-    if rec.data.get("note") and rec.extra.get("base") is None:
-        # 台帳にノートの指定があるのに Vault/agent/events を特定できない（未設定・読み取り失敗・
-        # ディレクトリ自体のリンク等）。「実体なし」と誤認せず確認待ちにする。
-        raise Failure("stop_failed")
-    note = _event_note_path(rec)      # リンク・範囲外・実体でないものは完了にしない
     changed = False
     if rec.data.get("visibility") != "private":
         held = _privatize_event_state(ctx, rec)
         if held:
             return HELD, held
         changed = True
+    if rec.data.get("note") and rec.extra.get("base") is None:
+        # 台帳にノートの指定があるのに Vault/agent/events を特定できない（未設定・読み取り失敗・
+        # ディレクトリ自体のリンク等）。「実体なし」と誤認せず確認待ちにする。
+        raise Failure("stop_failed")
+    note = _event_note_path(rec)      # リンク・範囲外・実体でないものは完了にしない
     if note is not None:
-        before = _note_visibility(note)
-        _privatize_event_note(note, _event_id(rec))   # 読めない・不正・別ノートは Failure
-        changed = changed or before != "private"
+        _verify_private_event_note(note, _event_id(rec))
         if not _event_note_git_excluded(ctx, note):
             # Git 追跡中・再包含・除外なしでは区分だけでは非共有にならない。消さずに確認待ちにする
             # （履歴・同期済みの過去分は回収できない。除外を直せば次の回に解消する）。
@@ -936,8 +896,8 @@ KINDS: dict[str, Kind] = {kind.name: kind for kind in (
          "visibility を非共有にする（書き出し済みの取り下げ・承認の保留は既存の同期）。旧形式は source_held",
          ("goalie.receive_discovery", "event_list.enqueue_proposal"), collect_proposals, check_proposal),
     Kind("event", ".goalie/events.json の events", event_ids,
-         "一覧が止まっていても state とノートの visibility を非共有にする。ロック中は反映待ち。欠落では保留しない",
-         ("event_list.assign", "event_list.sync"), collect_events, check_event),
+         "取り込みが止まっていても 台帳を非共有にし、公開のままの既存ノートは確認を待つ。ロック中は反映待ち。欠落では保留しない",
+         ("event_list.assign", "event_list.sync_internal"), collect_events, check_event),
     Kind("evaluation", ".goalie/discovery/evaluation.json", evaluation_ids,
          "prompt.md を消す（依頼は job が取り下げる）。旧形式は source_held",
          ("goalie.cmd_tick", "goalie.cycle_discovery"), collect_evaluation, check_evaluation),
@@ -1462,11 +1422,15 @@ def doctor_lines(hub: Path, now: dt.datetime | None = None) -> list[str]:
             f"{failed} / 連続失敗 {s['consecutive_failures']} 回"]
 
 
-def today_lines(hub: Path, now: dt.datetime | None = None) -> list[str]:
+def today_lines(hub: Path, now: dt.datetime | None = None, *, restricted=False) -> list[str]:
     """Today に出す行。期限超過・連続失敗 3 回以上・保留 1 件以上のときだけ、1 行にまとめて件数だけ。"""
     try:
         s = summary(hub, now)
     except (OSError, ValueError, layout.Migrating):
+        return []
+    if restricted:
+        if s["holds"] or s["stop_failures"]:
+            return ["- 出典の撤回に確認待ちがあります。goalie system doctor で確認してください。"]
         return []
     parts = []
     if s["stop_failures"]:

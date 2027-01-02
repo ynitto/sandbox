@@ -5,7 +5,7 @@
 - 独立した DAG・定期ジョブは持たない。バッチの knowledge_digest 段（既定は振り分けと同じ 15 分ごと）として
   動く（stages.slow_stages）。振り分けの成否には依存せず、振り分けの台帳も必須ではない。
 - 入力は post_store.load_with_private_ids（集約マークダウンの読み手）。過去分も含め全投稿が対象。goalie は集約マークダウンに書き戻さない。
-  区分は出来事一覧と同じ正本（両方の置き場所と過去の版のうち最も厳しい区分）だけを使い、まとめ用に別の判定は持たない。
+  区分は出来事の台帳と同じ正本（両方の置き場所と過去の版のうち最も厳しい区分）だけを使い、まとめ用に別の判定は持たない。
 - 処理済みは台帳（.goalie/knowledge-digest.json）に投稿の同一性（visibility|source:scope:id）→ 版（content_hash）で残し、
   次の回は続きから。版が変わった投稿は再処理、deleted: true の投稿はまとめの出典から外して削除印を残す。
 - 1 回に扱うトピック数と投稿数に上限がある。トピックの枠の半分は新しい順（学習の補助点が同じなら新しさ順）、
@@ -15,11 +15,11 @@
   決めたトピックは台帳に残し、続報も同じトピックに束ねる。同じ区分・取得元・範囲で最低 min_units のスレッドに出る語だけを
   新しいトピックにする（足切り）。
 - 学習（learning.py）はトピックの処理順の補助にだけ使う。台帳が無い・無効・空なら決定的な順だけで動く。
-  表示順・レベル・降格には一切使わない（shadow → 監査 → 採用の不変条件は出来事一覧側のまま）。
+  表示順・レベル・降格には一切使わない（shadow → 監査 → 採用の不変条件は振り分け側のまま）。
 - 共有と非共有は別トピックにする（キーに区分を含める）。非共有のまとめは Wiki の private/ の下だけに書き、
   Git の除外を確かめられないときは書かない。共有側のファイルには非共有の本文・題・投稿 ID を出さない。
-- まとめの本文は決定的な骨格（見出し・要点・時系列と出典）。モデルは新しく呼ばない。出来事一覧の振り分け
-  （event_triage）が既に Copilot で作った要約があれば、同じ区分の範囲で「要約（出来事一覧より）」として載せる。
+- まとめの本文は決定的な骨格（見出し・要点・時系列と出典）。モデルは新しく呼ばない。投稿の振り分け
+  （event_triage）が既に Copilot で作った要約があれば、同じ区分の範囲で「要約（振り分けより）」として載せる。
 - 生成節は区切り（%% goalie:begin %% 〜 %% goalie:end %%）の間だけを差し替え、外側の手書きと、goalie が持たない
   frontmatter の項目は残す。前回生成した節とノート全文のハッシュを台帳に持ち、生成節が変わっていたら（手書き）更新を
   保留する。書き込み直前にもファイルを読み直し、確認の後に変わっていたら保留する。goalie が作っていない同名ファイルや
@@ -67,7 +67,7 @@ MAX_POSTS = 100                 # 1 回に取り込む投稿数（削除・非�
 MIN_UNITS = 3                   # 新しいトピックにする語が出てくるスレッド（無ければ投稿）の最低数
 MAX_TIMELINE = 200              # 時系列に書く投稿の数（新しい方から）
 MAX_POINTS = 3                  # 要点に抜き出す文の数
-MAX_SUMMARIES = 5               # 出来事一覧の要約を載せる数
+MAX_SUMMARIES = 5               # 振り分けの要約を載せる数
 EXCERPT = 80
 LIMITS = {"max_topics": (MAX_TOPICS, 1, 50), "max_posts": (MAX_POSTS, 1, 1000), "min_units": (MIN_UNITS, 1, 50)}
 EXIT_OK, EXIT_ERROR, EXIT_LOCKED = 0, 1, 3
@@ -104,7 +104,7 @@ def _sha(text: str) -> str:
 def settings(hub: Path) -> dict:
     """goalie.json の knowledge_digest。enabled は event_switch の実効状態（段の選択と同じ判定）。
 
-    enabled が未指定なら振り分け（一覧が ON で event_triage が有効）に追随し、true なら一覧が止まっていても
+    enabled が未指定なら振り分け（event_triage が有効）に追随し、true なら振り分けが止まっていても
     独立して動き、false なら止める。書き先は Wiki の digest/ と private/digest/ だけで、ほかのページや
     集約マークダウンには触れない。型が不正な項目は既定値に倒す（event_levels と同じ）。"""
     try:
@@ -470,7 +470,7 @@ def share_posts(chosen: list[str], groups: dict[str, list[dict]], budget: int) -
 # ---------------------------------------------------------------- まとめのノート
 
 def event_summaries(hub: Path, by_id: dict) -> dict[str, tuple[str, str, str, frozenset[str]]]:
-    """出来事一覧の振り分けが既に作った要約（同一性 → (出来事, 要約, 区分, 出典集合)）。出来事一覧を使っていなければ {}。"""
+    """振り分けが既に作った要約（同一性 → (出来事, 要約, 区分, 出典集合)）。振り分けを使っていなければ {}。"""
     try:
         import event_list as fe
         import event_triage
@@ -568,7 +568,7 @@ def render_block(key: str, topic: dict, by_id: dict[str, dict], ledger: dict, su
         if len(notes) >= MAX_SUMMARIES:
             break
     if notes:
-        lines += ["", "## 要約（出来事一覧より）", *notes]
+        lines += ["", "## 要約（振り分けより）", *notes]
     lines += ["", "## 時系列と出典"]
     ordered = sorted(present, key=lambda i: (_moment(i), i["identity"]))
     if len(ordered) > MAX_TIMELINE:
@@ -1021,12 +1021,12 @@ def _drop_shared_note(hub: Path, wiki: Path, path: Path, result: dict) -> bool:
 
 def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_posts: int, now: dt.datetime,
          *, retract_only: bool = False) -> dict:
-    # 区分は出来事一覧と同じ正本（最も厳しい区分）。まとめ用に別の区分判定や版の台帳は持たない。
+    # 区分は出来事の台帳と同じ正本（最も厳しい区分）。まとめ用に別の区分判定や版の台帳は持たない。
     items, warnings, private_ids = post_store.load_with_private_ids(hub)
     post_store.report_warnings(warnings, "knowledge_digest")
     ledger = load_ledger(hub)
     stamp = now.isoformat(timespec="seconds")
-    # 出来事一覧の pin と横断設定には元の出典 ID、まとめには区分付き ID を使う。
+    # 出来事の pin と横断設定には元の出典 ID、まとめには区分付き ID を使う。
     sources = {item["identity"]: item for item in items}
     summaries = {}
     for ident, (event, text, vis, ids) in event_summaries(hub, sources).items():
@@ -1327,7 +1327,7 @@ def _run(hub: Path, vault: Path, wiki: Path, conf: dict, max_topics: int, max_po
     result["remaining"] = sum(len(rows) for rows in groups.values()) - result["posts"]
     # 未処理の投稿数と話題待ちの投稿数を台帳にも残す（まとめは振り分けと同じ段なので間隔は変えず、件数を見えるように
     # するだけ）。まとめは処理済みにも時間での再訪を持たない: 本文は投稿から決定的に作るので、投稿が同じなら作り直しても
-    # 同じになる。処理済みの投稿は版・出典・出来事一覧の要約が変われば、話題は投稿が加わる・変わると再び対象になる。
+    # 同じになる。処理済みの投稿は版・出典・振り分けの要約が変われば、話題は投稿が加わる・変わると再び対象になる。
     # 話題待ちは毎回数え直し、同じ話題の投稿が増えれば対象になる（永久に外す経路は無い）。
     ledger["backlog"] = {"posts": result["remaining"], "waiting": result["waiting"], "at": stamp}
     save_ledger(hub, ledger)

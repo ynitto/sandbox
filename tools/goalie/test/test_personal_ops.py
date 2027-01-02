@@ -511,7 +511,7 @@ class PersonalOpsTest(unittest.TestCase):
             temp /= f"深い 階層 {level:02d}"
         temp.mkdir(parents=True)
         output = self.e2e_cli(temp)
-        for check in ("合成 E2E 合格", "集約マークダウンからの出来事一覧", "提案の方向性", "非共有の扱い", "固定", "学習",
+        for check in ("合成 E2E 合格", "集約マークダウンからの振り分け", "今日のカードからの提案", "以前の出来事ノートの取り込み", "非共有の扱い", "固定", "学習",
                       "再実行", "テスト 環境", "BOM 付き・CRLF", "大文字小文字", "開いたまま"):
             self.assertIn(check, output)
         self.assertEqual(list(temp.iterdir()), [], "合成 E2E のフォルダが残りました")

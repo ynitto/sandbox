@@ -1700,7 +1700,7 @@ def warning_lines(hub: Path) -> list[str]:
 def load(hub: Path) -> tuple[list[dict], list[dict]]:
     """ハブの置き場所から (項目, 警告) を返す。印付けの台帳の印を重ねる。置き場所が無ければ ([], [])。
 
-    同じ投稿の区分は、両方の置き場所と過去に確認した版のうち最も厳しいものになる（出来事一覧もまとめもこれを正本にする）。"""
+    同じ投稿の区分は、両方の置き場所と過去に確認した版のうち最も厳しいものになる（出来事の台帳もまとめもこれを正本にする）。"""
     items, warnings, _ = load_with_private_ids(hub)
     return items, warnings
 
@@ -2366,7 +2366,7 @@ def guard(hub, identities, *, recorded=None, hashes=None, shared=False, snapshot
 
 def _posts_evidence(evidence) -> bool:
     # 旧台帳の根拠も版・共有区分の照合と撤回の対象にする。
-    # 根拠の kind は post_due_soon などの信号名や出来事一覧の post_event（旧名 post_feed）。どれも出所の収集元は posts。
+    # 根拠の kind は post_due_soon などの信号名や出来事の post_event（旧名 post_feed）。どれも出所の収集元は posts。
     if not isinstance(evidence, dict):
         return False
     kind = evidence.get("kind")

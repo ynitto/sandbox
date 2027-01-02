@@ -1,9 +1,12 @@
-"""出来事一覧と、選んだ出来事だけの提案の下書きを確かめる。Copilot は受け箱の結果で模擬する。"""
+"""出来事の台帳と、選んだ出来事だけの提案の下書きを確かめる。Copilot は受け箱の結果で模擬する。
+
+本番はノートと一覧を作らない（面なしは test_event_removal）。ここでは surfaces=True で、台帳から面を作り直せることも確かめる。"""
 import datetime as dt
 import json
 import shutil
 from pathlib import Path
 import unittest
+from unittest import mock
 
 import test_obsidian_frontend as base_tests
 import discovery
@@ -26,12 +29,20 @@ class EventListTests(unittest.TestCase):
         self.inbox = self.base.parent / "inbox"
         self.inbox.mkdir()
         fixtures.configure(self.ws, public=[self.inbox])
-        config = ob.read(self.ws / ob.CONFIG)
-        config["events"] = {"events": True, "backfill_hours": 24 * 365, **events}
-        ob.save(self.ws / ob.CONFIG, config)
+        self.tune(**{"backfill_hours": 24 * 365, **events})
+        # 振り分けの設定が無いハブでも、台帳が既にあれば取り込みを続ける。
+        ledger = self.ws / fe.STATE
+        if not ledger.exists():
+            ob.save(ledger, {"version": 1})
         if policy:
             self.policy["discovery"]["collectors"]["posts"] = {"enabled": True, "harvest": False}
             self.save_policy()
+
+    def tune(self, **values):
+        """件数と日数の調整値を、このテストの間だけ変える（利用者の設定ではなくコードの既定値）。"""
+        patcher = mock.patch.dict(fe.DEFAULTS, values)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def item(self, external_id, body="本文です", **fields):
         fields.setdefault("status", "open")
@@ -49,9 +60,8 @@ class EventListTests(unittest.TestCase):
 
     def sync(self, now=None):
         with goalie.locked(self.ws):
-            fe.sync(self.ws, goalie, self.base, ob.read(self.ws / ob.CONFIG), 0, now=now or NOW)
+            fe.sync_internal(self.ws, goalie, self.base, ob.read(self.ws / ob.CONFIG), 0, now=now or NOW, surfaces=True)
             ob.ideas(self.ws, goalie, self.base, 0)
-            fe.link(self.ws, goalie, self.base, ob.read(self.ws / ob.CONFIG))
 
     def events(self):
         return sorted((self.base / "events").rglob("*出来事*.md"))
@@ -324,19 +334,22 @@ class EventListTests(unittest.TestCase):
                 title="題", why="理由", steps=["確認"], done_when="完了", size="small",
                 risk="readonly", route="goal"))), "d")
 
-    def test_disabled_without_events_setting(self):
+    def test_unused_hub_starts_nothing(self):
+        """振り分けの設定も台帳も無いハブでは、廃止した events が残っていても何も始めない。"""
         self.prepare()
+        (self.ws / fe.STATE).unlink()
         config = ob.read(self.ws / ob.CONFIG)
-        config.pop("events")
-        ob.save(self.ws / ob.CONFIG, config)
+        ob.save(self.ws / ob.CONFIG, {**config, "events": {"events": True}})
         self.item("m1", needs_reply=True)
         ob.sync(self.ws, goalie, 0)
         self.assertEqual(self.events(), [])
+        self.assertFalse((self.ws / fe.STATE).exists())
 
     def test_old_feed_key_does_not_enable_runtime(self):
         self.prepare()
         config = ob.read(self.ws / ob.CONFIG)
-        config["feed"] = config.pop("events")
+        config["feed"] = {"feed": True}
+        (self.ws / fe.STATE).unlink()
         ob.save(self.ws / ob.CONFIG, config)
         self.item("m1", needs_reply=True)
         ob.sync(self.ws, goalie, 0)
@@ -456,7 +469,10 @@ class EventListTests(unittest.TestCase):
         self.prepare()
         source = self.item("m1", "田中です。金曜までに見積りをください。", needs_reply=True, author="田中")
         self.item("m2", "全体連絡です。", status="done")
-        ob.sync(self.ws, goalie, 0)   # 毎分の巡回の入口からも動く
+        ob.sync(self.ws, goalie, 0)   # 毎分の巡回の入口は台帳だけを進め、面は作らない
+        self.assertEqual(len(fe.load(self.ws)["events"]), 1)
+        self.assertEqual(self.events(), [])
+        self.sync()
         [path] = self.events()
         note = ob.Note(path)
         self.assertEqual((note.fields["category"], note.fields["direction"], note.fields["status"]),
@@ -488,9 +504,9 @@ class EventListTests(unittest.TestCase):
         self.assertIn("手順: 過去の見積りを探す → 返信案を作る", row["why"])
         goalie.read_sync_proposal(queued)   # 既存の提案キューの形式に合う
         [idea] = (self.base / "ideas").glob("*.md")
-        note = ob.Note(path)
-        self.assertEqual(note.fields["propose_status"], "できた")
-        self.assertEqual(note.fields["proposal"], f"[[{idea.relative_to(self.base.parent).with_suffix('').as_posix()}]]")
+        self.assertEqual(ob.Note(path).fields["propose_status"], "できた")
+        [event] = fe.load(self.ws)["events"].values()
+        self.assertEqual(event["propose"]["proposal_id"], row["id"])   # 台帳から提案をたどれる
 
         # 採否は今の提案ノートで行い、承認後は既存の登録で仕事になる（出典は集約マークダウン）。
         idea.write_text(idea.read_text(encoding="utf-8").replace('decision: ""', "decision: 承認"), encoding="utf-8")
@@ -919,6 +935,7 @@ class EventListTests(unittest.TestCase):
         self.assertEqual(data["proposals"], {"approved": 1, "rejected": 0, "pending": 0})
         self.assertIsNotNone(data["latency_median_sec"])
         text = fe.describe_stats(data)
+        self.assertIn("見送り 33%（1/3）", text)
         self.assertIn("方向性あり: 1 件。提案を作る 100%（1/1）", text)
         self.assertIn("承認率 100%（1/1）", text)
 
@@ -977,8 +994,7 @@ class EventListTests(unittest.TestCase):
     def test_bad_events_setting_does_not_stop_requests(self):
         self.prepare()
         config = ob.read(self.ws / ob.CONFIG)
-        config["events"]["max_drafts_per_day"] = "many"
-        ob.save(self.ws / ob.CONFIG, config)
+        ob.save(self.ws / ob.CONFIG, {**config, "events": {"max_drafts_per_day": "many"}})
         path = self.base / "threads/相談.md"
         ob.create(path, dict(note_type="goalie-thread", thread_id="th-x", submit_seq=1), "### 人\n質問です")
         ob.sync(self.ws, goalie, 0)

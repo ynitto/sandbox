@@ -3527,7 +3527,7 @@ def proposal_queue(d: Path) -> list[dict]:
 
 
 def proposal_remaining(config: dict, rows: list[dict], ts: float) -> int:
-    # 出来事一覧で人が選んだ出来事の提案は、出来事一覧側の上限（events.max_drafts_per_day）で数える。
+    # 本人が「今日」のカードや既存ノートで選んだ提案は、ここの枠では数えない。
     used = sum(today(dt.datetime.fromisoformat(received).timestamp()) == today(ts)
                for row in rows if (received := row.get("received_at")) and row.get("origin") not in ("events", "knowledge"))
     return max(0, config["proposals_per_day"] - used)
@@ -3618,6 +3618,9 @@ def receive_discovery(d: Path, policy: dict, inflight: dict, filename: str, prop
             prior_ids = set(row.get("signal_ids", []))
             if prior_ids == evidence.keys() or (row.get("status") == "rejected" and prior_ids.intersection(evidence)):
                 return denied("同じ出典の仕事は受付済みまたは却下済みです")
+        import event_list
+        if event_list.settled(d, {"evidence": list(evidence.values())}, rows):
+            return denied("同じ投稿は「今日」のカードか出来事ノートで扱いを決めています")
         if not proposal_remaining(config, rows, ts) or sum(
             row.get("evaluation_id") == ident for row in rows
         ) >= evaluation["remaining"]:
@@ -7469,7 +7472,7 @@ def build_parser() -> argparse.ArgumentParser:
     diagnosis.add_argument("--trace-test-event", nargs="?", const="setup-wizard-test", metavar="REQUEST_ID",
                         help="テストイベントが同期 inbox から outbox までどこで止まったかを追う（既定 setup-wizard-test）")
 
-    e2e = sub.add_parser("system e2e", help="合成データで依頼・出来事一覧・提案の方向性・集約マークダウンの読み取りを確認する")
+    e2e = sub.add_parser("system e2e", help="合成データで依頼・投稿の振り分け・今日のカード・提案の方向性・集約マークダウンの読み取りを確認する")
     e2e.add_argument("--dir", help="ハブのフォルダ（ウィザードのツールパスを参照する場合）")
     e2e.add_argument("--change-watch", help="change-watch の実行ファイル、.pyz または .py")
     e2e.add_argument("--bridge", help="teams_bridge.py のパス")

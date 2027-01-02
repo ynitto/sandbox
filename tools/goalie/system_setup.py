@@ -38,7 +38,7 @@ GOALIE_MODULES = (
     "goalie.py", "system_setup.py", "runner.py", "internal_requests.py", "internal_transport.py", "job_sweep.py", "job_unstick.py", "queue_cli.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
     "personal_ops.py", "posts.py", "posts_doctor.py", "posts_normalize.py", "posts_mark.py", "event_list.py",
-    "stages.py", "auto_update.py", "event_triage.py", "event_cards.py", "event_levels.py", "event_audit.py", "learning.py", "knowledge_digest.py", "knowledge_pages.py",
+    "daily_report.py", "stages.py", "auto_update.py", "event_triage.py", "event_cards.py", "event_levels.py", "event_audit.py", "learning.py", "knowledge_digest.py", "knowledge_pages.py",
     "knowledge_curate.py", "event_switch.py", "derivatives.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py", "layout.py", "report_ticket.py",
     "machine_steps.py", "check_gate.py", "execution_exceptions.py", "action_approvals.py", "criteria.py", "judgment_review.py",
@@ -536,12 +536,20 @@ HARVEST_SCHEDULE = {"at": ["06:00", "13:00", "20:00"], "grace_hours": 6}
 OLD_HARVEST_SCHEDULE = {"at": "08:00", "grace_hours": 6}   # 前の版のウィザードが書いた既定値
 
 
+# 投稿の要約と振り分け（Copilot は事前フィルターで決まらない中間だけ）。キーワードは本人が足す。
+TRIAGE_DEFAULTS = {"max_per_day": 200, "watch_keywords": [], "mute_keywords": [],
+                   "watch_senders": [], "mute_senders": [], "audit_percent": 2, "audit_max_per_day": 20}
+# 投稿を自動で提案にするか。以前の「出来事一覧」の記録（events: on / off）は、この同意に読み替えない。
+PROPOSAL_MODES = {"on": "する", "off": "しない（振り分けと今日のカードは使う）"}
+
+
 def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, posts_public=None, posts_private=None, names=None,
-                         events: str = "off", today: dict | None = None,
-                         previous_triage: dict | None = None, events_explicit: bool = False) -> str:
+                         post_proposals: str = "", today: dict | None = None,
+                         previous_triage: dict | None = None) -> str:
     """ハブの .goalie/config/goalie.json。goalie run と batch の設定は DAG に書かず、ここにまとめる。
 
     today は {"today_pilot": 値}。手で変えた値を再実行で戻さないよう、呼び出し側が今の値を渡す。
+    post_proposals は「投稿を自動で提案にする」の選択（on / off）。空（未選択）なら振り分けと候補収集の段を足さない。
     """
     proposals = supports_proposal_sync(hub)
     config = {
@@ -604,21 +612,12 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, posts_public
         config["posts"] = places
     else:
         config.pop("posts", None)
-    if events == "on":
-        # 出来事の要約と振り分け（Copilot は事前フィルターで決まらない中間だけ）。キーワードは本人が足す。
-        # ウィザードをやり直しても、本人が書いたキーワード・学習・監査の設定は残す。
-        triage = {"max_per_day": 200, "watch_keywords": [], "mute_keywords": [],
-                  "watch_senders": [], "mute_senders": [], "audit_percent": 2, "audit_max_per_day": 20}
-        if isinstance(saved.get("event_triage"), dict):
-            triage.update(saved["event_triage"])
-        triage.update(dict(previous_triage or {}))
-        if events_explicit:
-            triage.pop("enabled", None)
-        config["event_triage"] = triage
-    elif isinstance(config.get("event_triage"), dict):
-        config["event_triage"]["enabled"] = False
-    if proposals:
-        config.setdefault("harvest", {})
+    if post_proposals in PROPOSAL_MODES:
+        # どちらを選んでも振り分けと「今日」のカードは使う。無いときだけ足し、本人の値（明示停止も）は変えない。
+        if "event_triage" not in saved:
+            config["event_triage"] = {**json.loads(json.dumps(TRIAGE_DEFAULTS)), **(previous_triage or {})}
+        if proposals:
+            config.setdefault("harvest", {})
     config.update(today or {})
     return json_text(config)
 
@@ -670,12 +669,11 @@ def machine_store(routing: dict, default: Path) -> Path:
     return Path(store)
 
 
-# 出来事一覧（obsidian.json の events.events）と、候補収集（harvest、既定は 6・13・20 時）の投稿の扱い。
+# 投稿の収集元と、廃止した出来事一覧の設定の旧名。
 OLD_POSTS = "info_intake"
-OLD_FEED = "intake"
 
 
-# 出来事一覧の旧名。実行時は読まず、初期設定の再実行でだけ移す。
+# 出来事の台帳とノートの旧名。実行時は読まず、初期設定の再実行でだけ移す。
 OLD_EVENT_FILES = (
     ("feed-events.json", "events.json"),
     ("feed-recurrence.json", "event-recurrence.json"),
@@ -1434,18 +1432,14 @@ def migrate_posts(data: dict) -> bool:
     return True
 
 
-EVENTS_MODES = {
-    "on": "使う（既定 6・13・20 時の候補収集では同じ投稿を扱いません）",
-    "off": "使わない",
-}
-EVENTS_ANSWERS = {"1": "on", "0": "off"}
+ON_OFF_ANSWERS = {"1": "on", "0": "off"}
 # 「今日」（goalie.json の today_pilot）。
 TODAY_MODES = {
     "on": "使う（Copilot への受け渡しは別設定、依頼の OK は人）",
     "off": "使わない",
 }
 # ワークスペースにできないハブ（読めない目標の state.json がある）では使えないもの。
-WORKSPACE_ONLY = "出来事一覧・提案・候補収集（既定は 6・13・20 時）"
+WORKSPACE_ONLY = "投稿の振り分け・提案・候補収集（既定は 6・13・20 時）"
 DEFAULT_WIKI_DIR = "llm-wiki"
 # ハブの自動実行が、依頼を別の作業セッションへ渡すときに Copilot が使うツール（ハブの policy.json の tools.allow）。
 SESSION_TOOL = "create_session"
@@ -1472,7 +1466,7 @@ GROUPS = (
     ("自動実行", ("dagu", "stay", "session_tool", "hook_mode", "retention")),
     ("Obsidian", ("obsidian", "wiki_dir")),
     ("Teams・メールの読み込み", ("posts_public", "posts_private", "posts_me", "posts_copilot")),
-    ("Obsidianに出す機能", ("events", "digest", "today", "today_vault")),
+    ("投稿の提案と今日", ("post_proposals", "digest", "today", "today_vault")),
     ("業務係", ("routines",)),
 )
 FIELDS = {
@@ -1487,22 +1481,23 @@ FIELDS = {
     "stay": ("Copilotの待ち時間", "次の依頼を待つ時間です。既定は待ちません。"),
     "session_tool": ("作業セッションの作成", "Copilot が依頼を別のセッションへ渡すために使います。既定は許可します。"),
     "hook_mode": ("フックの扱い", "補助は危険な操作だけ承認を求めます。厳格は許可したもの以外を止めます。"),
-    "obsidian": ("使うvault", "依頼や出来事を表示する場所です。選択が必要です。"),
+    "obsidian": ("使うvault", "依頼・提案・今日を表示する場所です。選択が必要です。"),
     "wiki_dir": ("Wikiの置き場所", "まとめの保存先です。既定は vault 内の llm-wiki です。"),
     "posts_public": ("共有の書き出しフォルダ", "ここに置いた投稿は、チャット・DM も含めて共有になります。"),
     "posts_private": ("非共有の書き出しフォルダ", "非共有の原文は vault・同期・検索索引の外に置きます。"),
     "posts_me": ("自分の呼び名", "自分宛ての投稿に印を付けます。未設定なら印を付けません。"),
     "posts_copilot": ("非共有をCopilotに渡す", "未設定は渡しません。渡すと非共有の投稿も要約・提案・ナレッジの対象です。"),
     "retention": ("古い記録の片付け", "未設定は消しません。有効にするときは対象の件数と最古日を確認します。"),
-    "events": ("出来事一覧", "既定は使います。止めると一覧への追加と振り分けが止まります。"),
-    "digest": ("ナレッジのまとめ", "既定は一覧に追随します。止めると Wiki にまとめを追加しません。"),
+    "post_proposals": ("投稿を自動で提案にする",
+                       "する・しないのどちらでも、振り分けと今日のカードは使います。前回の選択や収集の停止指定がなければ既定ONです。"),
+    "digest": ("ナレッジのまとめ", "既定は振り分けに追随します。止めると Wiki にまとめを追加しません。"),
     "today": ("今日のページ", "既定は表示のみです。止めると表示の更新と候補の配信が止まります。"),
     "today_vault": ("今日のノートを見る範囲",
                     "「今日」のある Vault が本人だけのものなら、非共有の問いもノートに出せます。"
                     "共有している・分からない場合は伏せたままです。"),
     "routines": ("業務係を使う", "定型業務の管理場所を作ります。既定では作りません。"),
 }
-DIGEST_MODES = {"1": "一覧に追随", "2": "独立ON", "0": "OFF"}
+DIGEST_MODES = {"1": "振り分けに追随", "2": "独立ON", "0": "OFF"}
 # 集約マークダウンの置き場所の項目 → goalie.json の posts の区分。
 POSTS_PLACES = {"posts_public": "public", "posts_private": "private"}
 
@@ -1538,7 +1533,7 @@ class Options:
     posts_public: list[str] | None = None
     posts_private: list[str] | None = None
     posts_me: list[str] | None = None
-    events: str | None = None
+    post_proposals: str | None = None
     today: str | None = None
     session_tool: str | None = None
     hook_mode: str | None = None
@@ -1645,7 +1640,7 @@ class Wizard:
         self.posts_changes = {}
         self.retention_change = None
         self.digest_choice = None
-        self.picked_events: str | None = None
+        self.picked_proposals: str | None = None
         self.picked_today: str | None = None
         self.today_match: tuple | None = None   # 「今日」の取得元の照合結果（条件, 不一致か）
         self.picked_dispatch: bool | None = None   # 「今日」の Copilot 配信を画面で選び直したときだけ
@@ -1738,7 +1733,7 @@ class Wizard:
         self.routine_folder = self.setting("routines", None, None, saved=self.settings.get("routines"))
         self.posts_places = {key: self.places(key) for key in POSTS_PLACES}
         self.posts_me = self.names("posts_me", self.args.posts_me)
-        self.events = self.events_mode()
+        self.post_proposals = self.proposals_mode()
         self.today, self.today_block = self.resolve_today()
         self.stay = self.copilot_stay()
         self.session_tool = self.session_tool_mode()
@@ -1855,34 +1850,24 @@ class Wizard:
         self.sources["roots"] = "既定"
         return [str(self.root)]
 
-    def events_mode(self) -> str:
-        """出来事一覧を、画面での変更、渡された値、前回の値の順に決める。どれもなければ使う（on）。"""
-        try:
-            data = read_object(layout.place(self.hub, "obsidian.json"), {})
-            current = data.get("events", {})
-            # ウィザードの確認中だけ、未移行の旧 feed から前回の停止を読む。実行時は events だけを見る。
-            old = data.get("feed")
-            if isinstance(old, dict):
-                if "events" not in data:
-                    current = old
-                elif isinstance(current, dict):
-                    current = _merge_stop(old, current)
-                    if _stopped_flag(old) or _stopped_flag(current):
-                        current = {**current, "events": False}
-        except (OSError, ValueError):
-            current = {}
-        flag = current.get("events") if isinstance(current, dict) else None
-        if isinstance(current, dict) and OLD_FEED in current:
-            flag = current[OLD_FEED] is True and current.get("events", True) is True
-        previous = ("on" if flag else "off") if isinstance(flag, bool) else (
-            self.settings.get("events") if self.settings.get("events") in EVENTS_MODES
-            else self.settings.get("feed"))
-        for source, value in (("変更", self.picked_events), ("指定", self.args.events),
-                              ("前回", previous)):
-            if value in EVENTS_MODES:
-                self.sources["events"] = source
+    def proposals_mode(self) -> str:
+        """画面・引数・保存した選択がなければ収集の停止指定を尊重する。"""
+        for source, value in (("変更", self.picked_proposals), ("指定", self.args.post_proposals),
+                              ("前回", self.settings.get("post_proposals"))):
+            if isinstance(value, str) and value in PROPOSAL_MODES:
+                self.sources["post_proposals"] = source
                 return value
-        self.sources["events"] = "既定"
+        try:
+            policy = read_object(self.hub / "policy.json", {})
+            migrate_posts(policy)
+            self.posts_collector_enabled(policy)
+            posts = policy.get("discovery", {}).get("collectors", {}).get("posts", {})
+            if posts.get("harvest") is False and self.settings.get("events") != "on":
+                self.sources["post_proposals"] = "停止指定"
+                return "off"
+        except (OSError, ValueError, RecursionError):
+            pass  # 設定の反映時に読み取りエラーを報告する
+        self.sources["post_proposals"] = "既定ON"
         return "on"
 
     def places(self, key: str) -> list[Path]:
@@ -2005,13 +1990,39 @@ class Wizard:
             preview["event_triage"] = dict(preview["feed_triage"])
         elif isinstance(preview.get("event_triage"), dict) and isinstance(preview.get("feed_triage"), dict):
             preview["event_triage"] = _merge_stop(preview["feed_triage"], preview["event_triage"])
-        if self.events == "on" and not isinstance(preview.get("event_triage"), dict):
-            preview["event_triage"] = {}     # 一覧を使うときはウィザードが振り分けの設定を書く
+        if self.post_proposals:
+            preview.setdefault("event_triage", {})     # 既定ONでも振り分けの設定を補う
         try:
             self.update_features(preview)
         except ValueError:
             pass
-        return event_switch.effective_from(self.events == "on", preview)
+        return event_switch.effective_from(preview)
+
+    def planned_routes(self) -> dict | None:
+        """反映した後の設定での、投稿が提案になる経路。設定を読めなければ None。"""
+        try:
+            config = {**read_object(self.hub / GOALIE_CONFIG, {}), **self.today_block}
+            if isinstance(config.get("feed_triage"), dict):
+                config["event_triage"] = _merge_stop(config["feed_triage"], config.get("event_triage", {}))
+            if self.make_workspace or supports_proposal_sync(self.hub):
+                config.setdefault("event_triage", {})
+                config.setdefault("harvest", {})
+                policy = read_object(self.hub / "policy.json", {})
+                migrate_posts(policy)
+                policy = self.policy_with_choice(policy)
+            else:
+                policy = read_object(self.hub / "policy.json", {})
+            return event_switch.proposal_routes(config, policy)
+        except (OSError, ValueError, RecursionError):
+            return None
+
+    def route_line(self, routes: dict | None) -> str:
+        message = routes["message"] if routes else "投稿が提案になる経路: 設定を確認できません（未確認）"
+        if self.sources["post_proposals"] == "既定ON":
+            return "投稿の自動提案は既定ONです。" + message
+        if self.sources["post_proposals"] == "停止指定":
+            return "投稿の自動提案は harvest: false のためOFFを維持します。" + message
+        return message
 
     def feature_rows(self) -> dict[str, str]:
         try:
@@ -2052,7 +2063,8 @@ class Wizard:
         return {
             "posts_copilot": copilot,
             "retention": retention_label,
-            "events": "使う" if self.events == "on" else "使わない",
+            "post_proposals": PROPOSAL_MODES[self.post_proposals]
+                              + ("・振り分けは停止中" if event_switch.triage_stopped(config) else ""),
             "digest": DIGEST_MODES[mode] + (("（ON）" if followed else "（OFF）") if mode == "1" else ""),
             "today": today_label(self.today, self.today_block.get("today_pilot"),
                                  unmatched=self.today_sources_unmatched()),
@@ -2124,12 +2136,15 @@ class Wizard:
                 f"{rows['obsidian']}、Wiki {self.wiki_dir}",
                 f"共有用 {len(self.posts_places['posts_public'])}件、非共有用 {len(self.posts_places['posts_private'])}件、"
                 f"呼び名{'あり' if self.posts_me else 'なし'}、非共有をCopilotに{rows['posts_copilot']}",
-                f"一覧 {rows['events']}、まとめ {rows['digest']}、今日 {rows['today']}、"
+                f"投稿を自動で提案に {rows['post_proposals']}、まとめ {rows['digest']}、今日 {rows['today']}、"
                 f"今日のノート {rows['today_vault']}",
                 rows["routines"],
             ]
             for number, ((name, _), summary) in enumerate(zip(GROUPS, summaries, strict=True), 1):
                 print(f"  {number}. {name}: {summary}")
+            print(f"  {self.route_line(self.planned_routes())}")
+            if retired := event_switch.retired_notice(self.hub):
+                print(f"  {retired}")
             if vault is None:
                 print(f"Obsidian の vault を {item('obsidian')} で選んでください。")
             if needs_source:
@@ -2233,13 +2248,13 @@ class Wizard:
         elif key == "retention":
             self.pick_retention()
         elif key == "digest":
-            answer = input("まとめ（1: 一覧に追随、2: 独立に動かす、0: 止める、Enter: 変更しない） > ").strip()
+            answer = input("まとめ（1: 振り分けに追随、2: 独立に動かす、0: 止める、Enter: 変更しない） > ").strip()
             if answer in DIGEST_MODES:
                 self.digest_choice = answer
             elif answer:
                 print("1、2、0 のいずれかを入力してください。")
-        elif key == "events":
-            self.pick_events()
+        elif key == "post_proposals":
+            self.pick_proposals()
         elif key == "today":
             self.pick_today()
         elif key == "today_vault":
@@ -2254,8 +2269,8 @@ class Wizard:
             self.pick_stay()
         elif key == "session_tool":
             answer = input("作業セッションの作成（1: 許可する、0: 許可しない、Enter: 変更しない） > ").strip()
-            if answer in EVENTS_ANSWERS:
-                self.picked_session_tool = EVENTS_ANSWERS[answer]
+            if answer in ON_OFF_ANSWERS:
+                self.picked_session_tool = ON_OFF_ANSWERS[answer]
             elif answer:
                 print("1 か 0 を入力してください。")
         elif key == "hook_mode":
@@ -2357,10 +2372,17 @@ class Wizard:
             except ValueError as error:
                 print(error)
 
-    def pick_events(self) -> None:
-        answer = input("出来事一覧（1: 使う、0: 使わない、Enter: 変更しない） > ").strip()
-        if answer in EVENTS_ANSWERS:
-            self.picked_events = EVENTS_ANSWERS[answer]
+    def pick_proposals(self) -> None:
+        print("どちらを選んでも、投稿の振り分けと「今日」のカードは使います。")
+        print("許可するのは、集めた投稿から提案を作る評価だけです。「今日」に出すことと Copilot への配信は「今日のページ」で別に選びます。")
+        try:
+            if event_switch.triage_stopped(read_object(self.hub / GOALIE_CONFIG, {})):
+                print("振り分けは設定で止めてあるため、どちらを選んでも停止中のままです。")
+        except (OSError, ValueError, RecursionError):
+            pass
+        answer = input("投稿を自動で提案に（1: する、0: しない、Enter: 表示どおり） > ").strip()
+        if answer in ON_OFF_ANSWERS:
+            self.picked_proposals = ON_OFF_ANSWERS[answer]
         elif answer:
             print("1 か 0 を入力してください。")
 
@@ -2382,7 +2404,7 @@ class Wizard:
     def pick_today(self) -> None:
         answer = input("「今日」（1: 使う・表示のみ、2: 使う・Copilot配信あり、0: 使わない、Enter: 変更しない） > ").strip()
         if answer in ("1", "0"):
-            self.picked_today = EVENTS_ANSWERS[answer]
+            self.picked_today = ON_OFF_ANSWERS[answer]
             self.picked_dispatch = False if answer == "1" else None
         elif answer == "2":
             current = (saved_today(self.hub) or {}).get("today_pilot")
@@ -2423,11 +2445,6 @@ class Wizard:
         self.settings = self.state.get("settings")
         if not isinstance(self.settings, dict):
             self.settings = {}
-        if self.settings.get("feed") in EVENTS_MODES:
-            previous = self.settings.get("events")
-            saved = self.settings.pop("feed")
-            self.settings["events"] = "off" if "off" in (previous, saved) else (
-                previous if previous in EVENTS_MODES else saved)
         for suffix in ("public", "private", "me", "sources", "copilot"):
             old_key = f"intake_{suffix}"
             if old_key in self.settings:
@@ -2675,7 +2692,7 @@ class Wizard:
                       "結果は一括診断（system doctor）の「派生物の出典照合」の行で確かめます。")
         else:
             self.note(f"集約マークダウンの置き場所が未指定です。確認画面の {item('posts_public')}・{item('posts_private')} で指定すると、"
-                      "出来事一覧・「今日」・印付けが集約マークダウンを読みます。")
+                      "投稿の振り分け・「今日」・印付けが集約マークダウンを読みます。")
         for path in [*public, *private]:
             if not path.is_dir():
                 self.note(f"{path.as_posix()} はまだありません（外の仕組みが作ります）。")
@@ -2702,50 +2719,23 @@ class Wizard:
 
         policy = self.hub / "policy.json"
         sync = supports_proposal_sync(self.hub)
-        events = self.events_plan(sync)
-        listing = events == "on"
-        enable = (bool(self.posts_me) or listing) and sync
-        missing = enable and (policy.is_symlink() or not policy.is_file())
-        pending = harvest = migrate = False
+        chosen = self.proposals_plan(sync)
+        missing = chosen and (policy.is_symlink() or not policy.is_file())
+        pending = migrate = False
         if missing:
-            self.note(f"{policy} が無いため、harvest の投稿（posts）は未設定です。", alert=True)
-        else:
-            data = read_object(policy) if (enable or events) and policy.is_file() and not policy.is_symlink() else {}
+            self.note(f"{policy} が無いため、投稿の収集元（posts）は未設定です。作成後に再実行してください。", alert=True)
+        elif policy.is_file() and not policy.is_symlink():
+            data = read_object(policy)
             migrate = migrate_posts(data)
-            if enable:
-                discovery = data.get("discovery") if isinstance(data.get("discovery"), dict) else {}
-                collectors = discovery.get("collectors") if isinstance(discovery.get("collectors"), dict) else {}
-                collector = collectors.get("posts", {})
-                if isinstance(collector, dict) and collector.get("enabled") is False:
-                    self.note("投稿の収集は停止したままにします（再開は設定ファイルで enabled を true にします）。")
-                    pending = False
-                else:
-                    pending = not self.posts_collector_enabled(data)
-                if pending and data.get("discovery", {}).get("enabled") is False:
-                    self.note("候補収集（既定は 6・13・20 時）は停止したまま、収集元だけを設定します。")
-                    pending = data["discovery"].get("collectors", {}).get("posts", {}).get("enabled") is not True
-                elif pending:
-                    self.note(f"{policy} の discovery.enabled と discovery.collectors.posts.enabled を true にします。"
-                              + ("出来事ノートから作った提案の出典を照合するのに使います。" if listing
-                                 else "印の付いた項目を harvest が提案の材料として拾います。"))
-                    self.note("discovery.enabled を true にすると、無効にしていない既定の収集元（goalie・plans・skill_feedback）も動きます。")
-            if events:
-                harvest = self.harvest_stopped(data) != listing and (
-                    listing or self.sources["events"] in ("変更", "指定"))
-                if harvest and events == "on":
-                    self.note(f"{policy} の discovery.collectors.posts.harvest を false にし、"
-                              "候補収集（harvest、既定は 6・13・20 時）が投稿を拾わないようにします。同じ出来事が再び提案になるのを防ぎます。")
-                elif harvest:
-                    self.note(f"{policy} の discovery.collectors.posts.harvest を外し、候補収集（harvest、既定は 6・13・20 時）が"
-                              "投稿をまた拾うようにします。")
-        obsidian = layout.place(self.hub, "obsidian.json")
-        switch = bool(events) and self.events_flag(obsidian) is not listing
+            if chosen:
+                planned = self.policy_with_choice(data)
+                pending = planned != data
+                self.note_policy(data, planned, policy)
 
         def create():
-            if events or self.sources.get("events") != "既定":
-                # 再実行と goalie system drift が同じ選択を使えるように残す（選んだものは使える条件が揃う前でも残す。
-                # 既定の「使う」は、実際に反映したときだけ残す）。
-                self.settings["events"] = self.events
+            if self.sources["post_proposals"] in ("変更", "指定"):
+                # 再実行と goalie system drift が同じ選択を使えるように残す。
+                self.settings["post_proposals"] = self.post_proposals
             tracked = False
             for place, rules in privacy_rules.items():
                 posts.ensure_gitignore(place, rules)
@@ -2754,73 +2744,75 @@ class Wizard:
                     tracked = True
                     self.note(f"{place} に除外対象で既に Git 追跡中のファイルがあります。"
                               "Git 同期前に索引と履歴を確認してください（自動削除しません）。", alert=True)
-            if pending or harvest or migrate:
+            if pending or migrate:
                 with self.runner.result_export_lock(self.box / self.runner.TARGETS_LOCK, blocking=True):
                     data = read_object(policy)
                     migrate_posts(data)
-                    if pending:
-                        discovery = data.setdefault("discovery", {})
-                        discovery.setdefault("enabled", True)
-                        discovery.setdefault("collectors", {}).setdefault("posts", {})["enabled"] = True
-                    self.posts_collector_enabled(data)
-                    if harvest:
-                        collector = data.setdefault("discovery", {}).setdefault("collectors", {}).setdefault(
-                            "posts", {})
-                        if events == "on":
-                            collector["harvest"] = False
-                        else:
-                            collector.pop("harvest", None)
-                    self.runner.write_export_json(policy, data)
-            if switch:
-                if not obsidian.is_file() or obsidian.is_symlink():
-                    self.note(f"{obsidian} が無いため、出来事一覧は未設定です。Obsidian の vault を設定して再実行します。",
-                              alert=True)
-                    return "未設定"
-                config = read_object(obsidian)
-                section = config.setdefault("events", {})
-                if not isinstance(section, dict):
-                    raise ValueError("obsidian.json の events はオブジェクトにしてください")
-                section.pop(OLD_FEED, None)
-                section["events"] = listing
-                self.runner.write_export_json(obsidian, config)
-            # policy.json が無くても、出来事一覧の切り替え（obsidian.json）は済ませてから未設定と返す。
+                    self.runner.write_export_json(policy, self.policy_with_choice(data) if chosen else data)
+            if chosen and not missing:
+                # 旧一覧が書いた false と、移行後の手編集を区別する。
+                self.settings.pop("events", None)
             return "要確認" if tracked or overlap else ("未設定" if missing else None)
 
         value = json.dumps({"public": [str(p) for p in public], "private": [str(p) for p in private]}, ensure_ascii=False)
-        ready = not overlap and not missing and not pending and not migrate and not harvest and not switch and privacy_ready
+        ready = not overlap and not missing and not pending and not migrate and privacy_ready
         return self.configured("aggregate_markdown", value, ready, create)
 
-    def events_plan(self, sync: bool) -> str:
-        """出来事一覧の選択を、使える条件と今の設定に照らして説明し、反映する値を返す。"""
+    def proposals_plan(self, sync: bool) -> bool:
+        """設定の適用先があるときだけ収集方針を反映する。"""
         if not sync:
-            if self.events != "off" and not self.make_workspace:
-                self.note("ハブをワークスペースにできないため、出来事一覧は使えません。", alert=True)
-            return ""
-        if self.events == "off":
-            self.note("出来事一覧は使いません（obsidian.json の events.events を false にします）。")
-            return "off"
-        self.note("出来事一覧を使います。毎分の goalie run の vault の段が、書き出しの新着を"
-                  " Obsidian の events/ に出来事ノートとして出し、「提案を作る」を押した出来事だけを提案の下書きに回します。")
-        self.note("下書きは定期実行から依頼を受けたハブの Copilot 作業セッションが書き、ideas/ に提案ノートとして出ます。"
-                  "1 日の下書きの上限などは obsidian.json の events で変えられます。")
+            if not self.make_workspace:
+                self.note("ハブをワークスペースにできないため、投稿の振り分けと提案は使えません。", alert=True)
+            return False
+        if self.post_proposals == "on":
+            self.note("投稿を自動で提案にします。候補収集（harvest、既定は 6・13・20 時）が投稿を集め、ハブの評価が提案を作ります。"
+                      "「今日」の表示と Copilot への配信の許可は変えません。")
+        else:
+            self.note("投稿を自動で提案にしません。振り分けと「今日」のカードは使い、カードで選んだものだけを提案にします。")
         if not self.posts_me:
-            self.note(f"本人の呼び名（確認画面の {item('posts_me')}）が無いと印付けをしないため、出来事の方向性は"
-                      "期限と再発だけから付きます。")
-        return self.events
+            self.note(f"本人の呼び名（確認画面の {item('posts_me')}）が無いと印付けをしないため、"
+                      "返信待ちの判定は集約側の印だけで行います。")
+        return True
 
-    @staticmethod
-    def events_flag(path: Path) -> bool | None:
-        config = read_object(path, {}) if path.is_file() and not path.is_symlink() else {}
-        section = config.get("events", {})
-        if not isinstance(section, dict):
-            raise ValueError("obsidian.json の events はオブジェクトにしてください")
-        return None if OLD_FEED in section else section.get("events") is True
+    def policy_with_choice(self, data: dict) -> dict:
+        """既定値または本人の選択を反映する。enabled の明示停止は維持する。"""
+        data = json.loads(json.dumps(data))
+        self.posts_collector_enabled(data)
+        discovery = data.setdefault("discovery", {})
+        collectors = discovery.setdefault("collectors", {})
+        if "enabled" not in discovery and self.post_proposals == "off":
+            import discovery as sources
+            # 承認後の出典照合には discovery が必要。休止中の他の収集元は起動しない。
+            for name in sources.COLLECTOR_NAMES:
+                if name == "posts":
+                    continue
+                source = collectors.get(name, {})
+                if isinstance(source, dict) and source.get("enabled", name in sources.DEFAULT_ENABLED) is True:
+                    collectors.setdefault(name, {})["enabled"] = False
+        discovery.setdefault("enabled", True)
+        collector = collectors.setdefault("posts", {})
+        collector.setdefault("enabled", True)
+        collector["harvest"] = self.post_proposals == "on"
+        return data
 
-    @staticmethod
-    def harvest_stopped(data: dict) -> bool:
-        """候補収集（harvest、既定は 6・13・20 時）が投稿を拾わない設定か。"""
-        Wizard.posts_collector_enabled(data)
-        return data.get("discovery", {}).get("collectors", {}).get("posts", {}).get("harvest") is False
+    def note_policy(self, before: dict, after: dict, path: Path) -> None:
+        def values(data):
+            discovery = data.get("discovery", {})
+            collector = discovery.get("collectors", {}).get("posts", {})
+            return discovery.get("enabled"), collector.get("enabled"), collector.get("harvest")
+        old, new = values(before), values(after)
+        for name, a, b in zip(("discovery.enabled", "discovery.collectors.posts.enabled",
+                               "discovery.collectors.posts.harvest"), old, new):
+            if a is not b:
+                self.note(f"{path} の {name} を {json.dumps(b)} にします。")
+        if old[0] is not True and new[0] is True:
+            if self.post_proposals == "off":
+                self.note("カードの出典照合のため discovery を有効にし、投稿以外の収集元は無効にします。")
+            else:
+                self.note("discovery.enabled を true にすると、無効にしていない既定の収集元（goalie・plans・skill_feedback）も動きます。")
+        if new[0] is False or new[1] is False:
+            self.note("収集は設定で止めてあるため、停止したままにします。投稿は提案になりません"
+                      "（再開は policy.json の discovery.enabled と discovery.collectors.posts.enabled を true にします）。", alert=True)
 
     @staticmethod
     def posts_collector_enabled(data: dict) -> bool:
@@ -3150,12 +3142,11 @@ class Wizard:
                 digest.pop("enabled", None)
             else:
                 digest["enabled"] = self.digest_choice == "2"
-        triage = data.get("event_triage")
-        if isinstance(triage, dict):
-            if self.events == "off":
-                triage["enabled"] = False
-            elif self.picked_events == "on" or self.args.events == "on":
-                triage.pop("enabled", None)
+        if self.post_proposals:
+            if "event_triage" not in data and "feed_triage" not in data:
+                data["event_triage"] = json.loads(json.dumps(TRIAGE_DEFAULTS))
+            if supports_proposal_sync(self.hub):
+                data.setdefault("harvest", {})
 
     def apply_features(self) -> None:
         path = self.hub / GOALIE_CONFIG
@@ -3180,11 +3171,6 @@ class Wizard:
             assert_event_renames_safe(self.hub)
             moved = migrate_event_vault(self.hub)
             moved.extend(migrate_event_hub(self.hub))
-            if self.settings.get("feed") in EVENTS_MODES:
-                previous = self.settings.get("events")
-                saved = self.settings.pop("feed")
-                self.settings["events"] = "off" if "off" in (previous, saved) else (
-                    previous if previous in EVENTS_MODES else saved)
             moved.extend(migrate_event_config(self.hub))
         if unedited and config_path.is_file() and not config_path.is_symlink():
             digest = content_digest(config_path.read_text(encoding="utf-8-sig"))
@@ -3198,7 +3184,7 @@ class Wizard:
                 state["generated"] = generated
                 replace_file(self.state_path, json_text(state))
         for item in moved:
-            self.note(f"出来事一覧の名前を移しました: {item}")
+            self.note(f"旧名の台帳・ノートを移しました: {item}")
 
     def migrate_post_settings(self) -> None:
         path = self.hub / GOALIE_CONFIG
@@ -3262,9 +3248,10 @@ class Wizard:
         }
         if supports_proposal_sync(self.hub):
             self.note("goalie run が承認待ちの提案を outbox に書き出し、proposal-inbox の採否を取り込みます。"
-                      "harvest は 6 時・13 時・20 時に動きます（猶予 6 時間以内に PC が起きていれば枠ごとに 1 回）。")
+                      "候補収集（harvest）は、設定にあれば 6 時・13 時・20 時に動きます"
+                      "（猶予 6 時間以内に PC が起きていれば枠ごとに 1 回）。")
         elif self.make_workspace:
-            self.note("ハブをワークスペースにした後、提案の同期と harvest を設定に入れます。")
+            self.note("ハブをワークスペースにした後、提案の同期を動かします。")
         else:
             self.note("ハブをワークスペースにできないため、提案の同期と harvest は動かしません。")
         self.note(f"goalie の設定 {settings}（同期フォルダ・成果物・印付け・harvest・番の規則）。")
@@ -3279,7 +3266,7 @@ class Wizard:
                 f"同期フォルダと設定を確認してから、生成した YAML（{names}）を Dagu の DAG ディレクトリへ登録します。",
             ))
         # 新規作成・確認モードでも、画面で明示した値を生成内容に反映する。
-        if self.posts_changes or self.digest_choice or self.retention_change is not None:
+        if self.posts_changes or self.digest_choice or self.post_proposals or self.retention_change is not None:
             rendered = json.loads(contents[settings])
             self.update_features(rendered)
             contents[settings] = json_text(rendered)
@@ -3363,12 +3350,12 @@ class Wizard:
         public, private = self.written_places()
         if public or private:
             self.note(f'外の集約側には python "{self.goalie_path}" posts format で読み取り仕様を取得させてください。')
-            self.note("集約マークダウン: 出来事一覧・「今日」・印付けが、共有と非共有の置き場所の集約マークダウンを読みます"
+            self.note("集約マークダウン: 投稿の振り分け・「今日」・印付けが、共有と非共有の置き場所の集約マークダウンを読みます"
                       "（書き換えません）。非共有の投稿は posts.allow_private_copilot が true のときだけ Copilot に渡します。")
             self.note("共有の置き場所の投稿は、visibility: private でなければ共有として扱います（取得元・チャネル・種類では判定しません）。"
                       "チャット・DM など共有しないものは、非共有の置き場所に書き出してください。")
         if private:
-            self.note("非共有投稿の本文は出来事ノートに、題名・パスはハブの索引や収穫結果に残ります。"
+            self.note("非共有投稿の題名・パス・要約は、ハブの台帳・索引や収穫結果に残ります（以前の版が作った出来事ノートには本文もあります）。"
                       "本人専用の Vault とハブを使い、Git の送信先や同期先のアクセス権を確認してください。")
         if not self.posts_me:
             self.note(f"印付けは、確認画面の {item('posts_me')} で本人の呼び名を指定すると動きます。")
@@ -3387,10 +3374,10 @@ class Wizard:
         except (OSError, ValueError, AttributeError):
             previous = None
         return render_goalie_config(self.hub, self.sync_path, self.artifacts, posts_public=public,
-                                    posts_private=private, names=self.posts_me, events=self.events,
+                                    posts_private=private, names=self.posts_me,
+                                    post_proposals=self.post_proposals,
                                     today=self.today_block,
-                                    previous_triage=previous if isinstance(previous, dict) else None,
-                                    events_explicit=self.picked_events == "on" or self.args.events == "on")
+                                    previous_triage=previous if isinstance(previous, dict) else None)
 
     def resolve_knowledge_wiki(self) -> None:
         """スキルと同じ vault の Wiki（既定 llm-wiki/）。Git 除外の規則に使う。"""
@@ -3685,7 +3672,7 @@ class Wizard:
             self.settings["obsidian_wiki_dir"] = wiki_dir
         self.note(f"選んだ Obsidian 接続先{'（予定）' if preview else ''} {vault}。"
                   f"新規設定の書き込み先フォルダ {wiki}。")
-        self.note("agent/ に出来事一覧、提案、依頼、スレッドを用意します。同期対象外のローカル Vault を選び、機密は書かないでください。")
+        self.note("agent/ に今日、提案、依頼、スレッドを用意します。同期対象外のローカル Vault を選び、機密は書かないでください。")
         self.note(".obsidian/ 配下に QuickAdd・Templater・ホットキー・プロパティ型・ブックマークの設定を"
                   "既存設定を優先して補います。未導入のプラグイン分はスキップします。")
         if not preview:
@@ -3962,7 +3949,7 @@ class Wizard:
             command = "& " + command
         self.note(f'一括診断は {command} system doctor --dir "{self.hub}" を Dagu の実行ユーザーで実行します。')
         self.note("doctor は同期先の inbox と proposal-inbox にある、画面に見えない指示（非表示の HTML など）も検出します。検出したファイルは出所を確かめ、処理前に隔離または修正します。")
-        self.note(f'ローカル合成 E2E は {command} system e2e --dir "{self.hub}" を実行します。専用の一時フォルダで受付・模擬実行・結果回収・出来事一覧・提案・集約マークダウンの読み取り・派生物の出典照合を確認し、終了時に削除します。')
+        self.note(f'ローカル合成 E2E は {command} system e2e --dir "{self.hub}" を実行します。専用の一時フォルダで受付・模擬実行・結果回収・投稿の振り分け・今日のカード・提案・集約マークダウンの読み取り・派生物の出典照合を確認し、終了時に削除します。')
         self.note(f'生成物との差分は {command} system drift --dir "{self.hub}"、設定一式の控えは {command} system backup --dir "{self.hub}" で確認・作成します。')
         self.note(f'承認待ち・入力待ち・滞留中の依頼は {command} system jobs show --dir "{self.hub}" --format html で {(self.box / "status.html").as_posix()} に書き出して確認します。定期的に更新する場合は同じコマンドを Dagu で定期実行します。')
         index_path = self.box / "routing-index.json"
@@ -4145,6 +4132,12 @@ class Wizard:
         if self.confirming and not self.read_only and self.prompt_text and copy_to_clipboard(self.prompt_text):
             self.remaining = [f"{item}（プロンプトはコピー済み）" if item.startswith("Copilot アプリでハブを") else item
                               for item in self.remaining]
+        routes = self.planned_routes() if self.read_only else event_switch.routes_of(self.hub)
+        # 既定ONは本人が選んだ値ではないので、経路があっても結果の画面に出す。
+        self.note(self.route_line(routes), alert=self.confirming and (
+            self.sources["post_proposals"] in ("既定ON", "停止指定") or not (routes and routes["routes"])))
+        if retired := event_switch.retired_notice(self.hub):
+            self.note(retired, alert=self.confirming)
         remaining = "".join(f"{number}. {item}\n" for number, item in enumerate(self.remaining, 1))
         report = REPORT_HEADING + "\n" + "\n".join(self.lines) + f"\n\n## 残りの作業\n\n{remaining}"
         if not self.confirming:
@@ -5156,14 +5149,11 @@ def inspect_legacy(hub):
         if "done_check_pin" in obj(path):
             issue(path, "旧 done_check_pin", INERT)
     # 移行前に削除すると停止指定が消えるため、削除候補にはしない。
-    for path, parts, replacement in (
-            (layout.place(hub, "obsidian.json"), ("events", OLD_FEED), "events.events"),
-            (hub / "policy.json", ("discovery", "collectors", OLD_POSTS), "discovery.collectors.posts")):
-        block = obj(path)
-        for part in parts[:-1]:
-            block = block.get(part) if isinstance(block, dict) else None
-        if isinstance(block, dict) and parts[-1] in block:
-            issue(path, f"旧設定 {'.'.join(parts)} → {replacement}（初期設定ウィザードを再実行）")
+    block = obj(hub / "policy.json")
+    for part in ("discovery", "collectors"):
+        block = block.get(part) if isinstance(block, dict) else None
+    if isinstance(block, dict) and OLD_POSTS in block:
+        issue(hub / "policy.json", f"旧設定 discovery.collectors.{OLD_POSTS} → discovery.collectors.posts（初期設定ウィザードを再実行）")
     for section, keys in OLD_KEYS.items():
         block = settings_json.get(section, {}) if section else settings_json
         if not isinstance(block, dict):

@@ -290,7 +290,7 @@ class SlowStageTests(unittest.TestCase):
         path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
 
     def events(self, on=True, **extra):
-        """obsidian.json の events.events（出来事一覧）。振り分けとまとめの実効はこれと goalie.json で決まる。"""
+        """obsidian.json に残った、廃止した events の設定。どの値でも実効に影響しない。"""
         path = layout.place(self.ws, "obsidian.json")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"events": {"events": on}, **extra}), encoding="utf-8")
@@ -818,7 +818,7 @@ class SlowStageTests(unittest.TestCase):
                         config = {"event_triage": {"enabled": events}, "knowledge_curate": {"enabled": False},
                                   "knowledge_digest": {} if digest is None else {"enabled": digest}}
                         specs = self.configured_stages(self.ws, config)
-                        triage = listing and events
+                        triage = events   # 廃止した events の値は効かない
                         expected = ["event_triage"] if triage else []
                         if digest is True or (digest is None and triage):
                             expected.append("knowledge_digest")
@@ -982,9 +982,9 @@ class SlowStageTests(unittest.TestCase):
         import event_triage
         import knowledge_digest
         cases = {
-            "新規で一覧を使わない": (None, {}),
-            "一覧を止めた旧設定": (False, {"event_triage": {"max_per_day": 50}}),
-            "振り分けを手で止めた": (True, {"event_triage": {"enabled": False}}),
+            "新規で振り分けを使わない": (None, {}),
+            "廃止した設定だけが残る": (True, {}),
+            "振り分けを明示的に止めた": (True, {"event_triage": {"enabled": False}}),
         }
         for name, (listing, config) in cases.items():
             with self.subTest(name):
@@ -999,7 +999,7 @@ class SlowStageTests(unittest.TestCase):
                 self.assertEqual(event_switch.effective(self.ws)["triage"], False)
                 self.assertIs(knowledge_digest.settings(self.ws)["enabled"], False)
                 self.assertEqual(event_triage.run(self.ws)["submitted"]["state"], "disabled")
-                # まとめを明示 ON にすると、一覧が止まっていても単独で動く。
+                # まとめを明示 ON にすると、振り分けが止まっていても単独で動く。
                 self.configure(**config, knowledge_digest={"enabled": True})
                 specs = self.configured_stages(self.ws, stages.read_config(self.ws))
                 self.assertEqual([cmd[0] for cmd in specs[0][2]], ["goalie"])

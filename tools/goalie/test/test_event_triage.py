@@ -18,7 +18,7 @@ NOW = base.NOW
 
 
 def enable_triage(hub, **block):
-    """goalie.json に event_triage を書く（一覧の ON と合わせて振り分けが実効になる）。"""
+    """goalie.json に event_triage を書く（これだけで振り分けが実効になる）。"""
     path = Path(hub) / fixtures.CONFIG
     data = json.loads(path.read_text(encoding="utf-8"))
     data["event_triage"] = dict(block)
@@ -38,6 +38,7 @@ class Base(unittest.TestCase):
     events = base.EventListTests.events
     press = base.EventListTests.press
     at = base.EventListTests.at
+    tune = base.EventListTests.tune
 
 
 class TriageTests(Base):
@@ -625,12 +626,11 @@ class TriageTests(Base):
 
 
 class SwitchTests(Base):
-    """一覧・振り分けの OFF が段の選択だけでなく、run と依頼の取り出しにも同じように効く。"""
+    """振り分けの OFF が段の選択だけでなく、run と依頼の取り出しにも同じように効く。"""
 
-    def listing(self, on):
-        config = ob.read(self.ws / ob.CONFIG)
-        config["events"]["events"] = on
-        ob.save(self.ws / ob.CONFIG, config)
+    def retired(self, value):
+        """廃止した obsidian.json の events を残す。"""
+        ob.save(self.ws / ob.CONFIG, {**ob.read(self.ws / ob.CONFIG), "events": value})
 
     def placed(self):
         self.prepare()
@@ -644,9 +644,10 @@ class SwitchTests(Base):
         job = self.placed()
         before = ft.load_ledger(self.ws)["pending"]
         other = runner.submit(self.box, "ふつうの依頼", "plain")
-        for turn_off in (lambda: self.listing(False), lambda: enable_triage(self.ws, enabled=False)):
-            with self.subTest(turn_off=turn_off):
-                turn_off()
+        for retired in ({"events": False}, {"events": True}):
+            with self.subTest(retired=retired):
+                self.retired(retired)   # 廃止した設定がどちらでも、止めるのは event_triage だけ
+                enable_triage(self.ws, enabled=False)
                 # 未送信の依頼は消さずに残し、取り出さない。ほかの依頼は止めない（busy を塞がない）。
                 claimed = runner.claim_next(self.box)
                 self.assertNotEqual(claimed, job)
@@ -656,7 +657,6 @@ class SwitchTests(Base):
                 self.assertEqual(ft.load_ledger(self.ws)["pending"], before)
                 if claimed == other:
                     runner.finish(self.box, other, "ok", "済み")
-                self.listing(True)
                 enable_triage(self.ws)
         self.assertEqual(runner.claim_next(self.box), job)
 
@@ -664,30 +664,42 @@ class SwitchTests(Base):
         self.prepare()
         self.post("p", "t", "議題を共有します", posted=self.at(-30))
         self.sync()
-        self.listing(False)
+        enable_triage(self.ws, enabled=False)
         self.assertEqual(ft.run(self.ws, ["山田"], now=NOW)["submitted"]["state"], "disabled")
         self.assertFalse(list((self.box / "pending").glob(f"*-{ft.LABEL}.md")))
         self.assertIsNone(ft.load_ledger(self.ws)["pending"])
         self.assertEqual(ft.main(["--dir", str(self.ws), "run"]), 0)
 
-    def test_mixed_event_switch(self):
+    def test_only_event_triage_switches(self):
+        """廃止した events は値も型も効かず、event_triage の有無と明示停止だけで決まる。"""
         self.prepare()
-        for old, new, enabled in [(False, True, False), (True, False, False), (True, True, True), (1, True, False)]:
-            config = {"events": {"intake": old, "events": new}}
-            ob.save(self.ws / ob.CONFIG, config)
-            self.assertIs(fe.settings(config) is not None, enabled)
-            self.assertIs(event_switch.events_on(self.ws), enabled)
-            self.assertIs(event_switch.effective(self.ws)["triage"], enabled)
-            self.assertIs(runner._event_triage_active(self.box), enabled)
+        for retired in ({"intake": False, "events": True}, {"events": False}, {"intake": 1}, [], "x", None):
+            self.retired(retired)
+            for block, enabled in (({}, True), ({"enabled": True}, True), ({"enabled": False}, False)):
+                with self.subTest(retired=retired, block=block):
+                    enable_triage(self.ws, **block)
+                    self.assertIs(event_switch.effective(self.ws)["triage"], enabled)
+                    self.assertIs(runner._event_triage_active(self.box), enabled)
+                    self.assertTrue(event_switch.internal_on(self.ws))  # prepare で台帳を作成済み
+                    notice = event_switch.retired_notice(self.ws)
+                    resumed = enabled and retired in ({"events": False}, {"intake": False, "events": True})
+                    self.assertEqual("振り分け依頼が再開" in notice, resumed)
+                    self.assertEqual("event_triage.enabled を false" in notice, resumed)
 
-    def test_legacy_settings_after_turning_off(self):
-        # 旧設定: 一覧は止めたが event_triage はそのまま（ウィザード未再実行）。
+    def test_explicit_stop_only_imports_existing_notes(self):
+        """明示停止中も台帳があれば既存の操作だけ取り込む。"""
         self.prepare()
         self.post("p", "t", "議題を共有します", posted=self.at(-30))
         self.sync()
-        self.listing(False)
+        before = fe.load(self.ws)
+        enable_triage(self.ws, enabled=False)
+        self.retired({"events": True})
         self.assertEqual(event_switch.effective(self.ws), {"events": False, "triage": False, "digest": False})
         self.assertEqual(ft.run(self.ws, ["山田"], now=NOW)["submitted"]["state"], "disabled")
+        self.post("q", "u", "次の議題です", posted=self.at(-10))
+        self.sync()
+        self.assertEqual(fe.load(self.ws)["items"], before["items"])
+        self.assertTrue(event_switch.internal_on(self.ws))
 
 
 class SourceGoneTests(Base):

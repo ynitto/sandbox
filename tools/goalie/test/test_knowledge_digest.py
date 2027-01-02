@@ -1117,13 +1117,14 @@ class DigestTests(unittest.TestCase):
     def test_enabled_follows_the_effective_triage_unless_explicit(self):
         self.post("a1", "デプロイの件", day=1)
         self.post("a2", "デプロイの件", day=2)
-        # (一覧, event_triage, knowledge_digest.enabled) → 動くか
+        # (廃止した events の値, event_triage, knowledge_digest.enabled) → 動くか
         cases = [
-            (False, None, None, False),            # 新規で一覧を使わない
-            (False, {}, None, False),              # 一覧を止めた旧設定（event_triage が残ったまま）
-            (True, {"enabled": False}, None, False),  # 一覧は使うが振り分けを手で止めた
+            (False, None, None, False),            # 新規で振り分けを使わない
+            (True, None, None, False),             # 廃止した設定だけでは動かない
+            (False, {}, None, True),               # 廃止した設定では止まらない
+            (True, {"enabled": False}, None, False),  # 振り分けを明示的に止めた
             (True, {}, None, True),                # 未指定は振り分けに追随
-            (False, None, True, True),             # 明示 ON は一覧と関係なく動く
+            (False, None, True, True),             # 明示 ON は振り分けと関係なく動く
             (True, {}, False, False),              # 明示 OFF
         ]
         for events, triage, flag, expected in cases:

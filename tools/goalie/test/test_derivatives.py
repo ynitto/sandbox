@@ -833,7 +833,7 @@ class RetractionAuditTests(Base):
         self.assertTrue(note.exists())
         self.assertIn("keep", identity)
 
-    def test_events_off_privatizes_event_state_and_note(self):
+    def test_events_off_privatizes_state_and_preserves_note(self):
         self.prepare_wiki()
         hidden = self.post("hide", body="秘密の本文XYZ", title="秘密の題ABC")
         event_id = "fe-hide1"
@@ -849,14 +849,16 @@ class RetractionAuditTests(Base):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
         self.restrict(hidden)
-        self.inventory()
+        original = note.read_bytes()
+        self.assertEqual(self.inventory()["state"], "partial")
+        self.assertEqual(note.read_bytes(), original)
         saved = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(saved["events"][event_id]["visibility"], "private")
         updated = note.read_bytes()
         self.assertTrue(updated.startswith(b"\xef\xbb\xbf"))
         self.assertIn(b"\r\n", updated)
         text = updated.decode("utf-8-sig").replace("\r\n", "\n")
-        self.assertIn("visibility: private", text)
+        self.assertIn("visibility: public", text)
         self.assertIn("custom: 残す", text)
         self.assertIn(body, text)
         again = note.read_bytes()
@@ -981,6 +983,10 @@ class RetractionAuditTests(Base):
         line, = derivatives.today_lines(self.hub, NOW)
         self.assertIn("停止・隔離の失敗 1 件", line)
         self.assert_no_secrets(line, hidden, "秘密の題ABC", "秘密の本文XYZ")
+        self.assertEqual(note.read_bytes(), self.event_note_bytes())
+        # 本人が非共有に直しても Git 追跡中は解消しない。
+        note.write_bytes(self.event_note_bytes().replace(b"visibility: public", b"visibility: private"))
+        self.assertEqual(self.inventory()["state"], "partial")
         # 除外を実効にして追跡を外せば、次の回に解消する（履歴の回収とは扱わない）。
         (self.vault / ".gitignore").write_text("/agent/\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(self.vault), "rm", "-q", "-f", "--cached", "agent/events/event.md"], check=True)

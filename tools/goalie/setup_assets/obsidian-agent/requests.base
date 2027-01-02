@@ -22,6 +22,32 @@ properties:
     displayName: "作成"
 views:
   - type: table
+    name: "確認待ち"
+    filters:
+      and:
+        - 'status == "確認待ち" || ((status == "完了" || status == "失敗") && seen != true)'
+    sort:
+      - property: status_at
+        direction: ASC
+    order:
+      - file.name
+      - formula.shown_status
+      - progress
+      - formula.since
+  - type: table
+    name: "エージェントの番"
+    filters:
+      and:
+        - 'status == "受付" || status == "送信待ち" || status == "実行中"'
+    sort:
+      - property: status_at
+        direction: ASC
+    order:
+      - file.name
+      - formula.shown_status
+      - progress
+      - formula.since
+  - type: table
     name: "依頼"
     groupBy:
       property: status

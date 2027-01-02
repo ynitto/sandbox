@@ -28,7 +28,7 @@ from pathlib import Path
 
 import layout
 
-# ツールの順位変更は引き続き無効。出来事一覧の採用は規則版ごとに event_audit で管理する。
+# ツールの順位変更は引き続き無効。振り分けの採用は規則版ごとに event_audit で管理する。
 APPLY_AUTOMATION = False
 
 LEDGER = Path(".goalie/learning.jsonl")

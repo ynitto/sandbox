@@ -14,7 +14,7 @@ PROGRAM = "#e5f0ff"
 AUTONOMOUS_FILL = "#a9c8f5"
 STORAGE = "#fff0db"
 MANUAL_FILL = "#c0392b"
-MODIFIED = "2026-12-31T08:00:00+09:00"
+MODIFIED = "2027-01-02T15:00:00+09:00"
 
 TITLE = "パーソナルエージェント"
 AUTONOMOUS = {"dagu-cycle", "dagu-batch", "copilot"}
@@ -67,13 +67,12 @@ BOXES = {
     "exports": ("local", "集約マークダウン", "public・private", 105, 460, "storage"),
     "wiki-public": ("wiki", "public", "", 120, 650, "storage"),
     "wiki-private": ("wiki", "private", "実行の確認待ち", 280, 650, "storage"),
-    "events": ("vault", "agent/events/", "出来事・判断結果", 125, 740, "storage"),
-    "today-note": ("vault", "agent/today.md ほか", "ホーム・承認・確認待ち件数", 125, 865, "storage"),
+    "today-note": ("vault", "agent/today.md ほか", "今日のカード・承認・通知", 125, 865, "storage"),
     "batch": ("goalie", "batch", "番の段を 1 件実行", 635, 530, "program"),
     "run": ("goalie", "run", "毎分の巡回", 970, 530, "program"),
     # 箱の見出しはドメインの責任、2 行目に実際のコマンド名を小さく書く（段名・箱の ID は内部名のまま）。
     "marking": ("goalie", "印付け", "posts mark", 620, 645, "program"),
-    "harvest": ("goalie", "候補収集", "posts harvest", 620, 716, "program"),
+    "harvest": ("goalie", "候補収集", "投稿は既定ON", 620, 716, "program"),
     "triage": ("goalie", "振り分け→まとめ", "event_triage\nknowledge digest", 775, 640, "program"),
     "curate": ("goalie", "ナレッジ整理 既定ON", "knowledge curate\naudit 15分ごと\nOFFでも撤回", 910, 640, "program"),
     "derivatives": ("goalie", "保守・毎分継続", "system derivatives\nsystem jobs・targets", 1350, 597, "program"),
@@ -125,7 +124,6 @@ EDGES = [
     ("e-work-proposal", "work", "proposal", "候補・採択", [(1300,719),(1300,750),(1160,750),(1160,865)], (1230,770), True),
     ("e-raw-marking", "exports", "marking", "", [(425,510),(580,510),(580,675),(620,675)], None, False),
     ("e-md-vault", "exports", "vault-cmd", "", [(425,530),(550,530),(550,850),(700,850),(700,865)], None, False),
-    ("e-events-vault", "events", "vault-cmd", "", [(445,805),(520,805),(520,877),(660,877)], None, True),
     ("e-today-vault", "today-note", "vault-cmd", "確認・OK", [(445,908),(660,908)], (515,927), True),
     ("e-vault-proposal", "vault-cmd", "proposal", "", [(860,892),(1000,892)], None, False),
     ("e-proposal-request", "proposal", "request", "採択", [(1200,892),(1310,892)], (1255,875), False),

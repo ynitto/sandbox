@@ -378,6 +378,7 @@ class EventLearningTests(unittest.TestCase):
     events = base.EventListTests.events
     press = base.EventListTests.press
     at = base.EventListTests.at
+    tune = base.EventListTests.tune
 
     def configure(self, **triage):
         config = fixtures.configure(self.ws, public=[self.inbox], me=["山田"])
@@ -546,6 +547,11 @@ class EventLearningTests(unittest.TestCase):
         self.assertEqual(self.fields("c")["triage_confirmed"], "10")
         self.assertEqual(self.fields("c")["triage_rule_status"], "shadow")
         self.press(self.path("b"), triage_adopt=True)
+        before = self.path("b").read_bytes()
+        with base.goalie.locked(self.ws):
+            fe.sync_internal(self.ws, base.goalie, self.base, ob.read(self.ws / ob.CONFIG), 0, NOW + dt.timedelta(days=9))
+        self.assertEqual(self.path("b").read_bytes(), before)
+        self.assertFalse(any(rule["status"] == "enabled" for rule in fe.load(self.ws)["rules"].values()))
         self.sync(NOW + dt.timedelta(days=9))
         self.assertEqual(self.fields("c")["triage_rule_status"], "enabled")
         self.assertEqual(self.fields("c")["triage_level"], "0")
@@ -1428,12 +1434,12 @@ class AssetTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         hub = Path(tmp.name)
-        text = system_setup.render_goalie_config(hub, hub / "sync", hub / "art", events="on")
+        text = system_setup.render_goalie_config(hub, hub / "sync", hub / "art", post_proposals="on")
         triage = json.loads(text)["event_triage"]
         self.assertEqual(triage, {"max_per_day": 200, "watch_keywords": [], "mute_keywords": [], "watch_senders": [],
                                   "mute_senders": [], "audit_percent": 2, "audit_max_per_day": 20})
         kept = json.loads(system_setup.render_goalie_config(
-            hub, hub / "sync", hub / "art", events="on", previous_triage={"mute_keywords": ["定期"], "learning": False}))
+            hub, hub / "sync", hub / "art", post_proposals="on", previous_triage={"mute_keywords": ["定期"], "learning": False}))
         self.assertEqual((kept["event_triage"]["mute_keywords"], kept["event_triage"]["learning"]), (["定期"], False))
 
     def test_events_base_and_panel_use_five_levels(self):
