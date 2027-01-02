@@ -77,7 +77,19 @@ class Base(unittest.TestCase):
 
     def hook(self, event: str, payload: dict | None = None, cwd: Path | None = None) -> str:
         hd.rules.cache_clear()
-        return hd.run_hook(event, "copilot", self.state, {"cwd": str(cwd or self.dest), **(payload or {})})
+        payload = {"cwd": str(cwd or self.dest), **(payload or {})}
+        # 依頼文の見出しで始まったセッションとして控える（見出しの読み取りは test_hook_scope が確かめる）
+        found = hd.find_marks(self.state, Path(payload["cwd"]))
+        legacy = [m for m in found[1] if not m.get("explicit_bind")] if found else []
+        if legacy:
+            sid = hd.raw_session_id(payload)
+            mark = hd.pick_mark(self.state, found[0], legacy, sid)
+            payload["sessionId"] = sid = sid or f"job-{mark['job_id']}"
+            if not any(hd.claimed(self.state, m, sid) for m in legacy):
+                hd.claim_session(self.state, mark["job_id"], mark.get("attempt", 1), sid)
+                if event != "start":
+                    hd.guided(self.state, mark, sid)
+        return hd.run_hook(event, "copilot", self.state, payload, managed=True)
 
     def shell(self, event: str, command: str, output: str = "", failed: bool = False, session: str = "",
               cwd: Path | None = None) -> str:
@@ -500,7 +512,7 @@ class FailOpenTest(Base):
 
     def test_broken_inputs_pass_silently(self):
         self.mark()
-        payload = json.dumps({"cwd": str(self.dest), "toolName": "bash",
+        payload = json.dumps({"cwd": str(self.dest), "toolName": "bash", "sessionId": "s1",
                               "toolArgs": json.dumps({"command": FINISH.format(id=self.job, status="ok", report="x")})})
         self.mode("active")
         cases = {

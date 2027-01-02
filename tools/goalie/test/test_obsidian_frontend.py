@@ -815,8 +815,8 @@ process.stdout.write(result);
         meta = runner.job_meta(self.box, "running", job)
         runner.write_job_mark(self.box, self.ws, job, meta)
         def event(name, **kwargs):
-            return hook.run_hook(name, "copilot", home, dict(cwd=str(self.sources), **kwargs))
-        self.assertIn("必須: check", event("start"))
+            return hook.run_hook(name, "copilot", home, dict(cwd=str(self.sources), sessionId="s1", **kwargs))
+        self.assertIn("必須: check", event("start", initialPrompt=hook.marker(job)))
         self.assertIn("deny", event("pre", toolName="write"))
         event("post", toolName="bash", toolArgs={"command": "check"}, toolResult={"resultType": "success"})
         self.assertFalse(event("pre", toolName="write"))

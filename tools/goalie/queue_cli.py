@@ -54,11 +54,15 @@ def jobs_parser() -> argparse.ArgumentParser:
     sync = sub.add_parser("sync-approvals", help="承認待ちの選択を取り込み、再開と通知を行う（goalie run が呼ぶ）")
     _box(sync)
     sync.add_argument("--outbox", help="同期 outbox")
+    sync.add_argument("--ledger", help="Teams ブリッジの提出台帳（受け取った依頼 JSON を通知に添える）")
 
     stuck = sub.add_parser("notify-stuck", help="長時間残っている依頼の通知 JSON を同期 outbox に出す（goalie run が呼ぶ）")
     _box(stuck)
     stuck.add_argument("--outbox", required=True, help="同期 outbox")
+    stuck.add_argument("--ledger", help="Teams ブリッジの提出台帳（受け取った依頼 JSON を通知に添える）")
     stuck.add_argument("--threshold-sec", type=float, default=3600, help="同じ状態に留まる秒数（既定 3600）")
+    stuck.add_argument("--idle-sec", type=float, default=1800,
+                       help="振った依頼のセッションに動きが無い秒数（既定 1800。フックを使うとき）")
 
     export = sub.add_parser("export", help="提出台帳に対応する結果を outbox に出力する（goalie run が呼ぶ）")
     _box(export)

@@ -1552,6 +1552,7 @@ class SetupWizardTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), content)
 
     def test_discipline_hooks_are_placed_in_quiet_mode_and_kept_on_replay(self):
+        import goalie
         output = self.invoke("--yes")
         state = self.home / ("AppData/Local/goalie" if os.name == "nt" else ".local/state/goalie")
         install = self.root / "tools/goalie"
@@ -1566,7 +1567,7 @@ class SetupWizardTests(unittest.TestCase):
         # プラグインは作らず、ハブのフォルダにフックを置く
         self.assertFalse((state / "plugin-marketplace").exists())
         hooks = json.loads((self.hub / ".github/hooks/goalie.json").read_text(encoding="utf-8"))["hooks"]
-        self.assertEqual(set(hooks), {"sessionStart", "preToolUse", "postToolUse"})
+        self.assertEqual(set(hooks), set(goalie.COPILOT_HOOK_EVENTS))
         command = hooks["preToolUse"][0]["bash"]
         self.assertIn(str(install / "goalie.py"), command)
         self.assertIn(f"policy hook --event preToolUse --state '{state}'", command)
@@ -1580,11 +1581,17 @@ class SetupWizardTests(unittest.TestCase):
         self.invoke("--yes")
         self.assertIn("active", (state / "profile.json").read_text(encoding="utf-8"))
         # 置いたフックは、ウィザードが入れたナレッジ系スキルを使えるものとして注入する
-        hook = subprocess.run(
-            [sys.executable, "-B", str(install / "goalie.py"), "policy", "hook", "--event", "sessionStart", "--state", str(state)],
-            input=json.dumps({"cwd": str(self.root)}), capture_output=True, encoding="utf-8", check=True,
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"})
-        context = json.loads(hook.stdout)["additionalContext"]
+        # （目標のフォルダの中だけ。goalie 外のフォルダのセッションには何も出さない）
+        goal = self.root / "goal"
+        subprocess.run([sys.executable, "-B", str(install / "goalie.py"), "goal", "init", "--dir", str(goal), "--name", "業務"],
+                       capture_output=True, check=True)
+        def start(cwd):
+            return subprocess.run(
+                [sys.executable, "-B", str(install / "goalie.py"), "policy", "hook", "--event", "sessionStart", "--state", str(state)],
+                input=json.dumps({"cwd": str(cwd), "sessionId": "s1"}), capture_output=True, encoding="utf-8", check=True,
+                env={**os.environ, "PYTHONIOENCODING": "utf-8"}).stdout
+        self.assertEqual(start(self.root), "")
+        context = json.loads(start(goal))["additionalContext"]
         self.assertIn("ltm-use（obsidian）", context)
         self.assertIn("persona-use", context)
 
@@ -1608,6 +1615,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn(f"policy hook --event preToolUse --state '{legacy}'", command)
 
     def test_discipline_hooks_go_to_each_target_folder(self):
+        import goalie
         import goalie
         if shutil.which("git") is None:
             self.skipTest("git がありません")
@@ -1637,9 +1645,9 @@ class SetupWizardTests(unittest.TestCase):
         state = self.home / ("AppData/Local/goalie" if os.name == "nt" else ".local/state/goalie")
         for folder in (self.hub, plain, target):
             hooks = json.loads((folder / ".github/hooks/goalie.json").read_text(encoding="utf-8"))["hooks"]
-            self.assertEqual(set(hooks), {"sessionStart", "preToolUse", "postToolUse"}, folder)
+            self.assertEqual(set(hooks), set(goalie.COPILOT_HOOK_EVENTS), folder)
             self.assertIn(f"--state '{state}'", hooks["sessionStart"][0]["bash"])
-        self.assertIn("権限判定だけだった", output)
+        self.assertIn("以前の形の", output)
         self.assertEqual(custom.read_text(encoding="utf-8"), '{"custom": true}\n')    # 手編集は保つ
         self.assertTrue((edited / ".github/hooks/goalie.json.new").is_file())
         self.assertFalse((missing / ".github").exists())

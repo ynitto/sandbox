@@ -867,6 +867,21 @@ class ExportResultsTest(unittest.TestCase):
                          {"request-1": {"job_id": "job-1", "status": "ok",
                                         "path": str(self.result.resolve()), "exported_at": timestamp}})
 
+    def test_original_request_is_copied_and_older_results_stay_valid(self):
+        entry = {"dir": str(self.hub), "job": "job-1"}
+        request = {"request_id": "request-1", "message_id": "1", "text": "直して", "flow": {"extra": ["値"]}}
+        self.write_result()
+        self.assertEqual(self.run_export()[0], 0)
+        self.assertNotIn("request", json.loads(self.result.read_text(encoding="utf-8")))
+        self.write_ledger({"request-1": {**entry, "request": request}})
+        self.assertEqual(self.run_export()[1]["skipped"], ["request-1"])
+        self.result.unlink()
+        self.assertEqual(self.run_export()[1]["exported"], ["request-1"])
+        self.assertEqual(json.loads(self.result.read_text(encoding="utf-8"))["request"], request)
+        self.assertEqual(self.run_export()[1]["skipped"], ["request-1"])
+        self.write_ledger({"request-1": {**entry, "request": "壊れた控え"}})
+        self.assertEqual(self.run_export()[0], job.EXIT_USAGE)
+
     def test_non_utf8_result_does_not_block_the_next_request(self):
         self.write_ledger({"broken": {"job": "job-broken"}, "request-1": {"job": "job-1"}})
         source = self.box / "results" / "job-broken.md"

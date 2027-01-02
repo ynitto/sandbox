@@ -585,17 +585,19 @@ Copilot アプリの自動実行の登録・有効化・実行履歴、Dagu の�
 
 ### 詰まり検知の運用通知
 
-毎分の `goalie run` の jobs の段が `system jobs notify-stuck` で、`pending`、`running`、`dispatched` に同じ状態で 1 時間以上残る依頼を点検する。時間の起点はキューファイルの更新時刻。しきい値は `.goalie/config/goalie.json` の `run.stuck_threshold_sec` で変更できる。
+毎分の `goalie run` の jobs の段が `system jobs notify-stuck` で、`pending`、`running`、`dispatched` に同じ状態で 1 時間以上残る依頼を点検する。時間の起点はキューファイルの更新時刻。しきい値は `.goalie/config/goalie.json` の `run.stuck_threshold_sec` で変更できる。フックを置いた振り先では、作業セッションに 30 分動きが無いか開始の記録が無い `dispatched` の依頼も知らせる（`run.idle_threshold_sec`）。長い処理の途中でも届くので、止まっているかを確かめてから閉じる。
 
 ```sh
 python -B tools/goalie/goalie.py system jobs notify-stuck --dir "<ハブ>" --outbox "<同期先>/outbox" --threshold-sec 3600
 ```
 
-同期 outbox に `<notification_id>.stuck.json` を出力する。通知 JSON は `type: goalie-queue-stuck`、`version: 1`、`notification_id`、ラベルを除いた `job_ref`（旧形式の依頼では null）、`state`、`since`、`detected_at`、`elapsed_sec`、`threshold_sec`、`possible_causes` に加え、出力元のハブを区別する `source` を含む。同じ状態のまま続く詰まりは一度だけ出力する。依頼が進む・完了するなどで詰まりが解消すると、そのハブが出した通知ファイルを outbox から削除し、のちに再び詰まった場合は新しい `notification_id` で出力する。
+同期 outbox に `<notification_id>.stuck.json` を出力する。通知 JSON は `type: goalie-queue-stuck`、`version: 1`、`notification_id`、ラベルを除いた `job_ref`（旧形式の依頼では null）、`state`、`since`、`detected_at`、`elapsed_sec`、`threshold_sec`、`possible_causes`、次に行うこと（`next_step`。`running`・`dispatched` のみ）に加え、出力元のハブを区別する `source` を含む。同じ状態のまま続く詰まりは一度だけ出力する。依頼が進む・完了するなどで詰まりが解消すると、そのハブが出した通知ファイルを outbox から削除し、のちに再び詰まった場合は新しい `notification_id` で出力する。
 
 Power Automate では同期 outbox のファイル作成をトリガーに、末尾が `.stuck.json` で種別と版が一致するファイルを処理する。`notification_id` を一意キーに投稿済みを管理し、指定の運用チャンネルへ `job_ref`、滞留状態・時間、原因候補を投稿する。
 
-作業が承認待ちで止まったとき、または設定や記録の変更を止めたときは、同じ段が `<notification_id>.approval.json` を出力する。`type: goalie-approval`、`version: 1`、`notification_id`、`status`（承認待ちは `waiting`、止めただけなら `stopped`）、`summary`、`since` と、vault を使っていればノートへの `note` を含む。操作の内容・送信先・依頼の題名は含めない。フローに末尾が `.approval.json` の分岐を足し、`summary` を自分宛てに投稿する。選択は Wiki の「実行の確認待ち」か端末で行う（[フックの扱い](../../../tools/goalie/README.md#フックの扱い補助と厳格)）。選び終えるとファイルは消える。
+作業が承認待ちで止まったとき、または設定や記録の変更を止めたときは、同じ段が `<notification_id>.approval.json` を出力する。`type: goalie-approval`、`version: 1`、`notification_id`、`status`（承認待ちは `waiting`、止めただけなら `stopped`）、`summary`、`since` と、vault を使っていればノートへの `note` を含む。操作の内容・送信先は含めない。フローに末尾が `.approval.json` の分岐を足し、`summary` を自分宛てに投稿する。選択は Wiki の「実行の確認待ち」か端末で行う（[フックの扱い](../../../tools/goalie/README.md#フックの扱い補助と厳格)）。選び終えるとファイルは消える。
+
+依頼 JSON で受けた依頼では、`.result.json`・`.approval.json`・`.stuck.json` のどれにも、元の依頼の全項目を `request` に写す。フローは `request.channel_id` や `request.message_id` を使って、元の投稿に直接返信できる。投稿の本文（`request.text`）も入るので、outbox を読める人の範囲は inbox と同じにする。受付時に控えた内容なので、後から inbox のファイルを直しても変わらない。この版より前に受け付けた依頼と、Obsidian などから出した依頼には付かない。
 
 通知を受けて作業セッションが動いていないと確かめた依頼は、`goalie system jobs close --dir "<ハブ>"` で一覧し、`--id` と確認番号を付けて「失敗」として閉じる。印付けなど集約投稿に由来する依頼は自動ではやり直さないので、この手順で閉じるまで同じフォルダ宛ての依頼が流れない。手順は [goalie の README](../../../tools/goalie/README.md#動いていない依頼を片付ける) を参照。
 

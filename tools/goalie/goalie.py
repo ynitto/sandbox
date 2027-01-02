@@ -4904,7 +4904,7 @@ def decide_folder(state_dir, cwd: Path, payload: dict) -> str:
     if (kind_of(str(payload.get("toolName") or payload.get("tool_name") or ""), tool_args(payload)) not in ("safe", "read")
             and action_approvals.stopped(state_dir, sid)):
         return action_approvals.STOPPED
-    found = action_approvals.folder_job(state_dir, cwd)
+    found = action_approvals.folder_job(state_dir, cwd, discipline.explicit_session_id(payload))
     if found is None:
         return ""
     hub, box, job_id, folder = found
@@ -5473,8 +5473,31 @@ def permission_hook(a, payload: dict) -> str:
     return why or ""
 
 
+def hook_managed(a, cwd: Path) -> bool:
+    """goalie のハブ・目標のフォルダの中か。外では、goalie の依頼のセッションのほかは何も止めない。"""
+    start = ordinary_windows_path(cwd)
+    return bool(a.dir) or find_workspace_from(start) is not None or find_goal_from(start) is not None
+
+
+def hook_guards(a, payload: "dict | None") -> bool:
+    """判定に失敗したときに止めてよいセッションか。入力を読めないときは、依頼が動いているフォルダなら止める。"""
+    import discipline
+    try:
+        cwd = Path(str((payload or {}).get("cwd") or os.getcwd()))
+        if hook_managed(a, cwd):
+            return True
+        state = getattr(a, "state", None)
+        if not state:
+            return False
+        if payload is None:
+            return discipline.find_marks(Path(state), cwd) is not None
+        return discipline.claimed_marks(Path(state), cwd, discipline.explicit_session_id(payload)) is not None
+    except Exception:
+        return True
+
+
 def cmd_hook(a) -> int:
-    """全 Copilot イベントの唯一の入口。権限は fail-closed、作法は fail-open。"""
+    """全 Copilot イベントの唯一の入口。権限は fail-closed、作法は fail-open。goalie 外のセッションには何もしない。"""
     event = getattr(a, "event", "preToolUse")
     try:
         # Copilot は UTF-8 で渡す。日本語 Windows の既定（cp932）で読むと、日本語の直後の \ や " が失われる。
@@ -5485,7 +5508,7 @@ def cmd_hook(a) -> int:
         if not isinstance(payload, dict):
             raise ValueError("フック入力は JSON オブジェクトではありません")
     except (OSError, ValueError) as error:
-        if event == "preToolUse":
+        if event == "preToolUse" and hook_guards(a, None):
             print(json.dumps({"permissionDecision": "deny", "permissionDecisionReason":
                               f"フックの入力を読めません: {error}"}, ensure_ascii=False))
         return EXIT_OK
@@ -5493,8 +5516,13 @@ def cmd_hook(a) -> int:
         try:
             why = permission_hook(a, payload)
         except Exception as error:
-            why = f"フックの判定に失敗したので止めました: {error}"
+            why = f"フックの判定に失敗したので止めました: {error}" if hook_guards(a, payload) else ""
         if why:
+            # 止められた操作も、依頼のセッションが動いている証拠として控える
+            with contextlib.suppress(Exception):
+                if getattr(a, "state", None):
+                    import discipline
+                    discipline.note_session("pre", Path(a.state), payload)
             print(json.dumps({"permissionDecision": "deny", "permissionDecisionReason": why}, ensure_ascii=False))
             return EXIT_OK
     # The folder hook (.github/hooks/goalie.json) passes --state when the discipline profile exists;
@@ -5503,8 +5531,8 @@ def cmd_hook(a) -> int:
     if state:
         try:
             import discipline
-            result = discipline.run_hook({"sessionStart": "start", "preToolUse": "pre", "postToolUse": "post"}[event],
-                                         "copilot", Path(state), payload)
+            result = discipline.run_hook(COPILOT_HOOK_EVENTS[event], "copilot", Path(state), payload,
+                                         managed=hook_managed(a, Path(str(payload.get("cwd") or os.getcwd()))))
         except Exception:
             result = ""                     # 作法ガードの障害は権限判定に影響しない
         if result:
@@ -5517,7 +5545,9 @@ def cmd_policy_ack(a) -> int:
     return discipline.cmd_ack(a.kind, a.reason)
 
 
-COPILOT_HOOK_EVENTS = ("sessionStart", "preToolUse", "postToolUse")
+COPILOT_HOOK_EVENTS = {"sessionStart": "start", "userPromptSubmitted": "prompt", "preToolUse": "pre",
+                       "postToolUse": "post", "agentStop": "stop", "errorOccurred": "error", "sessionEnd": "end"}
+LEGACY_HOOK_EVENTS = ("sessionStart", "preToolUse", "postToolUse")
 
 
 def hook_command(script: Path, python: str, shell: str, event="preToolUse", state=None) -> str:
@@ -5531,9 +5561,9 @@ def hook_command(script: Path, python: str, shell: str, event="preToolUse", stat
     return command
 
 
-def hooks_json(python: str, state=None, script=None) -> dict:
+def hooks_json(python: str, state=None, script=None, events=None) -> dict:
     script = Path(script) if script is not None else Path(__file__).resolve()
-    events = COPILOT_HOOK_EVENTS if state is not None else ("preToolUse",)
+    events = events or (COPILOT_HOOK_EVENTS if state is not None else ("preToolUse",))
     return {"version": 1, "hooks": {event: [{
         "type": "command",
         "bash": hook_command(script, python, "bash", event, state),
@@ -5555,7 +5585,7 @@ def folder_hooks(python, script=None, state=None) -> dict:
 
 
 def legacy_folder_hook(data) -> bool:
-    """以前の system hooks --dir が置いた、権限判定だけの goalie フックそのもの（手を加えていない）か。
+    """以前の goalie が置いた、権限判定だけ・開始と操作の前後だけのフックそのもの（手を加えていない）か。
 
     コマンドから Python と goalie.py を読み取り、旧生成物を作り直して完全に一致するときだけ真にする。
     PowerShell 側や timeoutSec を変えたものは手編集として扱う。
@@ -5567,8 +5597,11 @@ def legacy_folder_hook(data) -> bool:
         parts = shlex.split(data["hooks"]["preToolUse"][0]["bash"])
     except (KeyError, IndexError, TypeError, ValueError, AttributeError):
         return False
-    if len(parts) != 4 or parts[2:] != ["policy", "hook"] or Path(parts[1]).name != "goalie.py":
+    if len(parts) not in (4, 8) or parts[2:4] != ["policy", "hook"] or Path(parts[1]).name != "goalie.py":
         return False
+    if len(parts) == 8:
+        return (parts[4:7] == ["--event", "preToolUse", "--state"]
+                and data == hooks_json(parts[0], parts[7], parts[1], LEGACY_HOOK_EVENTS))
     return data == hooks_json(parts[0], None, parts[1])
 
 

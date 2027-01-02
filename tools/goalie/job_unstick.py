@@ -25,7 +25,17 @@ REPORT = "人が goalie system jobs close で閉じました（作業セッシ�
 
 
 def _rows(box: Path, hub: Path, now: float) -> list[dict]:
-    return runner.queue_blockers(box, str(hub), now)
+    rows = runner.queue_blockers(box, str(hub), now)
+    for row in rows:
+        sessions = runner.worker_sessions(box, row["id"], runner.job_meta(box, row["state"], row["id"])) \
+            if row["state"] == "dispatched" else None
+        if sessions:
+            idle = runner.age_text(max(now - max(item["last"] for item in sessions), 0))
+            row["session"] = ("セッションは終了" if all(item.get("ended") for item in sessions)
+                              else f"セッションの最後の動き {idle}前")
+        elif sessions is not None:
+            row["session"] = "セッションの開始の記録なし"
+    return rows
 
 
 def _token(hub: Path, box: Path, row: dict) -> str:
@@ -38,6 +48,8 @@ def _token(hub: Path, box: Path, row: dict) -> str:
 
 def _describe(row: dict) -> str:
     parts = [f"{row['state']}", f"経過 {runner.age_text(row['age'])}"]
+    if row.get("session"):
+        parts.append(row["session"])
     if row.get("approval"):
         parts.append("承認待ち")
     if row["held_unknown"]:

@@ -486,6 +486,7 @@ def _submit(args, request, target, ledger_path):
     ledger[request_id] = {
         "message_id": request["message_id"], "submitted_at": _now(), "dir": _box_dir(target), "job": job,
         "target": "auto" if target.get("auto") else target["name"], "reason": target["reason"],
+        "request": request,     # 結果・通知の JSON に写す控え
     }
     # GitLab に上げる宛先は通知メールから返信する。それ以外でフローが振り先を決めた依頼は、元の投稿に返す。
     routed = "target" in request and (target.get("auto") or target["target"]["mode"] == "result")
