@@ -8,6 +8,7 @@ import test_event_cards as cards
 import test_event_removal as removal
 import daily_report
 import event_list
+import posts
 import posts_fixtures as fixtures
 
 
@@ -84,20 +85,48 @@ class DailyReportTests(unittest.TestCase):
         self.addCleanup(case.doCleanups)
         case.prepare()
         private = case.open_private()
-        fixtures.post_file(private, "PRIVATE-FILENAME-MARKER.md", id="secret", body="漏れてはいけない本文",
-                           author="PRIVATE-AUTHOR", posted_at=case.at(-20), thread_id="sec",
-                           title="PRIVATE-TITLE-MARKER")
         case.post("noise", "n", "了解です", posted=case.at(-18))
         case.sync()
-        case.judge({"PRIVATE-TITLE-MARKER": (None, 1), "noise": (None, 1)})
+        case.judge({"noise": (None, 1)})
+        later = cards.NOW + dt.timedelta(minutes=10)
+        fixtures.post_file(private, "PRIVATE-FILENAME-MARKER.md", id="secret", body="漏れてはいけない本文",
+                           author="PRIVATE-AUTHOR", posted_at=case.at(-5), thread_id="sec",
+                           title="PRIVATE-TITLE-MARKER")
+        case.sync(later)
+        case.judge({"PRIVATE-TITLE-MARKER": (None, 1), "noise": (None, 1)}, minute=11)
         hidden = self.report(case)
+        scanned = posts.scan(case.ws)
+        public_n = sum(item.get("visibility") == "public" for item in scanned)
+        self.assertEqual(public_n, 1)
+        self.assertEqual(len(scanned), 2)
+        self.assertIn(f"受信総数 {public_n}件", hidden)
+        self.assertNotIn(f"受信総数 {len(scanned)}件", hidden)
+        reasons = event_list.load(case.ws).get("excluded_reasons") or {}
+        self.assertEqual(sum(reasons.values()), 2)
+        why = next(line for line in hidden.splitlines() if line.startswith("対象外の理由 "))
+        self.assertEqual(sum(int(part.rsplit(" ", 1)[1][:-1]) for part in why.removeprefix("対象外の理由 ").split("、")), 1)
+        for reason, count in reasons.items():
+            if count > 1:
+                self.assertNotIn(f"{reason} {count}件", hidden)
+        leaked = event_list.parse_time(event_list.load(case.ws).get("last_received", ""))
+        self.assertIsNotNone(leaked)
+        self.assertEqual(leaked.replace(second=0, microsecond=0), later.astimezone().replace(second=0, microsecond=0))
+        self.assertNotIn("最終受信（同期で検出）", hidden)
+        self.assertNotIn(later.astimezone().strftime("%Y-%m-%d %H:%M"), hidden)
         self.assertIn("この画面には非共有の判断は出ません", hidden)
         for marker in ("PRIVATE-FILENAME-MARKER", "PRIVATE-TITLE-MARKER", "漏れてはいけない本文", "PRIVATE-AUTHOR"):
             self.assertNotIn(marker, hidden)
         self.assertNotIn("非共有 ", hidden)
         case.set_private_vault(True)
-        case.sync(cards.NOW + dt.timedelta(minutes=4))
+        case.sync(later + dt.timedelta(minutes=1))
         shown = self.report(case)
+        self.assertIn(f"受信総数 {len(scanned)}件", shown)
+        reasons = event_list.load(case.ws).get("excluded_reasons") or {}
+        for reason, count in reasons.items():
+            self.assertIn(f"{reason} {count}件", shown)
+        self.assertIn("最終受信（同期で検出）", shown)
+        self.assertIn(leaked.strftime("%Y-%m-%d %H:%M"), shown)
+        self.assertNotIn("この画面には非共有の判断は出ません", shown)
         self.assertIn("PRIVATE-FILENAME-MARKER", shown)
         self.assertNotIn("漏れてはいけない本文", shown)
         self.assertNotIn("PRIVATE-TITLE-MARKER", shown)

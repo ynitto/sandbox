@@ -84,32 +84,33 @@ def _sample_line(base: Path, item: dict, reason: str) -> str:
 
 
 def render(hub: Path, base: Path, state: dict, scanned: dict, population, now: dt.datetime) -> str:
+    reveal = _reveal_private(hub)
     counts, reasons = Counter(), Counter()
     excluded = []
     for identity, _, outcome, reason in population:
+        item = scanned.get(identity) or {}
+        if not reveal and item.get("visibility") != "public":
+            continue
         counts[outcome] += 1
         if reason:
             reasons[reason] += 1
         if outcome == "対象外":
             excluded.append((identity, reason))
     total = sum(counts[name] for name in BUCKETS)
-    received = event_list.parse_time(state.get("last_received", ""))
-    last = received.strftime("%Y-%m-%d %H:%M") if received else "不明"
-    lines = [
-        f"受信総数 {total}件 ＝ " + " ／ ".join(f"{name} {counts[name]}件" for name in BUCKETS),
-        f"最終受信（同期で検出） {last}",
-    ]
+    lines = [f"受信総数 {total}件 ＝ " + " ／ ".join(f"{name} {counts[name]}件" for name in BUCKETS)]
+    # 台帳の last_received は公開・非共有を分けない。制限時は出さない。
+    if reveal:
+        received = event_list.parse_time(state.get("last_received", ""))
+        last = received.strftime("%Y-%m-%d %H:%M") if received else "不明"
+        lines.append(f"最終受信（同期で検出） {last}")
     if reasons:
         lines.append("対象外の理由 " + "、".join(f"{reason} {count}件" for reason, count in sorted(reasons.items())))
-    reveal = _reveal_private(hub)
     if not reveal:
         lines.append(today_view.NO_PRIVATE)
     day = now.astimezone().date().isoformat()
     pool = []
     for identity, reason in excluded:
         item = scanned.get(identity) or {}
-        if not reveal and item.get("visibility") != "public":
-            continue
         pool.append((hashlib.sha256(f"{day}:{identity}".encode()).hexdigest(), identity, reason, item))
     samples = sorted(pool)[:SAMPLE_LIMIT]
     if samples:
