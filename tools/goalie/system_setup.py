@@ -3118,7 +3118,16 @@ class Wizard:
                     previous if previous in EVENTS_MODES else saved)
             moved.extend(migrate_event_config(self.hub))
         if unedited and config_path.is_file() and not config_path.is_symlink():
-            self.generated[str(config_path)] = content_digest(config_path.read_text(encoding="utf-8-sig"))
+            digest = content_digest(config_path.read_text(encoding="utf-8-sig"))
+            self.generated[str(config_path)] = digest
+            # 直後の resolve_settings が状態を読み直すので、手編集なしの指紋を先に残す。
+            if self.state_path.is_file() and not self.state_path.is_symlink():
+                state = read_object(self.state_path)
+                generated = state.get("generated")
+                generated = dict(generated) if isinstance(generated, dict) else dict(self.generated)
+                generated[str(config_path)] = digest
+                state["generated"] = generated
+                replace_file(self.state_path, json_text(state))
         for item in moved:
             self.note(f"出来事一覧の名前を移しました: {item}")
 
@@ -3978,6 +3987,12 @@ class Wizard:
         else:
             self.resolve_settings()
         if not self.read_only:
+            try:
+                read_object(self.hub / GOALIE_CONFIG, {})
+            except (ValueError, OSError):
+                print(f"管理フォルダの設定 {(self.hub / GOALIE_CONFIG).as_posix()} を読めません。"
+                      "設定を修復してから再実行してください。ファイルは変更していません。", file=sys.stderr)
+                return 1
             try:
                 self.migrate_event_names()
             except (OSError, ValueError) as error:
