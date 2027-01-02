@@ -1969,7 +1969,7 @@ FIFO、Windows では名前付きパイプで取得します。受け箱と補�
 | [docs-followup](./menu/docs-followup.md) | コード変更に合わせたドキュメント更新案 | `target_dir` |
 | [test-maintenance](./menu/test-maintenance.md) | テストケースとコードの追加・更新案 | `lint_results`、`bindings` |
 | [changelog-draft](./menu/changelog-draft.md) | CHANGELOG の [Unreleased] 追記案 | `period` |
-| [drift-scan](./menu/drift-scan.md) | 検査で見つかった乖離の一覧と優先度 | `doc_drift_results`、`codd_gate_results` |
+| [drift-scan](./menu/drift-scan.md) | 検査で見つかった乖離の一覧と優先度 | `doc_drift_results` |
 
 ```powershell
 python nightly_menu.py list

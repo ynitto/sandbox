@@ -1,12 +1,12 @@
 ## 目的
 
-指定フォルダの直近のコード変更に README・設計書・手順書を追随させる下書きを作る。doc-drift-detector や codd-gate の決定的検査の結果があれば入力に使い、指摘をコードの差分と照合する。
+指定フォルダの直近のコード変更に README・設計書・手順書を追随させる下書きを作る。doc-drift-detector などの決定的検査の結果があれば入力に使い、指摘をコードの差分と照合する。
 
 ## 入力
 
 - `target_dir`（対象フォルダ）＝ `{{target_dir}}`
 - `revision_range`（比較する Git リビジョン範囲）＝ `{{revision_range|HEAD~1..HEAD}}`
-- `check_results`（doc-drift-detector や codd-gate の既存結果のパス。複数可）＝ `{{check_results|指定なし}}`
+- `check_results`（doc-drift-detector などの既存結果のパス。複数可）＝ `{{check_results|指定なし}}`
 - `output`（作業フォルダからの成果物パス）＝ `{{output|docs-followup-draft.md}}`
 
 ## 期待成果物
