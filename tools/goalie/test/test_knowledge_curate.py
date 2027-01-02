@@ -128,15 +128,15 @@ class CurateTests(unittest.TestCase):
         self.assertEqual(audit[2], [["goalie", "knowledge", "audit", "--dir", str(self.ws)]])
         self.assertNotIn("knowledge_curate", stages.ALLOWED)
         # 番は schedule.knowledge_curate で変えられる。振り分けの段には混ぜない。
-        # 振り分けの段は一覧（obsidian.json の feed.events）を使うときだけ作られる。
+        # 振り分けの段は一覧（obsidian.json の events.events）を使うときだけ作られる。
         (self.ws / ".goalie/obsidian.json").write_text(
-            json.dumps({"vault": str(self.vault), "feed": {"events": True}}), encoding="utf-8")
-        config = {"knowledge_curate": {"enabled": True}, "feed_triage": {},
+            json.dumps({"vault": str(self.vault), "events": {"events": True}}), encoding="utf-8")
+        config = {"knowledge_curate": {"enabled": True}, "event_triage": {},
                   "schedule": {"knowledge_curate": {"at": "05:00", "grace_hours": 2}}}
         specs = {key: (commands, rule) for key, _, commands, rule in stages.slow_stages(self.ws, config)}
         self.assertEqual(specs["knowledge_curate"][1], {"at": "05:00", "grace_hours": 2})
         self.assertEqual(specs["knowledge_curate_audit"][1]["every_min"], 15)
-        self.assertNotIn("knowledge_curate", [argv[0] for argv in specs["feed_triage"][0]])
+        self.assertNotIn("knowledge_curate", [argv[0] for argv in specs["event_triage"][0]])
 
     def test_default_rule_fits_decide(self):
         (_, _, _, rule), audit = stages.slow_stages(self.ws, {})

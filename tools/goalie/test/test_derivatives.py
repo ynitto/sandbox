@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import derivatives
-import feed_events
+import event_list
 import goalie
 import posts
 import knowledge_digest
@@ -60,7 +60,7 @@ class Base(unittest.TestCase):
         items, _ = quiet(posts.load, self.hub)
         return {row["identity"]: row for row in items}[identity]
 
-    def guarded_job(self, identity, label="feed-draft"):
+    def guarded_job(self, identity, label="event-draft"):
         item = self.item(identity)
         check = {"identities": [identity], "visibility": "public", "hashes": {identity: item["content_hash"]},
                  "shared": False}
@@ -69,7 +69,7 @@ class Base(unittest.TestCase):
     def proposal(self, pid, identity=None, **changes):
         evidence = []
         if identity:
-            evidence = [{"kind": "post_feed", "source_path": "/x", "signal_id": "s" + pid, "visibility": "public",
+            evidence = [{"kind": "post_event", "source_path": "/x", "signal_id": "s" + pid, "visibility": "public",
                          "locations": [identity], "content_hash": self.item(identity)["content_hash"],
                          "roots": [{"collector": "posts", "root": "/x"}]}]
         row = dict(id=pid, status="pending", title=TITLE, why="理由", size="small", risk="readonly",
@@ -85,7 +85,7 @@ class Base(unittest.TestCase):
 
     def evaluation(self, identity=None, **changes):
         folder = goalie.discovery.index_dir(self.hub)
-        source = {"kind": "post_feed", "source_path": "/x", "signal_id": "s1", "visibility": "public"}
+        source = {"kind": "post_event", "source_path": "/x", "signal_id": "s1", "visibility": "public"}
         if identity:
             source.update(locations=[identity], content_hash=self.item(identity)["content_hash"])
         data = {"id": "e1", "sources": {"出典1": [source]}, "remaining": 1, "work_ids": []}
@@ -105,10 +105,10 @@ class Base(unittest.TestCase):
 
     def prepare_wiki(self):
         vault = self.base / "vault"
-        (vault / "agent" / "feed").mkdir(parents=True, exist_ok=True)
+        (vault / "agent" / "events").mkdir(parents=True, exist_ok=True)
         layout_path = goalie.layout.place(self.hub, "obsidian.json")
         layout_path.parent.mkdir(parents=True, exist_ok=True)
-        layout_path.write_text(json.dumps({"vault": str(vault), "feed": {"events": False}}), encoding="utf-8")
+        layout_path.write_text(json.dumps({"vault": str(vault), "events": {"events": False}}), encoding="utf-8")
         self.vault = vault
         self.wiki = vault / "llm-wiki"
         return vault
@@ -155,10 +155,10 @@ class RegistryTests(Base):
         event = {"propose": {"draft_id": "fp-1"}, "visibility": "public", "note": ""}
         prop = dict(title="返信する", why="依頼が来た", steps=["確認"], done_when="返信案", size="small",
                     risk="readonly", route="one-shot")
-        pid = feed_events.enqueue_proposal(self.hub, goalie, roots, "fe-1", event, [item], prop, NOW)
-        feed_state = {"items": {}, "keys": {}, "events": {}, "drafts": {}, "pruned": {},
+        pid = event_list.enqueue_proposal(self.hub, goalie, roots, "fe-1", event, [item], prop, NOW)
+        event_state = {"items": {}, "keys": {}, "events": {}, "drafts": {}, "pruned": {},
                       "started_at": "2026-12-01T00:00:00+09:00", "scoped": True}
-        feed_events.assign(feed_state, {a: item}, [], NOW, 24 * 365)
+        event_list.assign(event_state, {a: item}, [], NOW, 24 * 365)
         work = quiet(goalie.register_discovery_work, self.hub, self.read(pid), NOW.timestamp())
         state = goalie.load_work_state(goalie.work_dir(self.hub, work["work_id"]))
         sources = {"出典1": self.read(pid)["evidence"]}
@@ -168,7 +168,7 @@ class RegistryTests(Base):
         return a, {
             "job": (runner.job_meta(self.box, "pending", job_id), lambda m: derivatives.job_ids(self.box, job_id, m)),
             "proposal": (self.read(pid), derivatives.proposal_ids),
-            "event": (next(iter(feed_state["events"].values())), derivatives.event_ids),
+            "event": (next(iter(event_state["events"].values())), derivatives.event_ids),
             "evaluation": (evaluation, derivatives.evaluation_ids),
             "work": (state["discovery_origin"], lambda origin: derivatives.work_ids(dict(state, discovery_origin=origin))),
             "digest": ({"source_ids": json.loads(next(l for l in front if l.startswith("source_ids:"))[11:])},
@@ -227,13 +227,13 @@ class RegistryTests(Base):
 
 class LegacyTests(Base):
     def test_legacy_records_are_held_once_and_do_not_proceed(self):
-        job_id = runner.submit(self.box, "旧形式の下書き", "feed-draft")       # 照合情報も出典 ID もない
+        job_id = runner.submit(self.box, "旧形式の下書き", "event-draft")       # 照合情報も出典 ID もない
         self.assertNotIn("source_ids", runner.job_meta(self.box, "pending", job_id))
-        self.proposal("pold", origin="feed", source_ids=None)
+        self.proposal("pold", origin="events", source_ids=None)
         row = self.read("pold")
         del row["source_ids"]
         (self.queue / "pold.json").write_text(json.dumps(row, ensure_ascii=False), encoding="utf-8")
-        self.proposal("pappr", origin="feed", status="approved", decision={"at": "x", "by": "u", "reason": "r"})
+        self.proposal("pappr", origin="events", status="approved", decision={"at": "x", "by": "u", "reason": "r"})
         row = self.read("pappr")
         del row["source_ids"]
         (self.queue / "pappr.json").write_text(json.dumps(row, ensure_ascii=False), encoding="utf-8")
@@ -375,6 +375,7 @@ class CursorReviewTests(Base):
     def test_old_post_evidence_is_restricted_without_source_ids(self):
         a = self.post("a")
         for pid, source in (("pa", {"kind": "info_feed"}),
+                            ("pc", {"kind": "post_feed"}),
                             ("pb", {"roots": [{"collector": "info_intake"}]})):
             evidence = dict(source, locations=[a], content_hash=self.item(a)["content_hash"])
             row = self.proposal(pid, a, source_ids=[], evidence=[evidence])
@@ -382,7 +383,7 @@ class CursorReviewTests(Base):
             self.assertEqual(derivatives.proposal_ids(row), [a])
         self.restrict(a)
         self.inventory()
-        for pid in ("pa", "pb"):
+        for pid in ("pa", "pb", "pc"):
             self.assertEqual(self.read(pid)["visibility"], "private")
 
     def test_empty_source_ids_does_not_hide_evidence(self):
@@ -394,12 +395,29 @@ class CursorReviewTests(Base):
         work = {"discovery_origin": {"source_ids": [], "intake_versions": {"pa": {a: "h"}}}}
         self.assertEqual(derivatives.work_ids(work), [a])
         meta = {"source_ids": [], "intake_guard": {"identities": [a]}}
-        self.assertEqual(derivatives.job_ids(self.box, "x-feed-draft", meta), [a])
+        self.assertEqual(derivatives.job_ids(self.box, "x-event-draft", meta), [a])
         self.restrict(a)
         with patch.object(derivatives, "on_restricted", return_value=[]):
             quiet(posts.load, self.hub)
         self.inventory()
         self.assertEqual(self.read("pa")["visibility"], "private")
+
+    def test_unknown_or_old_feed_origin_without_ids_is_held(self):
+        self.assertEqual(derivatives.proposal_ids({}), [])
+        self.assertEqual(derivatives.proposal_ids({"origin": "knowledge"}), [])
+        self.assertIsNone(derivatives.proposal_ids({"origin": "events"}))
+        self.assertIsNone(derivatives.proposal_ids({"origin": "feed"}))
+        self.assertIsNone(derivatives.proposal_ids({"origin": "other"}))
+
+    def test_unreadable_proposal_warns_and_is_not_completed(self):
+        path = self.queue / "broken.json"
+        path.write_text("{壊れた", encoding="utf-8")
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            result = derivatives.run(self.hub, now=NOW)
+        self.assertEqual(result["state"], "partial")
+        self.assertIn("提案を読めません", err.getvalue())
+        self.assertEqual(self.state()["failures"]["proposal:broken"]["reason"], "unreadable")
 
 
 class JustInTimeUnionTests(Base):
@@ -418,7 +436,7 @@ class JustInTimeUnionTests(Base):
     def test_source_ids_only_job_and_proposal_are_stopped_before_inventory(self):
         a = self.post("a")
         job_id = runner.submit(self.box, "sensitive text", source_ids=[a])   # intake_guard なし
-        self.proposal("pa", origin="feed", source_ids=[a], evidence=[], signal_ids=[])
+        self.proposal("pa", origin="events", source_ids=[a], evidence=[], signal_ids=[])
         # 版の記録が無いので、公開のままでも許可にせず保留する。
         self.assertIsNone(runner.claim_next(self.box))
         self.assertEqual(goalie.proposal_sources(self.hub, self.read("pa"))[1], "missing")
@@ -546,7 +564,7 @@ class InboxTests(Base):
 
     def test_broken_inbox_blocks_proposal_approve_and_export(self):
         a = self.post("a")
-        self.proposal("p1", identity=a, origin="feed")
+        self.proposal("p1", identity=a, origin="events")
         self.assertEqual(goalie.proposal_sources(self.hub, self.read("p1")), ("public", "ok"))
         folder = derivatives.inbox_path(self.hub)
         folder.mkdir(parents=True, exist_ok=True)
@@ -657,7 +675,7 @@ class StopFailureTests(Base):
 
     def test_held_record_recovers_when_source_ids_are_supplied(self):
         a = self.post("a")
-        self.proposal("pold", origin="feed", source_ids=None)
+        self.proposal("pold", origin="events", source_ids=None)
         row = self.read("pold")
         del row["source_ids"]
         (self.queue / "pold.json").write_text(json.dumps(row, ensure_ascii=False), encoding="utf-8")
@@ -665,7 +683,7 @@ class StopFailureTests(Base):
         self.assertEqual(goalie.proposal_sources(self.hub, self.read("pold"))[1], "missing")
         row = self.read("pold")                               # 人が正しい出典 ID を入れた場合だけ復旧する
         row["source_ids"] = [a]
-        row["evidence"] = [{"kind": "post_feed", "locations": [a],
+        row["evidence"] = [{"kind": "post_event", "locations": [a],
                             "content_hash": self.item(a)["content_hash"]}]
         (self.queue / "pold.json").write_text(json.dumps(row, ensure_ascii=False), encoding="utf-8")
         self.assertEqual(goalie.proposal_sources(self.hub, self.read("pold"))[1], "ok")
@@ -815,19 +833,19 @@ class RetractionAuditTests(Base):
         self.assertTrue(note.exists())
         self.assertIn("keep", identity)
 
-    def test_feed_off_privatizes_event_state_and_note(self):
+    def test_events_off_privatizes_event_state_and_note(self):
         self.prepare_wiki()
         hidden = self.post("hide", body="秘密の本文XYZ", title="秘密の題ABC")
         event_id = "fe-hide1"
-        note = self.vault / "agent" / "feed" / "event.md"
+        note = self.vault / "agent" / "events" / "event.md"
         body = "人が書いた本文\n"
-        raw = ("---\nvisibility: public\nnote_type: goalie-feed\nfeed_id: %s\ntitle: 秘密の題ABC\n"
+        raw = ("---\nvisibility: public\nnote_type: goalie-event\nevent_id: %s\ntitle: 秘密の題ABC\n"
                "custom: 残す\n---\n%s" % (event_id, body))
         note.write_bytes(b"\xef\xbb\xbf" + raw.replace("\n", "\r\n").encode("utf-8"))
         state = {"version": 1, "items": {}, "keys": {}, "drafts": {}, "pruned": {},
                  "events": {event_id: {"identities": [hidden], "source_ids": [hidden], "visibility": "public",
-                                       "note": "agent/feed/event.md", "propose": {}, "status": "未完了"}}}
-        path = goalie.layout.at(self.hub, feed_events.STATE)
+                                       "note": "agent/events/event.md", "propose": {}, "status": "未完了"}}}
+        path = goalie.layout.at(self.hub, event_list.STATE)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
         self.restrict(hidden)
@@ -865,13 +883,13 @@ class RetractionAuditTests(Base):
 
         self.prepare_wiki()
         event_id = "fe-lock"
-        note = self.vault / "agent" / "feed" / "lock.md"
-        note.write_text("---\nvisibility: public\nnote_type: goalie-feed\nfeed_id: %s\n---\n本文\n" % event_id,
+        note = self.vault / "agent" / "events" / "lock.md"
+        note.write_text("---\nvisibility: public\nnote_type: goalie-event\nevent_id: %s\n---\n本文\n" % event_id,
                         encoding="utf-8")
         state = {"version": 1, "items": {}, "keys": {}, "drafts": {}, "pruned": {},
                  "events": {event_id: {"identities": [hidden], "source_ids": [hidden], "visibility": "public",
-                                       "note": "agent/feed/lock.md", "propose": {}}}}
-        path = goalie.layout.at(self.hub, feed_events.STATE)
+                                       "note": "agent/events/lock.md", "propose": {}}}}
+        path = goalie.layout.at(self.hub, event_list.STATE)
         path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
         with goalie.locked(self.hub, wait=0):
             self.inventory(now=NOW + dt.timedelta(minutes=2))
@@ -933,7 +951,7 @@ class RetractionAuditTests(Base):
         self.assertIn("停止・隔離の失敗 1 件", line)
         self.assert_no_secrets(line, hidden, "秘密の題ABC")
 
-    def seed_event(self, note_rel="agent/feed/event.md", note_bytes=None):
+    def seed_event(self, note_rel="agent/events/event.md", note_bytes=None):
         self.prepare_wiki()
         hidden = self.post("hide", body="秘密の本文XYZ", title="秘密の題ABC")
         event_id = "fe-hide1"
@@ -944,20 +962,20 @@ class RetractionAuditTests(Base):
         state = {"version": 1, "items": {}, "keys": {}, "drafts": {}, "pruned": {},
                  "events": {event_id: {"identities": [hidden], "source_ids": [hidden], "visibility": "public",
                                        "note": note_rel, "propose": {}, "status": "未完了"}}}
-        path = goalie.layout.at(self.hub, feed_events.STATE)
+        path = goalie.layout.at(self.hub, event_list.STATE)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
         self.restrict(hidden)
         return hidden, event_id, note, path
 
     def event_note_bytes(self, event_id="fe-hide1"):
-        return ("---\nvisibility: public\nnote_type: goalie-feed\nfeed_id: %s\n"
+        return ("---\nvisibility: public\nnote_type: goalie-event\nevent_id: %s\n"
                 "title: 秘密の題ABC\n---\n秘密の本文XYZ\n" % event_id).encode("utf-8")
 
     def test_git_tracked_event_note_is_not_counted_as_retracted(self):
         hidden, event_id, note, _path = self.seed_event(note_bytes=self.event_note_bytes())
         subprocess.run(["git", "init", "-q", str(self.vault)], check=True)
-        subprocess.run(["git", "-C", str(self.vault), "add", "agent/feed/event.md"], check=True)
+        subprocess.run(["git", "-C", str(self.vault), "add", "agent/events/event.md"], check=True)
         result = self.inventory()
         self.assertEqual(result["state"], "partial")
         line, = derivatives.today_lines(self.hub, NOW)
@@ -965,10 +983,20 @@ class RetractionAuditTests(Base):
         self.assert_no_secrets(line, hidden, "秘密の題ABC", "秘密の本文XYZ")
         # 除外を実効にして追跡を外せば、次の回に解消する（履歴の回収とは扱わない）。
         (self.vault / ".gitignore").write_text("/agent/\n", encoding="utf-8")
-        subprocess.run(["git", "-C", str(self.vault), "rm", "-q", "-f", "--cached", "agent/feed/event.md"], check=True)
+        subprocess.run(["git", "-C", str(self.vault), "rm", "-q", "-f", "--cached", "agent/events/event.md"], check=True)
         self.assertEqual(self.inventory(now=NOW + dt.timedelta(minutes=1))["state"], "complete")
         self.assertIn("visibility: private", note.read_text(encoding="utf-8"))
         self.assertEqual(derivatives.today_lines(self.hub, NOW), [])
+
+    def test_event_note_id_mismatch_is_not_privatized(self):
+        hidden, event_id, note, path = self.seed_event(
+            note_bytes=self.event_note_bytes("fe-other"))
+        result = self.inventory()
+        self.assertEqual(result["state"], "partial")
+        self.assertIn("visibility: public", note.read_text(encoding="utf-8"))
+        self.assertEqual(self.state()["failures"][f"event:{event_id}"]["reason"], "stop_failed")
+        self.assert_no_secrets(derivatives.today_lines(self.hub, NOW)[0], hidden, "秘密の題ABC")
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["events"][event_id]["visibility"], "private")
 
     def test_event_note_symlink_or_unreadable_is_not_retracted(self):
         for kind in ("symlink", "unreadable", "outside", "dirlink"):
@@ -978,9 +1006,9 @@ class RetractionAuditTests(Base):
                         note_rel="agent/other.md", note_bytes=self.event_note_bytes())
                 elif kind == "dirlink":
                     hidden, event_id, note, _p = self.seed_event(note_bytes=self.event_note_bytes())
-                    shared = self.base / "shared-feed"
-                    (self.vault / "agent" / "feed").rename(shared)
-                    (self.vault / "agent" / "feed").symlink_to(shared, target_is_directory=True)
+                    shared = self.base / "shared-events"
+                    (self.vault / "agent" / "events").rename(shared)
+                    (self.vault / "agent" / "events").symlink_to(shared, target_is_directory=True)
                 else:
                     hidden, event_id, note, _p = self.seed_event()
                     if kind == "symlink":

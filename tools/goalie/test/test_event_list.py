@@ -1,4 +1,4 @@
-"""出来事のフィードと、選んだ出来事だけの提案の下書きを確かめる。Copilot は受け箱の結果で模擬する。"""
+"""出来事一覧と、選んだ出来事だけの提案の下書きを確かめる。Copilot は受け箱の結果で模擬する。"""
 import datetime as dt
 import json
 import shutil
@@ -7,7 +7,7 @@ import unittest
 
 import test_obsidian_frontend as base_tests
 import discovery
-import feed_events as fe
+import event_list as fe
 import goalie
 import posts
 import posts_fixtures as fixtures
@@ -17,17 +17,17 @@ import runner
 NOW = dt.datetime(2026, 12, 19, 10, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))
 
 
-class FeedTests(unittest.TestCase):
+class EventListTests(unittest.TestCase):
     setUp = base_tests.VaultTests.setUp
     save_policy = base_tests.VaultTests.save_policy
 
-    def prepare(self, *, policy=True, **feed):
+    def prepare(self, *, policy=True, **events):
         base_tests.VaultTests.install(self)
         self.inbox = self.base.parent / "inbox"
         self.inbox.mkdir()
         fixtures.configure(self.ws, public=[self.inbox])
         config = ob.read(self.ws / ob.CONFIG)
-        config["feed"] = {"events": True, "backfill_hours": 24 * 365, **feed}
+        config["events"] = {"events": True, "backfill_hours": 24 * 365, **events}
         ob.save(self.ws / ob.CONFIG, config)
         if policy:
             self.policy["discovery"]["collectors"]["posts"] = {"enabled": True, "harvest": False}
@@ -54,7 +54,7 @@ class FeedTests(unittest.TestCase):
             fe.link(self.ws, goalie, self.base, ob.read(self.ws / ob.CONFIG))
 
     def events(self):
-        return sorted((self.base / "feed").rglob("*出来事*.md"))
+        return sorted((self.base / "events").rglob("*出来事*.md"))
 
     def note(self, index=-1):
         return ob.Note(self.events()[index])
@@ -209,7 +209,7 @@ class FeedTests(unittest.TestCase):
         self.assertEqual(len(text), fe.EXCERPT)
         self.assertTrue(text.endswith("…"))
 
-    def test_deleted_feed_folder_is_recreated(self):
+    def test_deleted_events_folder_is_recreated(self):
         self.prepare()
         self.post("p", "t1", "親", posted=self.at(-30))
         self.post("d", "t3", "完了済みにする", posted=self.at(-30))
@@ -218,10 +218,10 @@ class FeedTests(unittest.TestCase):
         done = self.inbox / "teams/general/d.md"
         fixtures.revise(done, done.read_text(encoding="utf-8").replace('status: "open"', 'status: "done"'))
         self.sync(NOW + dt.timedelta(minutes=1))
-        shutil.rmtree(self.base / "feed")
+        shutil.rmtree(self.base / "events")
         self.post("q", "t2", "新しいスレッド", posted=self.at(2))
         self.sync(NOW + dt.timedelta(minutes=2))
-        self.assertEqual([ob.Note(p).fields["summary"] for p in self.events()], ["書き手：新しいスレッド"])   # feed/ が無くても書ける
+        self.assertEqual([ob.Note(p).fields["summary"] for p in self.events()], ["書き手：新しいスレッド"])   # events/ が無くても書ける
         self.assertTrue((self.base / fe.STATS_NOTE).exists())
         self.sync(NOW + dt.timedelta(minutes=5))
         self.assertEqual(len(self.events()), 1)   # 消えてすぐは作り直さない（同期の入れ替えを待つ）
@@ -241,7 +241,7 @@ class FeedTests(unittest.TestCase):
         self.sync(later)
         self.post("b", "thread", "続報")
         self.sync(later)
-        self.assertEqual(len({ob.Note(p).fields["feed_id"] for p in self.events()}), 2)
+        self.assertEqual(len({ob.Note(p).fields["event_id"] for p in self.events()}), 2)
 
     def test_late_reply_reopens_the_same_note(self):
         self.prepare()
@@ -294,7 +294,7 @@ class FeedTests(unittest.TestCase):
     def test_failed_note_creation_retries_once(self):
         self.prepare()
         self.post("a", "thread", "本文")
-        folder = self.base / "feed" / "2026-12"
+        folder = self.base / "events" / "2026-12"
         folder.touch()
         self.sync()
         folder.unlink()
@@ -324,10 +324,19 @@ class FeedTests(unittest.TestCase):
                 title="題", why="理由", steps=["確認"], done_when="完了", size="small",
                 risk="readonly", route="goal"))), "d")
 
-    def test_disabled_without_feed_setting(self):
+    def test_disabled_without_events_setting(self):
         self.prepare()
         config = ob.read(self.ws / ob.CONFIG)
-        config.pop("feed")
+        config.pop("events")
+        ob.save(self.ws / ob.CONFIG, config)
+        self.item("m1", needs_reply=True)
+        ob.sync(self.ws, goalie, 0)
+        self.assertEqual(self.events(), [])
+
+    def test_old_feed_key_does_not_enable_runtime(self):
+        self.prepare()
+        config = ob.read(self.ws / ob.CONFIG)
+        config["feed"] = config.pop("events")
         ob.save(self.ws / ob.CONFIG, config)
         self.item("m1", needs_reply=True)
         ob.sync(self.ws, goalie, 0)
@@ -424,7 +433,7 @@ class FeedTests(unittest.TestCase):
         [note] = self.events()
         return pilot, note
 
-    def test_dismissed_today_reply_does_not_block_manual_feed_draft(self):
+    def test_dismissed_today_reply_does_not_block_manual_event_draft(self):
         pilot, note = self.prepare_today_reply()
         row, = pilot._catalog()["rows"].values()
         pilot.dismiss(row["candidate_id"], row["version"])
@@ -433,7 +442,7 @@ class FeedTests(unittest.TestCase):
         self.sync()
         self.assertEqual(len(self.jobs()), 1)
 
-    def test_today_reply_suppresses_feed_draft_but_preserves_human_note(self):
+    def test_today_reply_suppresses_event_draft_but_preserves_human_note(self):
         _, note = self.prepare_today_reply()
         self.press(note, propose=True)
         self.sync()
@@ -443,7 +452,7 @@ class FeedTests(unittest.TestCase):
         self.sync()
         self.assertEqual(len(self.jobs()), 1)
 
-    def test_feed_pick_draft_and_approve(self):
+    def test_event_pick_draft_and_approve(self):
         self.prepare()
         source = self.item("m1", "田中です。金曜までに見積りをください。", needs_reply=True, author="田中")
         self.item("m2", "全体連絡です。", status="done")
@@ -475,7 +484,7 @@ class FeedTests(unittest.TestCase):
         self.sync()
         [queued] = (self.folder / "proposals").glob("pf*.json")
         row = ob.read(queued)
-        self.assertEqual((row["origin"], row["status"], row["suggested_route"]), ("feed", "pending", "one-shot"))
+        self.assertEqual((row["origin"], row["status"], row["suggested_route"]), ("events", "pending", "one-shot"))
         self.assertIn("手順: 過去の見積りを探す → 返信案を作る", row["why"])
         goalie.read_sync_proposal(queued)   # 既存の提案キューの形式に合う
         [idea] = (self.base / "ideas").glob("*.md")
@@ -805,7 +814,7 @@ class FeedTests(unittest.TestCase):
     def test_history_is_ignored_in_known_and_new_scopes_alike(self):
         pilot, _ = self.prepare_today_reply()
         state = fe.load(self.ws)
-        state.pop("initial_scopes")  # 更新前の既存のフィード
+        state.pop("initial_scopes")  # 更新前の既存の出来事一覧
         ob.save(self.ws / fe.STATE, state)
 
         def add(ref, scope, **extra):
@@ -877,9 +886,9 @@ class FeedTests(unittest.TestCase):
         with self.assertRaises(discovery.DiscoveryConfigError):
             discovery.parse_policy(self.policy, self.ws)
 
-    def test_feed_proposals_do_not_use_discovery_quota(self):
+    def test_event_proposals_do_not_use_discovery_quota(self):
         config = {"proposals_per_day": 1}
-        rows = [{"received_at": goalie.iso(self.ts), "origin": "feed"}]
+        rows = [{"received_at": goalie.iso(self.ts), "origin": "events"}]
         self.assertEqual(goalie.proposal_remaining(config, rows, self.ts), 1)
         rows.append({"received_at": goalie.iso(self.ts)})
         self.assertEqual(goalie.proposal_remaining(config, rows, self.ts), 0)
@@ -915,7 +924,7 @@ class FeedTests(unittest.TestCase):
 
         # today.md に埋め込む 1 行の要約。本文や題は出さない。
         note = ob.Note(self.base / fe.STATS_NOTE)
-        self.assertEqual(note.fields["note_type"], "goalie-feed-stats")
+        self.assertEqual(note.fields["note_type"], "goalie-event-stats")
         self.assertIn("選択率 方向性あり 100%（1/1） / なし 0%（0/3）", note.fields["summary"])
         for secret in ("秘密", "社外秘", "スレッドの本文", "返信案"):
             self.assertNotIn(secret, (self.base / fe.STATS_NOTE).read_text(encoding="utf-8"))
@@ -965,10 +974,10 @@ class FeedTests(unittest.TestCase):
                 fe.main(["--dir", str(self.ws), "--days", "0"])
         self.assertEqual(stopped.exception.code, 2)
 
-    def test_bad_feed_setting_does_not_stop_requests(self):
+    def test_bad_events_setting_does_not_stop_requests(self):
         self.prepare()
         config = ob.read(self.ws / ob.CONFIG)
-        config["feed"]["max_drafts_per_day"] = "many"
+        config["events"]["max_drafts_per_day"] = "many"
         ob.save(self.ws / ob.CONFIG, config)
         path = self.base / "threads/相談.md"
         ob.create(path, dict(note_type="goalie-thread", thread_id="th-x", submit_seq=1), "### 人\n質問です")

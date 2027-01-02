@@ -1,11 +1,11 @@
-"""出来事の一覧・振り分け・ナレッジのまとめが「いま動いてよいか」を 1 か所で決める。
+"""出来事一覧・振り分け・ナレッジのまとめが「いま動いてよいか」を 1 か所で決める。
 
-段の選択（stages.slow_stages）、各段の run（feed_triage.run・knowledge_digest.run）、依頼の取り出し直前
+段の選択（stages.slow_stages）、各段の run（event_triage.run・knowledge_digest.run）、依頼の取り出し直前
 （runner.claim_available）、ウィザードの確認画面が、同じ設定から同じ答えを得るために使う。
 
-- 一覧（feed）: obsidian.json の feed.events が true のときだけ ON。
-- 振り分け（triage）: 一覧が ON で、goalie.json に feed_triage があり、feed_triage.enabled が false でないとき。
-  旧設定（一覧を止めたが feed_triage が残ったまま、ウィザード未再実行）でも動かさない。
+- 一覧（events）: obsidian.json の events.events が true のときだけ ON。
+- 振り分け（triage）: 一覧が ON で、goalie.json に event_triage があり、event_triage.enabled が false でないとき。
+  旧設定（一覧を止めたが event_triage が残ったまま、ウィザード未再実行）でも動かさない。
 - まとめ（digest）: knowledge_digest.enabled が true なら一覧と関係なく動く。false なら止める。
   未指定なら振り分けの実効状態に追随する。
 """
@@ -20,15 +20,15 @@ CONFIG = Path(".goalie/config/goalie.json")
 OBSIDIAN = "obsidian.json"
 
 
-def effective_from(feed_on: bool, config: dict) -> dict:
-    """{"feed", "triage", "digest"} の実効状態（bool）。設定の読み込み済みの値から決める純粋関数。"""
+def effective_from(events_on: bool, config: dict) -> dict:
+    """{"events", "triage", "digest"} の実効状態（bool）。設定の読み込み済みの値から決める純粋関数。"""
     config = config if isinstance(config, dict) else {}
-    triage_conf = config.get("feed_triage")
-    triage = bool(feed_on) and isinstance(triage_conf, dict) and triage_conf.get("enabled") is not False
+    triage_conf = config.get("event_triage")
+    triage = bool(events_on) and isinstance(triage_conf, dict) and triage_conf.get("enabled") is not False
     digest_conf = config.get("knowledge_digest")
     flag = digest_conf.get("enabled") if isinstance(digest_conf, dict) else None
     digest = True if flag is True else False if flag is False else triage
-    return {"feed": bool(feed_on), "triage": triage, "digest": digest}
+    return {"events": bool(events_on), "triage": triage, "digest": digest}
 
 
 def pages(hub: Path, config: dict) -> bool:
@@ -47,8 +47,8 @@ def events_enabled(section: object) -> bool:
             and section.get("intake", True) is True)
 
 
-def feed_on(hub: Path) -> bool:
-    """obsidian.json の feed.events が true か。無い・読めない・形が違うときは OFF（動かさない側に倒す）。"""
+def events_on(hub: Path) -> bool:
+    """obsidian.json の events.events が true か。無い・読めない・形が違うときは OFF（動かさない側に倒す）。"""
     try:
         path = layout.place(Path(hub), OBSIDIAN)
         if path.is_symlink() or not path.is_file():
@@ -56,7 +56,7 @@ def feed_on(hub: Path) -> bool:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, RecursionError, layout.Migrating):
         return False
-    section = data.get("feed") if isinstance(data, dict) else None
+    section = data.get("events") if isinstance(data, dict) else None
     return events_enabled(section)
 
 
@@ -80,5 +80,5 @@ def effective(hub: Path, config: dict | None = None) -> dict:
         try:
             config = read_config(hub)
         except (ValueError, layout.Migrating):
-            return {"feed": feed_on(hub), "triage": False, "digest": False}
-    return effective_from(feed_on(hub), config)
+            return {"events": events_on(hub), "triage": False, "digest": False}
+    return effective_from(events_on(hub), config)

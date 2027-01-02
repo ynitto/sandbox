@@ -167,7 +167,7 @@ def parse_policy(policy: dict, goal: Path) -> dict:
             raise DiscoveryConfigError(f"{label}.paths は文字列配列で指定してください")
         if name == "posts":
             values = _post_paths(goal, values, on, label)
-            # フィード方式では harvest だけを止める。出典の照合（承認後の登録）には有効なルートを使い続ける。
+            # 出来事一覧方式では harvest だけを止める。出典の照合（承認後の登録）には有効なルートを使い続ける。
             harvest = _field(raw_source, "harvest", True, bool, label)
         paths =[_policy_path(goal, v, label) for v in values]
         # 解決できない明示ルートは走査の失敗として個別に扱う。
@@ -236,7 +236,8 @@ def _hash(value: bytes) -> str:
 
 
 # 採否・除外・観測回数を引き継ぐため、ハッシュの入力だけは改名前の名前に固定する。
-_SIGNAL_HASH_KINDS = {f"post_{suffix}": f"info_{suffix}" for suffix in ("assigned", "due_soon", "unanswered", "feed")}
+_SIGNAL_HASH_KINDS = {f"post_{suffix}": f"info_{suffix}" for suffix in ("assigned", "due_soon", "unanswered", "events")}
+_SIGNAL_HASH_KINDS["post_event"] = "post_feed"   # 旧根拠 kind。信号 ID は変えない
 
 
 def signal_id(source_path: Path | str, kind: str) -> str:

@@ -6,6 +6,7 @@ import io
 import json
 import re
 import os
+import time
 from pathlib import Path
 import shutil
 import subprocess
@@ -45,16 +46,16 @@ class RenderGoalieConfigTests(unittest.TestCase):
             hub = Path(root)
             path = fixtures.configure(hub)
             kept = {"knowledge_digest": {"enabled": False, "extra": 1}, "learning": False,
-                    "feed_triage": {"learning": False}, "extra": [1]}
+                    "event_triage": {"learning": False}, "extra": [1]}
             path.write_text(json.dumps(dict(kept, schedule={"intake": {"every_min": 9}, "extra": 2},
                                             run={"stuck_threshold_sec": 77, "extra": 3, "outbox": "old"})))
-            for feed in ("off", "on"):
-                data = json.loads(system_setup.render_goalie_config(hub, hub, hub, feed=feed))
-                for key in kept.keys() - {"feed_triage"}:
+            for events in ("off", "on"):
+                data = json.loads(system_setup.render_goalie_config(hub, hub, hub, events=events))
+                for key in kept.keys() - {"event_triage"}:
                     self.assertEqual(data[key], kept[key])
-                self.assertFalse(data["feed_triage"]["learning"])
-                self.assertIs(data["feed_triage"].get("enabled", True), feed == "on")
-                self.assertEqual("max_per_day" in data["feed_triage"], feed == "on")
+                self.assertFalse(data["event_triage"]["learning"])
+                self.assertIs(data["event_triage"].get("enabled", True), events == "on")
+                self.assertEqual("max_per_day" in data["event_triage"], events == "on")
                 self.assertEqual(data["run"]["outbox"], (hub / "outbox").as_posix())
                 self.assertEqual(data["run"]["stuck_threshold_sec"], 77)
                 self.assertEqual(data["run"]["extra"], 3)
@@ -63,7 +64,7 @@ class RenderGoalieConfigTests(unittest.TestCase):
                 self.assertEqual(data["schedule"]["extra"], 2)
                 self.assertIn("harvest", data["schedule"])
 
-                settings = {"dagu": root, "sync": root, "artifacts": root, "feed": feed}
+                settings = {"dagu": root, "sync": root, "artifacts": root, "events": events}
                 expected = next(text for _, dest, text in personal_ops.expected_files(hub, settings) if dest == path)
                 self.assertEqual(json.loads(expected), data)
             path.write_text("{")
@@ -130,17 +131,17 @@ class SetupWizardTests(unittest.TestCase):
         data = system_setup.read_object(path)
         self.assertEqual(data["posts"]["sources"], {"teams": "public", "mail": "private"})
         data["posts"]["kinds"] = {"meeting": "public"}   # 本人が書いた設定は再実行でも残る
-        data["feed_triage"]["watch_keywords"] = ["保持"]
+        data["event_triage"]["watch_keywords"] = ["保持"]
         path.write_text(json.dumps(data), encoding="utf-8")
-        self.converse(edit("feed", "0") + edit("posts_sources", "0") + [""], *options)
+        self.converse(edit("events", "0") + edit("posts_sources", "0") + [""], *options)
         self.converse([""], *options)
         data = system_setup.read_object(path)
         self.assertEqual(data["posts"]["sources"], {})
         self.assertEqual(data["posts"]["kinds"], {"meeting": "public"})
         self.assertIs(data["posts"]["allow_private_copilot"], True)
         self.assertIs(data["knowledge_digest"]["enabled"], True)
-        self.assertIs(data["feed_triage"]["enabled"], False)
-        self.assertEqual(data["feed_triage"]["watch_keywords"], ["保持"])
+        self.assertIs(data["event_triage"]["enabled"], False)
+        self.assertEqual(data["event_triage"]["watch_keywords"], ["保持"])
         self.converse(edit("digest", "1") + edit("posts_copilot", "0") + [""], *options)
         data = system_setup.read_object(path)
         self.assertNotIn("enabled", data["knowledge_digest"])
@@ -391,15 +392,15 @@ class SetupWizardTests(unittest.TestCase):
         options = ("--sync-dir", str(self.sync), "--posts-me", "山田")
         self.invoke("--yes", *options)
         obsidian = system_setup.layout.place(self.hub, "obsidian.json")
-        for path, section, key in ((policy, "discovery", "enabled"), (obsidian, "feed", "events")):
+        for path, section, key in ((policy, "discovery", "enabled"), (obsidian, "events", "events")):
             data = system_setup.read_object(path)
             data[section][key] = False
             path.write_text(json.dumps(data), encoding="utf-8")
         self.invoke("--yes", *options)
         self.assertIs(system_setup.read_object(policy)["discovery"]["enabled"], False)
-        self.assertIs(system_setup.read_object(obsidian)["feed"]["events"], False)
+        self.assertIs(system_setup.read_object(obsidian)["events"]["events"], False)
         config = system_setup.read_object(self.hub / system_setup.GOALIE_CONFIG)
-        self.assertIs(config["feed_triage"]["enabled"], False)
+        self.assertIs(config["event_triage"]["enabled"], False)
         self.assertNotIn("sources", config["posts"])
         self.assertNotIn("allow_private_copilot", config["posts"])
 
@@ -605,16 +606,16 @@ class SetupWizardTests(unittest.TestCase):
         self.assertIn("結果の無い依頼はありません", result.stdout)
         assets = root / "tools/goalie/setup_assets/obsidian-agent"
         for name in (
-            "ideas.base", "feed.base", "requests.base", "threads.base", "today.md",
+            "ideas.base", "events.base", "requests.base", "threads.base", "today.md",
             "templates/依頼.md", "templates/スレッド.md", "templates/回答.md", "templates/判定.md", "templates/抜粋依頼.md",
         ):
             self.assertTrue((assets / name).is_file(), name)
-        feed = yaml.safe_load((assets / "feed.base").read_text(encoding="utf-8"))
-        views = {view["name"]: view for view in feed["views"]}
+        events = yaml.safe_load((assets / "events.base").read_text(encoding="utf-8"))
+        views = {view["name"]: view for view in events["views"]}
         # 優先（pinned）を先頭に、その後は待ちが長い順。pinned の無いノートも 1 として並ぶ。
         pinned_first = [{"property": "formula.pinned_rank", "direction": "ASC"},
                         {"property": "formula.when", "direction": "ASC"}]
-        self.assertEqual(feed["formulas"]["pinned_rank"], "if(pinned == true, 0, 1)")
+        self.assertEqual(events["formulas"]["pinned_rank"], "if(pinned == true, 0, 1)")
         board = views["番ボード"]
         self.assertEqual(board["type"], "kanban")
         self.assertEqual(board["groupBy"], {"property": "formula.turn", "direction": "ASC"})
@@ -623,16 +624,16 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(board["order"], ["file.name", "formula.kind_label", "formula.shown_status",
                                           "formula.gist", "formula.when", "formula.pin_mark"])
         for name in ("kind_label", "shown_status", "gist", "when", "pin_mark"):
-            self.assertIn(name, feed["formulas"])
+            self.assertIn(name, events["formulas"])
         # 番の 2 列は絞らず、その他の列だけ計測・出来事・15 日以上前を外す。
         keep, other = board["filters"]["or"]
         self.assertEqual(keep, 'formula.turn != "その他"')
-        for fragment in ('note_type != "goalie-feed-stats"', 'category != "出来事"',
+        for fragment in ('note_type != "goalie-event-stats"', 'category != "出来事"',
                          "(now() - formula.when).days <= 14"):
             self.assertIn(fragment, other)
         self.assertIn('formula.turn == "その他"', views["新着"]["filters"]["and"])
         for turn in ("あなたの番", "エージェントの番"):
-            self.assertIn(f'"{turn}"', feed["formulas"]["turn"])
+            self.assertIn(f'"{turn}"', events["formulas"]["turn"])
             self.assertEqual(views[turn]["type"], "table")
             self.assertEqual(views[turn]["filters"]["and"], [f'formula.turn == "{turn}"'])
             self.assertEqual(views[turn]["sort"], pinned_first)
@@ -640,9 +641,9 @@ class SetupWizardTests(unittest.TestCase):
                          'status == "衝突"', 'status == "確認待ち"', 'seen != true',
                          "replied_at", "seen_at", 'propose_status == "作成中"',
                          'status == "受付"', 'status == "送信待ち"', 'status == "実行中"'):
-            self.assertIn(fragment, feed["formulas"]["turn"], fragment)
-        self.assertLess(feed["formulas"]["turn"].index('"あなたの番"'),
-                        feed["formulas"]["turn"].index('"エージェントの番"'))
+            self.assertIn(fragment, events["formulas"]["turn"], fragment)
+        self.assertLess(events["formulas"]["turn"].index('"あなたの番"'),
+                        events["formulas"]["turn"].index('"エージェントの番"'))
         dag = yaml.safe_load((root / "dagu/agent-cycle.yaml").read_text(encoding="utf-8"))
         steps = {step["name"]: step["with"] for step in dag["steps"]}
         get = steps["get"]
@@ -1027,7 +1028,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertNotIn("本人だけ（非共有の問いも表示）", screen)
 
     def test_digest_row_matches_what_batch_runs(self):
-        import feed_switch
+        import event_switch
         import stages
         options = ("--sync-dir", str(self.sync))
         self.converse([""], *options)
@@ -1036,12 +1037,12 @@ class SetupWizardTests(unittest.TestCase):
             with self.subTest(triage_disabled=disabled):
                 data = system_setup.read_object(path)
                 if disabled:
-                    data["feed_triage"]["enabled"] = False   # 一覧は使うが、振り分けだけ手で止めた
+                    data["event_triage"]["enabled"] = False   # 一覧は使うが、振り分けだけ手で止めた
                 path.write_text(json.dumps(data), encoding="utf-8")
                 code, screen, _ = self.converse([""], *options)
                 self.assertEqual(code, 0)
-                running = any(key == "feed_triage" for key, *_ in stages.slow_stages(self.hub, stages.read_config(self.hub)))
-                self.assertIs(feed_switch.effective(self.hub)["digest"], running)
+                running = any(key == "event_triage" for key, *_ in stages.slow_stages(self.hub, stages.read_config(self.hub)))
+                self.assertIs(event_switch.effective(self.hub)["digest"], running)
                 self.assertIs(running, not disabled)
                 self.assertIn("まとめ 一覧に追随（" + ("ON" if running else "OFF") + "）", screen)
 
@@ -1892,7 +1893,7 @@ class SetupWizardTests(unittest.TestCase):
         private.mkdir()
         (public / "teams.md").write_text("---\nschema_version: 1\n---\n", encoding="utf-8")
         before = (public / "teams.md").read_bytes()
-        output = self.invoke("--feed", "off", "--posts-public", str(public), "--posts-private", str(private))
+        output = self.invoke("--events", "off", "--posts-public", str(public), "--posts-private", str(private))
         self.assertIn("本人専用の Vault", output)
         posts = json.loads(config_path.read_text(encoding="utf-8"))["posts"]
         self.assertEqual(posts, {"public": [public.as_posix()], "private": [private.as_posix()]})
@@ -1905,10 +1906,10 @@ class SetupWizardTests(unittest.TestCase):
         config = yaml.safe_load((self.root / "change-watch/change-watch.yaml").read_text(encoding="utf-8"))
         self.assertEqual(set(config["sources"]), {"teams-requests"})
         # 再実行は goalie.json の今の値を使う。
-        self.invoke("--feed", "off")
+        self.invoke("--events", "off")
         self.assertEqual(json.loads(config_path.read_text(encoding="utf-8"))["posts"], posts)
         # 重なった置き場所は記録しない（要確認）。
-        output = self.invoke("--feed", "off", "--posts-private", str(public / "dm"), check=False)
+        output = self.invoke("--events", "off", "--posts-private", str(public / "dm"), check=False)
         self.assertIn("重なっています", output)
         self.assertEqual(json.loads(config_path.read_text(encoding="utf-8"))["posts"], posts)
 
@@ -1939,11 +1940,11 @@ class SetupWizardTests(unittest.TestCase):
             prompt.assert_not_called()
             self.assertEqual(ledger_path.read_bytes(), before)
         # 旧スコープを自動削除しない。通常の対話設定だけ、選択の機会を出す。
-        code, screen, _ = self.converse(["", ""], "--feed", "off")
+        code, screen, _ = self.converse(["", ""], "--events", "off")
         self.assertEqual(code, 0)
         self.assertIn("'mail' / 'outlook'", screen)
         self.assertEqual(json.loads(ledger_path.read_text(encoding="utf-8"))["sources"], prior["sources"])
-        code, screen, _ = self.converse(["", "2"], "--feed", "off")
+        code, screen, _ = self.converse(["", "2"], "--events", "off")
         self.assertEqual(code, 0)
         self.assertIn("監視を 1 件解除", screen)
         after = json.loads(ledger_path.read_text(encoding="utf-8"))
@@ -1965,7 +1966,7 @@ class SetupWizardTests(unittest.TestCase):
         (wiki / "manual").mkdir()
         (wiki / "manual/file").touch()
         subprocess.run(["git", "-C", str(wiki), "add", "-f", "manual/file"], check=True)
-        wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub, "--yes", "--feed", "off",
+        wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub, "--yes", "--events", "off",
                                   "--posts-public", public, "--posts-private", private)
         wizard.resolve_settings()
         wizard.runner = runner
@@ -1974,7 +1975,7 @@ class SetupWizardTests(unittest.TestCase):
             wizard.aggregate_markdown()
         self.assertFalse(any("既に Git 追跡中" in line for line in wizard.lines))
         self.assertTrue((wiki / ".gitignore").read_bytes().startswith(b"/manual/\r\n"))
-        for path in (private / "a.md", wiki / "private/a.md", public / "a.md", self.vault / "agent/feed/a.md",
+        for path in (private / "a.md", wiki / "private/a.md", public / "a.md", self.vault / "agent/events/a.md",
                      self.hub / ".goalie/log", self.hub / ".copilot-jobs/job", self.hub / "raw-old/a.md",
                      wiki / "sources/teams/teams_chat_x/a.md", wiki / "memory/a.md", wiki / "persona/a.md"):
             with self.subTest(path=path):
@@ -1994,7 +1995,7 @@ class SetupWizardTests(unittest.TestCase):
         wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub)
         wizard.resolve_settings()
         self.assertEqual(wizard.posts_places, {"posts_public": [], "posts_private": []})
-        self.invoke("--feed", "off")
+        self.invoke("--events", "off")
         self.assertNotIn("posts", json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8")))
 
     def make_workspace_hub(self):
@@ -2026,11 +2027,11 @@ class SetupWizardTests(unittest.TestCase):
         (hub / ".goalie/config").mkdir(parents=True)
         path = hub / system_setup.GOALIE_CONFIG
         # 保存済みが時刻なら既定の every_min を足さず、分ごとなら既定の at・grace_hours を足さない。
-        path.write_text(json.dumps({"schedule": {"marking": {"at": "09:00"}, "feed_triage": {"at": ["07:00"]},
+        path.write_text(json.dumps({"schedule": {"marking": {"at": "09:00"}, "event_triage": {"at": ["07:00"]},
                                                  "harvest": {"every_min": 30}}}), encoding="utf-8")
         schedule = json.loads(system_setup.render_goalie_config(hub, self.sync, self.root / "artifacts"))["schedule"]
         self.assertEqual(schedule["marking"], {"at": "09:00"})
-        self.assertEqual(schedule["feed_triage"], {"at": ["07:00"]})
+        self.assertEqual(schedule["event_triage"], {"at": ["07:00"]})
         self.assertEqual(schedule["harvest"], {"every_min": 30})
         for name, rule in schedule.items():
             with self.subTest(name=name):
@@ -2046,7 +2047,7 @@ class SetupWizardTests(unittest.TestCase):
             names=["山田 太郎", "@yamada"]))
         self.assertEqual(config["posts"], {
             "public": [public.as_posix()], "private": [private.as_posix()], "me": ["山田 太郎", "@yamada"]})
-        self.assertEqual(set(config["schedule"]), {"marking", "harvest", "feed_triage"})   # 旧の片付けの段は無い
+        self.assertEqual(set(config["schedule"]), {"marking", "harvest", "event_triage"})   # 旧の片付けの段は無い
         self.assertEqual(config["schedule"]["marking"], {"every_min": 5})
         self.assertEqual(config["schedule"]["harvest"], {"at": ["06:00", "13:00", "20:00"], "grace_hours": 6})
         self.assertEqual(config["run"]["ledger"], (hub / ".copilot-jobs/submitted.json").as_posix())
@@ -2077,7 +2078,7 @@ class SetupWizardTests(unittest.TestCase):
     def test_posts_marking_is_opt_in(self):
         policy = self.make_workspace_hub()
         before = json.loads(policy.read_text(encoding="utf-8"))
-        output = self.invoke("--feed", "off")
+        output = self.invoke("--events", "off")
         self.assertIn(f"確認画面の {system_setup.item('posts_me')} で本人の呼び名を指定すると動きます", output)
         self.assertIn(f"確認画面の {system_setup.item('posts_public')}・{system_setup.item('posts_private')} で指定する",
                       output)
@@ -2321,10 +2322,10 @@ class SetupWizardTests(unittest.TestCase):
         settings = json.loads(self.state.read_text(encoding="utf-8"))["settings"]
         self.assertEqual((settings["posts_me"], settings["posts_public"]), ([], []))
 
-    def feed_files(self):
+    def events_files(self):
         obsidian = json.loads((self.hub / ".goalie/obsidian.json").read_text(encoding="utf-8"))
         policy = json.loads((self.hub / "policy.json").read_text(encoding="utf-8"))
-        return obsidian.get("feed"), policy["discovery"]["collectors"]["posts"]
+        return obsidian.get("events"), policy["discovery"]["collectors"]["posts"]
 
     def test_migrate_post_settings_keeps_stops(self):
         self.make_workspace_hub()
@@ -2335,7 +2336,7 @@ class SetupWizardTests(unittest.TestCase):
         obsidian = self.hub / ".goalie/obsidian.json"
         policy = self.hub / "policy.json"
         config = system_setup.read_object(obsidian)
-        config["feed"] = {"intake": False, "max_drafts_per_day": 3}
+        config["events"] = {"intake": False, "max_drafts_per_day": 3}
         obsidian.write_text(json.dumps(config), encoding="utf-8")
         data = system_setup.read_object(policy)
         collectors = data["discovery"]["collectors"]
@@ -2347,30 +2348,30 @@ class SetupWizardTests(unittest.TestCase):
         self.assertFalse(any(x.selectable for x in issues))
         for _ in range(2):
             self.invoke(*options)
-            self.assertEqual(self.feed_files(), ({"events": False, "max_drafts_per_day": 3},
+            self.assertEqual(self.events_files(), ({"events": False, "max_drafts_per_day": 3},
                                                  {"enabled": False, "harvest": False}))
             self.assertNotIn("info_intake", system_setup.read_object(policy)["discovery"]["collectors"])
 
-    def test_feed_is_configured_and_switched(self):
+    def test_events_are_configured_and_switched(self):
         self.install_files("--root-dir", self.root)
         self.make_workspace_hub()
         vault = self.root / "Vault"
         vault.mkdir()
         aggregated = self.root / "aggregated"
         aggregated.mkdir()
-        options = ("--obsidian-vault", str(vault), "--feed", "on", "--posts-public", str(aggregated))
+        options = ("--obsidian-vault", str(vault), "--events", "on", "--posts-public", str(aggregated))
         before = self.snapshot()
         for mode in ("--check",):
             output = self.invoke(mode, *options)
-            self.assertIn("出来事のフィードを使います", output)
+            self.assertIn("出来事一覧を使います", output)
             self.assertIn("harvest を false にし", output)
             self.assertEqual(self.snapshot(), before)
         output = self.invoke("--yes", *options)
         self.assertIn("Teams・メールの読み込み（済）", output)
-        feed, collector = self.feed_files()
-        self.assertEqual(feed, {"events": True})
+        events, collector = self.events_files()
+        self.assertEqual(events, {"events": True})
         self.assertEqual(collector, {"enabled": True, "harvest": False})
-        self.assertEqual(json.loads(self.state.read_text(encoding="utf-8"))["settings"]["feed"], "on")
+        self.assertEqual(json.loads(self.state.read_text(encoding="utf-8"))["settings"]["events"], "on")
 
         # ウィザードの設定のまま、期限の近い投稿は AI の整理を待たずに出来事ノートになる。
         goalie = WIZARD.with_name("goalie.py")
@@ -2379,45 +2380,45 @@ class SetupWizardTests(unittest.TestCase):
         for _ in range(2):
             subprocess.run([sys.executable, "-B", str(goalie), "vault", "sync", "--dir", str(self.hub), "--settle-sec", "0"],
                            check=True, capture_output=True, encoding="utf-8")
-        notes = list((vault / "agent/feed").rglob("*出来事*.md"))
+        notes = list((vault / "agent/events").rglob("*出来事*.md"))
         self.assertEqual(len(notes), 1)
         self.assertIn("direction: 予定に入れる", notes[0].read_text(encoding="utf-8"))
 
-        # 再実行は前回の選択を使い、何も変えない。手で足した feed の項目は残す。
+        # 再実行は前回の選択を使い、何も変えない。手で足した events の項目は残す。
         obsidian = self.hub / ".goalie/obsidian.json"
         config = json.loads(obsidian.read_text(encoding="utf-8"))
-        config["feed"]["max_drafts_per_day"] = 3
+        config["events"]["max_drafts_per_day"] = 3
         obsidian.write_text(json.dumps(config), encoding="utf-8")
         self.assertIn("Teams・メールの読み込み（済）", self.invoke("--check", "--obsidian-vault", str(vault)))
         drift = [sys.executable, "-B", str(goalie), "system", "drift", "--dir", str(self.hub)]
-        self.assertNotIn("出来事のフィード", subprocess.run(drift, capture_output=True, encoding="utf-8").stdout)
+        self.assertNotIn("出来事一覧", subprocess.run(drift, capture_output=True, encoding="utf-8").stdout)
 
-        output = self.invoke("--yes", "--obsidian-vault", str(vault), "--feed", "off")
-        self.assertIn("出来事のフィードは使いません（obsidian.json", output)
-        self.assertEqual(self.feed_files(), ({"events": False, "max_drafts_per_day": 3}, {"enabled": True}))
+        output = self.invoke("--yes", "--obsidian-vault", str(vault), "--events", "off")
+        self.assertIn("出来事一覧は使いません（obsidian.json", output)
+        self.assertEqual(self.events_files(), ({"events": False, "max_drafts_per_day": 3}, {"enabled": True}))
 
         # 手で戻したら drift が知らせる。
-        config["feed"]["events"] = True
+        config["events"]["events"] = True
         obsidian.write_text(json.dumps(config), encoding="utf-8")
         output = subprocess.run(drift, capture_output=True, encoding="utf-8").stdout
-        self.assertIn(f"手編集 出来事のフィード ({obsidian})", output)
+        self.assertIn(f"手編集 出来事一覧 ({obsidian})", output)
         archive = self.root / "settings.zip"
         output = subprocess.run([sys.executable, "-B", str(goalie), "system", "backup", "--dir", str(self.hub),
                                  "--output", str(archive)], capture_output=True, encoding="utf-8").stdout
         self.assertIn(f"控え Obsidian の接続設定 ({obsidian})", output)
 
-    def test_feed_defaults_to_on_and_a_saved_choice_wins(self):
+    def test_events_default_to_on_and_a_saved_choice_wins(self):
         self.make_workspace_hub()
         vault = self.root / "Vault"
         vault.mkdir()
         output = self.invoke("--yes", "--obsidian-vault", str(vault))
-        self.assertIn("出来事のフィードを使います", output)
-        self.assertEqual(self.feed_files(), ({"events": True}, {"enabled": True, "harvest": False}))
-        self.assertEqual(json.loads(self.state.read_text(encoding="utf-8"))["settings"]["feed"], "on")
-        self.invoke("--yes", "--obsidian-vault", str(vault), "--feed", "off")
+        self.assertIn("出来事一覧を使います", output)
+        self.assertEqual(self.events_files(), ({"events": True}, {"enabled": True, "harvest": False}))
+        self.assertEqual(json.loads(self.state.read_text(encoding="utf-8"))["settings"]["events"], "on")
+        self.invoke("--yes", "--obsidian-vault", str(vault), "--events", "off")
         self.invoke("--yes", "--obsidian-vault", str(vault))
-        self.assertEqual(self.feed_files(), ({"events": False}, {"enabled": True}))
-        self.assertEqual(json.loads(self.state.read_text(encoding="utf-8"))["settings"]["feed"], "off")
+        self.assertEqual(self.events_files(), ({"events": False}, {"enabled": True}))
+        self.assertEqual(json.loads(self.state.read_text(encoding="utf-8"))["settings"]["events"], "off")
 
 
     def test_a_vault_is_required(self):
@@ -2442,7 +2443,7 @@ class SetupWizardTests(unittest.TestCase):
     def test_hub_becomes_a_workspace_by_default_and_keeps_its_policy(self):
         self.hub.mkdir()
         (self.hub / "policy.json").write_text(json.dumps({"custom": 1}), encoding="utf-8")
-        output = self.invoke("--feed", "off")
+        output = self.invoke("--events", "off")
         self.assertIn("ハブをワークスペースにしました", output)
         self.assertTrue(system_setup.is_workspace(self.hub))
         self.assertEqual(json.loads((self.hub / "policy.json").read_text(encoding="utf-8")),
@@ -2450,7 +2451,7 @@ class SetupWizardTests(unittest.TestCase):
         config = json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8"))
         self.assertEqual(config["harvest"], {})
         self.assertFalse(self.harvest.exists())
-        self.assertNotIn("ハブをワークスペースにしました", self.invoke("--feed", "off"))
+        self.assertNotIn("ハブをワークスペースにしました", self.invoke("--events", "off"))
 
 
     def test_hub_with_an_unreadable_goal_state_is_not_converted(self):
@@ -2463,30 +2464,32 @@ class SetupWizardTests(unittest.TestCase):
         self.assertFalse(system_setup.is_workspace(self.hub))
         self.assertFalse(self.harvest.exists())
 
-    def test_feed_is_written_even_without_a_hub_policy(self):
+    def test_events_are_written_even_without_a_hub_policy(self):
         self.make_workspace_hub().unlink()
         vault = self.root / "Vault"
         vault.mkdir()
         output = self.invoke("--yes", "--obsidian-vault", str(vault), check=False)
         self.assertIn("Teams・メールの読み込み（未設定）", output)
         config = json.loads((self.hub / ".goalie/obsidian.json").read_text(encoding="utf-8"))
-        self.assertEqual(config["feed"], {"events": True})
+        self.assertEqual(config["events"], {"events": True})
 
 
-    def test_confirm_screen_asks_feed(self):
+    def test_confirm_screen_asks_events(self):
         self.make_workspace_hub()
         vault = self.root / "Vault"
         vault.mkdir()
         code, screen, _ = self.converse(["6", "1", "2", "1", "0", "", ""], "--obsidian-vault", str(vault),
                                         "--sync-dir", str(self.sync))
         self.assertEqual(code, 0)
-        self.assertIn("1. 出来事の一覧: 使う（既定）", screen)
+        self.assertIn("1. 出来事一覧: 使う（既定）", screen)
         self.assertIn("1 か 0 を入力してください", screen)
-        self.assertIn("1. 出来事の一覧: 使わない（変更）", screen)
-        self.assertFalse(json.loads((self.hub / ".goalie/obsidian.json").read_text(encoding="utf-8")).get("feed"))
-        _, screen, _ = self.converse(edit("feed", "1") + [""], "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
-        self.assertIn("1. 出来事の一覧: 使わない（前回）", screen)
-        self.assertEqual(self.feed_files(), ({"events": True}, {"enabled": True, "harvest": False}))
+        self.assertIn("1. 出来事一覧: 使わない（変更）", screen)
+        saved = json.loads((self.hub / ".goalie/obsidian.json").read_text(encoding="utf-8"))
+        self.assertNotIn("feed", saved)
+        self.assertFalse(saved.get("events"))
+        _, screen, _ = self.converse(edit("events", "1") + [""], "--obsidian-vault", str(vault), "--sync-dir", str(self.sync))
+        self.assertIn("1. 出来事一覧: 使わない（前回）", screen)
+        self.assertEqual(self.events_files(), ({"events": True}, {"enabled": True, "harvest": False}))
 
     def write_obsidian_settings(self, vaults):
         settings = system_setup.obsidian_settings_path(self.home)
@@ -2686,7 +2689,7 @@ class SetupWizardTests(unittest.TestCase):
         hub_policy = self.hub / "policy.json"
         original_hub_policy = {"discovery": {"enabled": True, "auto_execute": []}, "custom": 42}
         hub_policy.write_text(json.dumps(original_hub_policy), encoding="utf-8")
-        options = ("--root", str(self.root), "--sync-dir", str(self.sync), "--feed", "off")
+        options = ("--root", str(self.root), "--sync-dir", str(self.sync), "--events", "off")
         self.sync.mkdir()
         self.converse(edit("routines", str(routines)) + [""], *options, "--test-request")
         report = self.report.read_text(encoding="utf-8")
@@ -2964,6 +2967,537 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(wizard.root, self.root)
         self.assertEqual(wizard.stay, 0)
 
+    def seed_old_event_names(self, vault, *, events_on=True, private_note=False):
+        """現行の出来事一覧を、移行前の feed 名に戻す。"""
+        import layout
+        obsidian = layout.place(self.hub, "obsidian.json")
+        data = json.loads(obsidian.read_text(encoding="utf-8"))
+        section = data.pop("events", {"events": events_on})
+        if isinstance(section, dict):
+            section["events"] = events_on
+        data["feed"] = section
+        data["vault"] = str(vault)
+        obsidian.write_text(json.dumps(data), encoding="utf-8")
+        config_path = self.hub / system_setup.GOALIE_CONFIG
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        if "event_triage" in config:
+            config["feed_triage"] = config.pop("event_triage")
+        schedule = config.get("schedule")
+        if isinstance(schedule, dict) and "event_triage" in schedule:
+            schedule["feed_triage"] = schedule.pop("event_triage")
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        work = self.hub / ".goalie"
+        for old, new in (("feed-events.json", "events.json"), ("feed-recurrence.json", "event-recurrence.json"),
+                         ("feed-triage.json", "event-triage.json"), ("feed-cards.json", "event-cards.json"),
+                         ("feed", "events"), ("feed-inbox", "event-inbox")):
+            for folder in (work, work / "ledger", work / "queue"):
+                current = folder / new
+                if current.exists():
+                    current.rename(folder / old)
+        base = vault / "agent"
+        if (base / "events").exists():
+            (base / "events").rename(base / "feed")
+        if (base / "events.base").exists():
+            (base / "events.base").rename(base / "feed.base")
+        if private_note:
+            note = base / "feed" / "private.md"
+            note.parent.mkdir(parents=True, exist_ok=True)
+            note.write_text("---\nnote_type: goalie-feed\nfeed_id: e1\nvisibility: private\n---\n秘密\n", encoding="utf-8")
+            (vault / ".gitignore").write_text("agent/feed/\n", encoding="utf-8")
+        return obsidian
+
+    def test_setup_migrates_old_feed_names(self):
+        self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        options = ("--yes", "--obsidian-vault", str(vault))
+        self.invoke(*options)
+        sources_before = json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8")).get("posts", {}).get("sources")
+        self.seed_old_event_names(vault, events_on=True)
+        before = self.snapshot()
+        self.invoke("--check", *options)
+        self.assertEqual(self.snapshot(), before)
+        self.invoke(*options)
+        obsidian = json.loads((self.hub / ".goalie/obsidian.json").read_text(encoding="utf-8"))
+        self.assertNotIn("feed", obsidian)
+        self.assertIs(obsidian["events"]["events"], True)
+        config = json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8"))
+        self.assertNotIn("feed_triage", config)
+        self.assertNotIn("feed_triage", config.get("schedule", {}))
+        self.assertEqual(config.get("posts", {}).get("sources"), sources_before)
+        self.assertTrue((vault / "agent/events").is_dir())
+        self.assertFalse((vault / "agent/feed").exists())
+        self.assertTrue((vault / "agent/events.base").is_file())
+        self.assertFalse((self.hub / ".goalie/feed-events.json").exists())
+
+    def test_setup_keeps_stop_when_old_and_new_event_keys_both_exist(self):
+        self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        options = ("--yes", "--obsidian-vault", str(vault))
+        self.invoke(*options)
+        config_path = self.hub / system_setup.GOALIE_CONFIG
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config.setdefault("posts", {})["sources"] = {"teams": "private"}
+        config["feed_triage"] = {"enabled": False}
+        config["event_triage"] = {"enabled": True}
+        config.setdefault("schedule", {})["feed_triage"] = {"at": ["07:00"]}
+        config["schedule"]["event_triage"] = {"at": ["08:00"]}
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        obsidian = self.hub / ".goalie/obsidian.json"
+        data = json.loads(obsidian.read_text(encoding="utf-8"))
+        data["feed"] = {"events": False}
+        data["events"] = {"events": True}
+        obsidian.write_text(json.dumps(data), encoding="utf-8")
+        self.invoke(*options)
+        saved = json.loads(obsidian.read_text(encoding="utf-8"))
+        self.assertNotIn("feed", saved)
+        self.assertIs(saved["events"]["events"], False)
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        self.assertNotIn("feed_triage", config)
+        self.assertIs(config["event_triage"]["enabled"], False)
+        self.assertEqual(config["posts"]["sources"], {"teams": "private"})
+        self.assertNotIn("feed_triage", config.get("schedule", {}))
+
+    def test_setup_stops_when_old_and_new_event_files_both_exist(self):
+        self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        options = ("--yes", "--obsidian-vault", str(vault))
+        self.invoke(*options)
+        ledger = next((path for path in (self.hub / ".goalie/events.json", self.hub / ".goalie/ledger/events.json")
+                        if path.exists()), self.hub / ".goalie/events.json")
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        ledger.write_text('{"events":{}}', encoding="utf-8")
+        old = ledger.with_name("feed-events.json")
+        old.write_text('{"events":{"keep":1}}', encoding="utf-8")
+        before_new, before_old = ledger.read_text(encoding="utf-8"), old.read_text(encoding="utf-8")
+        result = self.run_wizard(*options, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("両方あります", result.stderr)
+        self.assertEqual(ledger.read_text(encoding="utf-8"), before_new)
+        self.assertEqual(old.read_text(encoding="utf-8"), before_old)
+        old.unlink()
+        (vault / "agent/feed").mkdir()
+        result = self.run_wizard(*options, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("両方あります", result.stderr)
+        self.assertTrue((vault / "agent/feed").is_dir())
+        self.assertTrue((vault / "agent/events").is_dir())
+
+    def test_setup_rename_keeps_private_isolation_and_git_exclude(self):
+        self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        subprocess.run(["git", "init", "-q", str(vault)], check=True)
+        options = ("--yes", "--obsidian-vault", str(vault))
+        self.invoke(*options)
+        self.seed_old_event_names(vault, private_note=True)
+        self.invoke(*options)
+        note = vault / "agent/events/private.md"
+        self.assertTrue(note.is_file())
+        text = note.read_text(encoding="utf-8")
+        self.assertIn("visibility: private", text)
+        self.assertIn("event_id: e1", text)
+        self.assertNotIn("feed_id:", text)
+        ignored = subprocess.run(["git", "-C", str(vault), "check-ignore", "-q", "agent/events/private.md"])
+        self.assertEqual(ignored.returncode, 0)
+        self.assertIn("agent/events/", (vault / ".gitignore").read_text(encoding="utf-8"))
+        self.assertFalse((vault / "agent/feed").exists())
+
+    def test_rename_git_exclude_keeps_old_rules_and_respects_folder_boundaries(self):
+        self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        subprocess.run(["git", "init", "-q", str(vault)], check=True)
+        options = ("--yes", "--obsidian-vault", str(vault))
+        self.invoke(*options)
+        self.seed_old_event_names(vault, private_note=True)
+        obsidian = self.hub / ".goalie/obsidian.json"
+        data = json.loads(obsidian.read_text(encoding="utf-8"))
+        data["folder"] = "notes"
+        obsidian.write_text(json.dumps(data), encoding="utf-8")
+        (vault / "agent").rename(vault / "notes")
+        (vault / ".gitignore").write_text(
+            "notes/feed/\nnotes/feedback/\nnewsfeed/\nagent/feed/\n", encoding="utf-8")
+        (vault / "notes" / ".gitignore").write_text("feed/\nnewsfeed/\n", encoding="utf-8")
+        self.invoke(*options)
+        ignore = (vault / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("notes/feed/", ignore)
+        self.assertIn("notes/events/", ignore)
+        self.assertIn("notes/feedback/", ignore)
+        self.assertIn("newsfeed/", ignore)
+        self.assertNotIn("notes/eventsback/", ignore)
+        self.assertNotIn("newsevents/", ignore)
+        folder_ignore = (vault / "notes" / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("feed/", folder_ignore)
+        self.assertIn("events/", folder_ignore)
+        self.assertIn("newsfeed/", folder_ignore)
+        ignored = subprocess.run(["git", "-C", str(vault), "check-ignore", "-q", "notes/events/private.md"])
+        self.assertEqual(ignored.returncode, 0)
+
+    def test_rename_adds_git_exclude_before_unreadable_note_stops(self):
+        self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        subprocess.run(["git", "init", "-q", str(vault)], check=True)
+        options = ("--yes", "--obsidian-vault", str(vault))
+        self.invoke(*options)
+        self.seed_old_event_names(vault, private_note=True)
+        (vault / "agent/feed/broken.md").write_bytes(b"\xff\xfe not utf-8")
+        result = self.run_wizard(*options, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue((vault / "agent/feed").is_dir())
+        self.assertFalse((vault / "agent/events").exists())
+        ignore = (vault / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("agent/feed/", ignore)
+        self.assertNotIn("agent/events/", ignore)
+
+    def test_rename_rewrites_custom_folder_paths_quoted_types_and_base(self):
+        self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        options = ("--yes", "--obsidian-vault", str(vault))
+        self.invoke(*options)
+        self.seed_old_event_names(vault)
+        import layout
+        obsidian = layout.place(self.hub, "obsidian.json")
+        data = json.loads(obsidian.read_text(encoding="utf-8"))
+        data["folder"] = "notes"
+        obsidian.write_text(json.dumps(data), encoding="utf-8")
+        (vault / "agent").rename(vault / "notes")
+        note = vault / "notes/feed/quoted.md"
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_text('---\nnote_type: "goalie-feed"\nfeed_id: e1\n---\nnote_type: goalie-feed\nfeed_id: keep\n',
+                        encoding="utf-8")
+        (vault / "notes/feed.base").write_text(
+            'filters:\n  - \'note_type == "goalie-feed"\'\n  - \'file.inFolder("notes/feed")\'\n'
+            '  - feed_id\n', encoding="utf-8")
+        (vault / "notes/today.md").write_text("[[notes/feed/判断不要]] ![[notes/feed.base]]\n", encoding="utf-8")
+        ledger = layout.place(self.hub, "events.json")
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        if not ledger.exists():
+            old = ledger.with_name("feed-events.json")
+            ledger = old if old.exists() else ledger
+        ledger.write_text(json.dumps({"events": {"e1": {"note": "notes/feed/quoted.md", "feed_id": "e1"}}}),
+                          encoding="utf-8")
+        proposals = self.hub / ".goalie/discovery/proposals"
+        proposals.mkdir(parents=True, exist_ok=True)
+        (proposals / "p1.json").write_text(json.dumps({
+            "id": "p1", "origin": "feed", "feed_note": "notes/feed/quoted.md"}), encoding="utf-8")
+        system_setup.assert_event_renames_safe(self.hub)
+        system_setup.migrate_event_vault(self.hub)
+        system_setup.migrate_event_hub(self.hub)
+        system_setup.migrate_event_config(self.hub)
+        text = (vault / "notes/events/quoted.md").read_text(encoding="utf-8")
+        self.assertIn('note_type: "goalie-event"', text)
+        self.assertIn("event_id: e1", text)
+        self.assertIn("note_type: goalie-feed", text)
+        self.assertIn("feed_id: keep", text)
+        base = (vault / "notes/events.base").read_text(encoding="utf-8")
+        self.assertIn("goalie-event", base)
+        self.assertIn("notes/events", base)
+        self.assertIn("event_id", base)
+        self.assertNotIn("goalie-feed", base)
+        self.assertIn("notes/events/", (vault / "notes/today.md").read_text(encoding="utf-8"))
+        saved = json.loads(layout.place(self.hub, "events.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["events"]["e1"]["note"], "notes/events/quoted.md")
+        row = json.loads((proposals / "p1.json").read_text(encoding="utf-8"))
+        self.assertEqual((row["origin"], row["event_note"]), ("events", "notes/events/quoted.md"))
+
+    def test_rename_stops_on_bad_config_collision_link_and_keeps_files(self):
+        self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        options = ("--yes", "--obsidian-vault", str(vault))
+        self.invoke(*options)
+        config_path = self.hub / system_setup.GOALIE_CONFIG
+        before = config_path.read_text(encoding="utf-8")
+        config = json.loads(before)
+        config["feed_triage"] = "bad"
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        result = self.run_wizard(*options, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("オブジェクト", result.stderr)
+        self.assertEqual(json.loads(config_path.read_text(encoding="utf-8"))["feed_triage"], "bad")
+        config_path.write_text(before, encoding="utf-8")
+        pending = self.hub / ".copilot-jobs/pending"
+        pending.mkdir(parents=True, exist_ok=True)
+        (pending / "j1-feed-draft.md").write_text("old\n", encoding="utf-8")
+        (pending / "j1-event-draft.md").write_text("new\n", encoding="utf-8")
+        ledger = next((path for path in (self.hub / ".goalie/events.json", self.hub / ".goalie/ledger/events.json")
+                       if path.exists()), self.hub / ".goalie/events.json")
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        snapshot = ledger.read_bytes() if ledger.exists() else None
+        result = self.run_wizard(*options, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("両方あります", result.stderr)
+        self.assertEqual((pending / "j1-feed-draft.md").read_text(encoding="utf-8"), "old\n")
+        if snapshot is not None:
+            self.assertEqual(ledger.read_bytes(), snapshot)
+        (pending / "j1-feed-draft.md").unlink()
+        (pending / "j1-event-draft.md").unlink()
+        target = vault / "outside"
+        target.mkdir()
+        (vault / "agent/feed").symlink_to(target, target_is_directory=True)
+        result = self.run_wizard(*options, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue((vault / "agent/feed").is_symlink())
+        self.assertTrue((vault / "agent/events").is_dir())
+
+    def test_rename_allows_unused_lock_coexistence_and_blocks_held_lock(self):
+        self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        options = ("--yes", "--obsidian-vault", str(vault))
+        self.invoke(*options)
+        self.seed_old_event_names(vault)
+        work = self.hub / ".goalie"
+        old_lock, new_lock = work / "feed-triage.lock", work / "event-triage.lock"
+        old_lock.write_text("999999", encoding="utf-8")
+        new_lock.write_text("999998", encoding="utf-8")
+        past = time.time() - 7200
+        os.utime(old_lock, (past, past))
+        os.utime(new_lock, (past, past))
+        self.invoke(*options)
+        self.assertFalse(old_lock.exists())
+        self.assertFalse(new_lock.exists())
+        self.seed_old_event_names(vault)
+        held = work / "feed-triage.lock"
+        held.write_text(str(os.getpid()), encoding="utf-8")
+        result = self.run_wizard(*options, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("使用中", result.stderr)
+        self.assertTrue((vault / "agent/feed").is_dir())
+        self.assertTrue(held.exists())
+
+    def test_rename_refreshes_generated_digest_and_preview_keeps_old_stop(self):
+        self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        options = ("--yes", "--obsidian-vault", str(vault), "--events", "on")
+        self.invoke(*options)
+        self.seed_old_event_names(vault, events_on=True)
+        config_path = self.hub / system_setup.GOALIE_CONFIG
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config["feed_triage"] = {"enabled": False}
+        config.pop("knowledge_digest", None)
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        state.setdefault("generated", {})[str(config_path)] = system_setup.content_digest(
+            config_path.read_text(encoding="utf-8"))
+        self.state.write_text(json.dumps(state), encoding="utf-8")
+        wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub, "--yes",
+                                  "--obsidian-vault", str(vault))
+        wizard.resolve_settings()
+        self.assertEqual(wizard.events, "on")
+        self.assertEqual(wizard.feature_rows()["digest"], "一覧に追随（OFF）")
+        self.assertFalse(wizard.effective_features(config)["triage"])
+        self.invoke("--yes", "--obsidian-vault", str(vault))
+        saved = json.loads(config_path.read_text(encoding="utf-8"))
+        self.assertNotIn("feed_triage", saved)
+        self.assertIs(saved["event_triage"]["enabled"], False)
+        digest = json.loads(self.state.read_text(encoding="utf-8"))["generated"][str(config_path)]
+        self.assertEqual(digest, system_setup.content_digest(config_path.read_text(encoding="utf-8")))
+        wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub, "--yes")
+        wizard.resolve_settings()
+        self.assertTrue(wizard.unedited(config_path))
+
+    def test_rename_adds_root_feed_gitignore_aliases_without_touching_neighbors(self):
+        self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        subprocess.run(["git", "init", "-q", str(vault)], check=True)
+        options = ("--yes", "--obsidian-vault", str(vault))
+        self.invoke(*options)
+        self.seed_old_event_names(vault, private_note=True)
+        (vault / ".gitignore").write_text(
+            "feed/\n**/feed/\n/feed/\nfeedback/\nnewsfeed/\nagent/feedback/\n", encoding="utf-8")
+        (vault / ".git/info/exclude").write_text("**/feed/\nnewsfeed/\n", encoding="utf-8")
+        self.invoke(*options)
+        ignore = (vault / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("feed/", ignore)
+        self.assertIn("events/", ignore)
+        self.assertIn("**/feed/", ignore)
+        self.assertIn("**/events/", ignore)
+        self.assertIn("/feed/", ignore)
+        self.assertIn("/events/", ignore)
+        self.assertIn("feedback/", ignore)
+        self.assertIn("newsfeed/", ignore)
+        self.assertIn("agent/feedback/", ignore)
+        self.assertNotIn("eventsback/", ignore)
+        self.assertNotIn("newsevents/", ignore)
+        exclude = (vault / ".git/info/exclude").read_text(encoding="utf-8")
+        self.assertIn("**/events/", exclude)
+        self.assertIn("newsfeed/", exclude)
+        ignored = subprocess.run(["git", "-C", str(vault), "check-ignore", "-q", "agent/events/private.md"])
+        self.assertEqual(ignored.returncode, 0)
+
+    def test_rename_moves_vault_and_ledger_before_config_and_can_retry(self):
+        self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        options = ("--yes", "--obsidian-vault", str(vault))
+        self.invoke(*options)
+        self.seed_old_event_names(vault, private_note=True)
+        with patch.object(system_setup, "migrate_event_config", side_effect=ValueError("設定の切替で止めた")):
+            wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub, "--yes",
+                                      "--obsidian-vault", str(vault))
+            wizard.resolve_settings()
+            with self.assertRaises(ValueError):
+                wizard.migrate_event_names()
+        self.assertTrue((vault / "agent/events").is_dir())
+        self.assertFalse((vault / "agent/feed").exists())
+        obsidian = json.loads((self.hub / ".goalie/obsidian.json").read_text(encoding="utf-8"))
+        self.assertIn("feed", obsidian)
+        self.assertNotIn("events", obsidian)
+        self.invoke(*options)
+        saved = json.loads((self.hub / ".goalie/obsidian.json").read_text(encoding="utf-8"))
+        self.assertNotIn("feed", saved)
+        self.assertTrue((vault / "agent/events/private.md").is_file())
+
+    def test_rename_releases_first_lock_when_second_lock_is_held(self):
+        self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        options = ("--yes", "--obsidian-vault", str(vault))
+        self.invoke(*options)
+        self.seed_old_event_names(vault)
+        work = self.hub / ".goalie"
+        first, second = work / "feed-triage.lock", work / "event-triage.lock"
+        second.write_text(str(os.getpid()), encoding="utf-8")
+        result = self.run_wizard(*options, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("使用中", result.stderr)
+        self.assertFalse(first.exists())
+        self.assertTrue(second.exists())
+        self.assertTrue((vault / "agent/feed").is_dir())
+
+    def test_pid_alive_does_not_use_os_kill_on_windows(self):
+        kernel32 = SimpleNamespace(OpenProcess=lambda *args: 1, GetExitCodeProcess=lambda *args: 0,
+                                   CloseHandle=lambda *args: None)
+        fake_ctypes = SimpleNamespace(windll=SimpleNamespace(kernel32=kernel32),
+                                      c_ulong=lambda: SimpleNamespace(value=0),
+                                      byref=lambda value: value, GetLastError=lambda: 0)
+        with patch.object(system_setup.sys, "platform", "win32"), \
+                patch.object(system_setup.os, "kill") as kill, \
+                patch.dict(sys.modules, {"ctypes": fake_ctypes}):
+            self.assertTrue(system_setup._pid_alive(42))
+            kill.assert_not_called()
+
+    def test_rename_stops_when_old_request_is_running_and_keeps_ledger_job(self):
+        self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        options = ("--yes", "--obsidian-vault", str(vault))
+        self.invoke(*options)
+        self.seed_old_event_names(vault)
+        running = self.hub / ".copilot-jobs/running"
+        running.mkdir(parents=True, exist_ok=True)
+        job = "20261219-100500000000-abc123-feed-triage"
+        (running / f"{job}.md").write_text("running\n", encoding="utf-8")
+        import layout
+        ledger = layout.place(self.hub, "event-triage.json")
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        if not ledger.exists():
+            old = ledger.with_name("feed-triage.json")
+            ledger = old if old.exists() else ledger
+        ledger.write_text(json.dumps({"pending": {"job_id": job, "batch_id": "b", "submitted_at": "t",
+                                                  "events": []}}), encoding="utf-8")
+        result = self.run_wizard(*options, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("実行中の依頼", result.stderr)
+        self.assertTrue((running / f"{job}.md").is_file())
+        self.assertEqual(json.loads(ledger.read_text(encoding="utf-8"))["pending"]["job_id"], job)
+        self.assertTrue((vault / "agent/feed").is_dir())
+        (running / f"{job}.md").unlink()
+        pending = self.hub / ".copilot-jobs/pending"
+        pending.mkdir(parents=True, exist_ok=True)
+        (pending / f"{job}.md").write_text("pending\n", encoding="utf-8")
+        events = layout.place(self.hub, "events.json")
+        events.parent.mkdir(parents=True, exist_ok=True)
+        if not events.exists():
+            old_events = events.with_name("feed-events.json")
+            events = old_events if old_events.exists() else events
+        events.write_text(json.dumps({"events": {"e1": {
+            "note": "agent/feed/quoted.md", "propose": {"job_id": job, "note": "agent/feed/ keep-me"},
+            "summary": "agent/feed/ は本文"}}}), encoding="utf-8")
+        self.invoke(*options)
+        new_job = job.replace("feed-triage", "event-triage")
+        self.assertTrue((pending / f"{new_job}.md").is_file())
+        self.assertFalse((pending / f"{job}.md").exists())
+        saved = json.loads(layout.place(self.hub, "events.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["events"]["e1"]["note"], "agent/events/quoted.md")
+        self.assertEqual(saved["events"]["e1"]["propose"]["job_id"], new_job)
+        self.assertEqual(saved["events"]["e1"]["propose"]["note"], "agent/events/ keep-me")
+        self.assertEqual(saved["events"]["e1"]["summary"], "agent/feed/ は本文")
+
+    def test_rename_rewrites_cards_triage_ideas_and_keeps_crlf_bom(self):
+        self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        options = ("--yes", "--obsidian-vault", str(vault))
+        self.invoke(*options)
+        self.seed_old_event_names(vault)
+        import layout
+        note = vault / "agent/feed/quoted.md"
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_bytes(b"\xef\xbb\xbf---\r\nnote_type: goalie-feed\r\nfeed_id: e1\r\n---\r\n[[agent/feed/other]]\r\n")
+        ideas = vault / "agent/ideas"
+        ideas.mkdir(parents=True, exist_ok=True)
+        (ideas / "p1.md").write_bytes(b"\xef\xbb\xbfsee [[agent/feed/quoted]]\r\n")
+        cards = layout.place(self.hub, "event-cards.json")
+        cards.parent.mkdir(parents=True, exist_ok=True)
+        if (layout.place(self.hub, "event-cards.json").with_name("feed-cards.json")).exists():
+            cards = cards.with_name("feed-cards.json")
+        cards.write_bytes(b"\xef\xbb\xbf" + json.dumps({
+            "cards": [{"note": "agent/feed/quoted", "sources": ["[[agent/feed/quoted]]"],
+                       "ask": "agent/feed/ は問い"}]}).encode("utf-8"))
+        reserved = next((path for path in (self.hub / ".goalie/feed", self.hub / ".goalie/ledger/feed")
+                         if path.exists()), self.hub / ".goalie/feed")
+        reserved.mkdir(parents=True, exist_ok=True)
+        (reserved / "r1.json").write_text(json.dumps({
+            "note": {"path": "agent/feed/quoted.md", "uri": "obsidian://open?file=agent/feed/quoted.md"}}),
+            encoding="utf-8")
+        self.invoke(*options)
+        raw = (vault / "agent/events/quoted.md").read_bytes()
+        self.assertTrue(raw.startswith(b"\xef\xbb\xbf"))
+        self.assertIn(b"\r\n", raw)
+        text = raw.decode("utf-8-sig")
+        self.assertIn("note_type: goalie-event", text)
+        self.assertIn("event_id: e1", text)
+        self.assertIn("[[agent/events/other]]", text)
+        idea = (vault / "agent/ideas/p1.md").read_bytes()
+        self.assertTrue(idea.startswith(b"\xef\xbb\xbf"))
+        self.assertIn(b"[[agent/events/quoted]]", idea)
+        saved = json.loads(layout.place(self.hub, "event-cards.json").read_text(encoding="utf-8-sig"))
+        self.assertEqual(saved["cards"][0]["note"], "agent/events/quoted")
+        self.assertEqual(saved["cards"][0]["sources"], ["[[agent/events/quoted]]"])
+        self.assertEqual(saved["cards"][0]["ask"], "agent/feed/ は問い")
+        reserved_saved = json.loads((layout.place(self.hub, "events") / "r1.json").read_text(encoding="utf-8"))
+        self.assertEqual(reserved_saved["note"]["path"], "agent/events/quoted.md")
+        self.assertIn("agent/events/quoted.md", reserved_saved["note"]["uri"])
+
+    def test_rename_preflight_rejects_unreadable_reserved_json_and_feed_gitignore(self):
+        self.make_workspace_hub()
+        vault = self.root / "Vault"
+        vault.mkdir()
+        options = ("--yes", "--obsidian-vault", str(vault))
+        self.invoke(*options)
+        self.seed_old_event_names(vault, private_note=True)
+        reserved = self.hub / ".goalie/feed"
+        reserved.mkdir(parents=True, exist_ok=True)
+        (reserved / "bad.json").write_bytes(b"\xff\xfe not utf-8")
+        result = self.run_wizard(*options, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue((vault / "agent/feed").is_dir())
+        (reserved / "bad.json").unlink()
+        (vault / "agent/feed/.gitignore").write_bytes(b"\xff\xfe")
+        result = self.run_wizard(*options, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue((vault / "agent/feed").is_dir())
+        self.assertIn("agent/feed/", (vault / ".gitignore").read_text(encoding="utf-8"))
+
 
 class LegacyCleanupTests(unittest.TestCase):
     def setUp(self):
@@ -3049,7 +3583,7 @@ class LegacyCleanupTests(unittest.TestCase):
             ({"command": sys.executable, "args": [goalie, "status-page"]}, True),
             ({"command": "goalie obsidian --dir hub"}, True),
             ({"command": sys.executable, "args": ["/opt/goalie/knowledge_curate.py", "run"]}, True),
-            ({"command": sys.executable, "args": ["/opt/goalie/feed_events.py", "--dir", "hub", "stats"]}, True),
+            ({"command": sys.executable, "args": ["/opt/goalie/event_list.py", "--dir", "hub", "stats"]}, True),
             ({"command": sys.executable, "args": [goalie, "work", "cycle", "--dir", "hub"]}, False),
             ({"command": sys.executable, "args": [goalie, "job", "status", "--dir", "hub"]}, True),
             ({"command": sys.executable, "args": [goalie, "job", "next", "--dir", "hub"]}, False),
@@ -3074,11 +3608,11 @@ class LegacyCleanupTests(unittest.TestCase):
         data = {"discovery": {"collectors": collectors}}
         policy.write_text(json.dumps(data))
         obsidian = self.hub / ".goalie/obsidian.json"
-        obsidian.write_text(json.dumps({"feed": {"intake": True}}))
+        obsidian.write_text(json.dumps({"events": {"intake": True}}))
         output = io.StringIO()
         with redirect_stdout(output):
             personal_ops.print_legacy_summary(self.hub)
-        self.assertIn("feed.intake → feed.events", output.getvalue())
+        self.assertIn("events.intake → events.events", output.getvalue())
         self.assertIn("discovery.collectors.info_intake → discovery.collectors.posts", output.getvalue())
         self.assertEqual(system_setup.read_object(policy), data)
         self.assertTrue(system_setup.migrate_posts(data))
@@ -3235,7 +3769,7 @@ class LegacyCleanupTests(unittest.TestCase):
 
     def test_config_and_normal_render(self):
         import zipfile
-        kept = {"posts": {"sources": [], "allow_private_copilot": False}, "feed_triage": {"enabled": False},
+        kept = {"posts": {"sources": [], "allow_private_copilot": False}, "event_triage": {"enabled": False},
                 "today_pilot": {"enabled": False}, "schedule": {"marking": {"enabled": False}}}
         data = json.loads(json.dumps(kept))
         data["posts"].update(wiki="secret", archive_shared=True)

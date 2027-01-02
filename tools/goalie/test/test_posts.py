@@ -245,7 +245,7 @@ class PostsTests(unittest.TestCase):
         self.assertNotRegex(str(warnings), "ONE|TWO|SECRET")
 
     def test_audit_sources(self):
-        import feed_events as fe
+        import event_list as fe
         import knowledge_digest as kd
         post_file(self.public, "p.md", source="Teams", id="a")
         post_file(self.private, "p.md", source="TEAMS", id="a")
@@ -283,7 +283,7 @@ class PostsTests(unittest.TestCase):
             self.assertEqual(posts.read_sources({"sources": {name: "public"}}), {name: "public"})
 
     def test_audit_nested_places(self):
-        import feed_events as fe
+        import event_list as fe
         for segment in ("chat", "chats", "dm", "meeting", "meetings"):
             channel = f"teams/project/{segment}/room"
             self.assertTrue(posts.forced_private("Teams", channel))
@@ -2762,9 +2762,9 @@ body
         self.assertIn("渡し=不明", line)
         self.assertIn("共有化=不明", line)
         self.assertIn("削除=不明", line)
-        feed = layout.place(self.hub, "feed-events.json")
-        feed.parent.mkdir(parents=True, exist_ok=True)
-        feed.write_text(json.dumps({"events": {"e1": {"visibility": "private", "propose": {}}}}), encoding="utf-8")
+        events = layout.place(self.hub, "events.json")
+        events.parent.mkdir(parents=True, exist_ok=True)
+        events.write_text(json.dumps({"events": {"e1": {"visibility": "private", "propose": {}}}}), encoding="utf-8")
         catalog = layout.place(self.hub, "today-pilot") / "catalog.json"
         catalog.parent.mkdir(parents=True, exist_ok=True)
         catalog.write_text(json.dumps({"rows": {"c1": {"visibility": "private"}}}), encoding="utf-8")
@@ -2777,13 +2777,13 @@ body
         self.assertNotIn("削除=あり", line)
         batch.write_text(json.dumps({"stages": {"retention": {"state": "失敗"}}}), encoding="utf-8")
         self.assertIn("削除=不明", posts.defaults_doctor_line(self.hub))
-        feed.write_text(json.dumps({"events": {"e1": {"visibility": "private",
+        events.write_text(json.dumps({"events": {"e1": {"visibility": "private",
                                                       "propose": {"status": "作成中"}}}}), encoding="utf-8")
         batch.write_text(json.dumps({"stages": {"retention": {"state": "成功"}}}), encoding="utf-8")
         line = posts.defaults_doctor_line(self.hub)
         self.assertIn("渡し=不明", line)   # 作成中は送信の裏付けにならない
         self.assertIn("削除=不明", line)   # 段の成功は実際に消した裏付けにならない
-        feed.write_text(json.dumps({"events": {"e1": {"visibility": "private",
+        events.write_text(json.dumps({"events": {"e1": {"visibility": "private",
                                                       "propose": {"status": "できた"}}}}), encoding="utf-8")
         self.assertIn("渡し=あり", posts.defaults_doctor_line(self.hub))
 

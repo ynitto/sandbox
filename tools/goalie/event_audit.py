@@ -2,7 +2,7 @@
 import datetime as dt
 from collections import defaultdict
 
-import feed_levels as fl
+import event_levels as fl
 
 
 def rule_for(state, tag, now):

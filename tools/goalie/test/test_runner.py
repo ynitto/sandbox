@@ -66,10 +66,10 @@ class BoxTest(unittest.TestCase):
         self.assertIn("工程 ID", result)
 
     def test_legacy_intake_never_claimed(self):
-        for label in ("feed-draft", "feed-triage", "posts-mark", "intake-mark"):
+        for label in ("event-draft", "event-triage", "posts-mark", "intake-mark"):
             job.submit(self.box, "old", label)
         for ids in ([], ["x", "y"]):
-            job.submit(self.box, "old", "feed-draft", intake_guard=dict(
+            job.submit(self.box, "old", "event-draft", intake_guard=dict(
                 identities=ids, hashes={"x": "old"}, visibility="public", shared=False))
         other = job.submit(self.box, "other")
         with patch("posts.guard", return_value="ok"):
@@ -99,7 +99,7 @@ class BoxTest(unittest.TestCase):
             self.assertIn(job.claim_next(self.box), marks)
 
     def test_intake_unknown_execution_keeps_target(self):
-        old = job.submit(self.box, "old", "feed-triage")
+        old = job.submit(self.box, "old", "event-triage")
         self.claim(old)
         job.submit(self.box, "other")
         self.assertIsNone(job.claim_next(self.box, stale_sec=0))
@@ -111,8 +111,8 @@ class BoxTest(unittest.TestCase):
 
     def test_intake_without_hash_waits_as_missing_but_empty_identities_is_invalid(self):
         check = dict(identities=["x"], hashes={}, visibility="public", shared=False)
-        waiting = job.submit(self.box, "old", "feed-draft", intake_guard=check)
-        broken = job.submit(self.box, "old", "feed-draft", intake_guard=dict(check, identities=[]))
+        waiting = job.submit(self.box, "old", "event-draft", intake_guard=check)
+        broken = job.submit(self.box, "old", "event-draft", intake_guard=dict(check, identities=[]))
         with patch("posts.guard", return_value="ok"):
             self.assertIsNone(job.claim_next(self.box))
             self.assertTrue(job.posts_held(self.box, waiting))
@@ -135,14 +135,14 @@ class BoxTest(unittest.TestCase):
 
     def test_intake_held_ignores_ordinary_running_job(self):
         plain = job.submit(self.box, "plain", "nightly")
-        feed = job.submit(self.box, "feed", "feed-triage")
-        for ident in (plain, feed):
+        events = job.submit(self.box, "events", "event-triage")
+        for ident in (plain, events):
             self.claim(ident)
         self.assertFalse(job.posts_held(self.box, plain))
-        self.assertTrue(job.posts_held(self.box, feed))
+        self.assertTrue(job.posts_held(self.box, events))
 
     def test_uncertain_dispatched_keeps_existing_result(self):
-        old = job.submit(self.box, "old", "feed-triage")
+        old = job.submit(self.box, "old", "event-triage")
         (self.box / "pending" / f"{old}.md").rename(self.box / "dispatched" / f"{old}.md")
         self.write_result(old, "status: ok\n\n確認済み")
         job.expire_dispatched(self.box, time.time() + 10 ** 6, 0)
@@ -152,14 +152,14 @@ class BoxTest(unittest.TestCase):
     def test_ordinary_request_does_not_scan_pending_mark_or_triage(self):
         guard = dict(identities=["x"], hashes={"x": "old"}, visibility="public", shared=False)
         pending = [job.submit(self.box, "batch", label, intake_guard=guard)
-                   for label in ("posts-mark", "feed-triage", "feed-draft")]
+                   for label in ("posts-mark", "event-triage", "event-draft")]
         other = job.submit(self.box, "other")
         with patch("posts.guard", side_effect=AssertionError("集約を先に走査しない")):
             self.assertEqual(job.waiting_lines(self.box), [])
             self.assertEqual(job.claim_next(self.box), other)
         self.assertTrue(all((self.box / "pending" / f"{name}.md").is_file() for name in pending))
         self.assertTrue(job.finish(self.box, other, "ok", "done"))
-        with patch("posts.guard", return_value="missing") as check, patch.object(job, "_feed_triage_active", return_value=True):
+        with patch("posts.guard", return_value="missing") as check, patch.object(job, "_event_triage_active", return_value=True):
             self.assertIsNone(job.claim_next(self.box))
             self.assertEqual(check.call_count, 3)
 
@@ -210,7 +210,7 @@ class BoxTest(unittest.TestCase):
         arrived = []
 
         def scan(hub):
-            arrived.append(job.submit(self.box, "after", "feed-draft", intake_guard=guard))
+            arrived.append(job.submit(self.box, "after", "event-draft", intake_guard=guard))
             return {"items": {"x": {"deleted": False, "content_hash": "old", "body_hash": "old"}},
                     "private_ids": set(), "allow_private": True}
 

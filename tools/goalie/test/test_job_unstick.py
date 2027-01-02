@@ -14,7 +14,7 @@ import goalie  # noqa: E402
 import job_unstick
 import posts_mark as pm
 import runner
-from test_feed_triage import Base, NOW
+from test_event_triage import Base, NOW
 
 
 def age(path, seconds):

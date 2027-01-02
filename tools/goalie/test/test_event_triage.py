@@ -1,14 +1,14 @@
-"""出来事の要約・振り分け（feed_triage）を確かめる。Copilot は受け箱の結果で模擬する。"""
+"""出来事の要約・振り分け（event_triage）を確かめる。Copilot は受け箱の結果で模擬する。"""
 import datetime as dt
 import json
 from pathlib import Path
 import unittest
 from unittest import mock
 
-import test_feed_events as base
-import feed_events as fe
-import feed_switch
-import feed_triage as ft
+import test_event_list as base
+import event_list as fe
+import event_switch
+import event_triage as ft
 import posts
 import posts_fixtures as fixtures
 import obsidian_frontend as ob
@@ -18,26 +18,26 @@ NOW = base.NOW
 
 
 def enable_triage(hub, **block):
-    """goalie.json に feed_triage を書く（一覧の ON と合わせて振り分けが実効になる）。"""
+    """goalie.json に event_triage を書く（一覧の ON と合わせて振り分けが実効になる）。"""
     path = Path(hub) / fixtures.CONFIG
     data = json.loads(path.read_text(encoding="utf-8"))
-    data["feed_triage"] = dict(block)
+    data["event_triage"] = dict(block)
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
 class Base(unittest.TestCase):
-    setUp = base.FeedTests.setUp
-    save_policy = base.FeedTests.save_policy
+    setUp = base.EventListTests.setUp
+    save_policy = base.EventListTests.save_policy
 
     def prepare(self, **options):
-        base.FeedTests.prepare(self, **{"notes": "all", **options})
+        base.EventListTests.prepare(self, **{"notes": "all", **options})
         enable_triage(self.ws)
 
-    post = base.FeedTests.post
-    sync = base.FeedTests.sync
-    events = base.FeedTests.events
-    press = base.FeedTests.press
-    at = base.FeedTests.at
+    post = base.EventListTests.post
+    sync = base.EventListTests.sync
+    events = base.EventListTests.events
+    press = base.EventListTests.press
+    at = base.EventListTests.at
 
 
 class TriageTests(Base):
@@ -201,14 +201,14 @@ class TriageTests(Base):
         result = self.triage(NOW)
         self.assertEqual(result["collected"]["state"], "unsent")
         self.assertEqual(result["submitted"]["state"], "submitted")
-        self.assertEqual(len(list((self.box / "pending").glob("*-feed-triage.md"))), 1)
+        self.assertEqual(len(list((self.box / "pending").glob("*-event-triage.md"))), 1)
         self.assertNotIn("sending", ft.load_ledger(self.ws)["pending"])
         ledger = ft.load_ledger(self.ws)
         ledger["pending"]["sending"] = True
         ft.save_ledger(self.ws, ledger)
         result = self.triage(NOW)
         self.assertEqual(result["collected"]["state"], "waiting")
-        self.assertEqual(len(list((self.box / "pending").glob("*-feed-triage.md"))), 1)
+        self.assertEqual(len(list((self.box / "pending").glob("*-event-triage.md"))), 1)
         self.assertNotIn("sending", ft.load_ledger(self.ws)["pending"])
 
     def test_unknown_execution_is_not_resent(self):
@@ -311,7 +311,7 @@ class TriageTests(Base):
         config = fixtures.configure(self.ws, public=[self.inbox], me=["山田"])
         data = json.loads(config.read_text(encoding="utf-8"))
         if triage:
-            data["feed_triage"] = triage
+            data["event_triage"] = triage
         config.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
     def by_title(self):
@@ -629,7 +629,7 @@ class SwitchTests(Base):
 
     def listing(self, on):
         config = ob.read(self.ws / ob.CONFIG)
-        config["feed"]["events"] = on
+        config["events"]["events"] = on
         ob.save(self.ws / ob.CONFIG, config)
 
     def placed(self):
@@ -670,23 +670,23 @@ class SwitchTests(Base):
         self.assertIsNone(ft.load_ledger(self.ws)["pending"])
         self.assertEqual(ft.main(["--dir", str(self.ws), "run"]), 0)
 
-    def test_mixed_feed_switch(self):
+    def test_mixed_event_switch(self):
         self.prepare()
         for old, new, enabled in [(False, True, False), (True, False, False), (True, True, True), (1, True, False)]:
-            config = {"feed": {"intake": old, "events": new}}
+            config = {"events": {"intake": old, "events": new}}
             ob.save(self.ws / ob.CONFIG, config)
             self.assertIs(fe.settings(config) is not None, enabled)
-            self.assertIs(feed_switch.feed_on(self.ws), enabled)
-            self.assertIs(feed_switch.effective(self.ws)["triage"], enabled)
-            self.assertIs(runner._feed_triage_active(self.box), enabled)
+            self.assertIs(event_switch.events_on(self.ws), enabled)
+            self.assertIs(event_switch.effective(self.ws)["triage"], enabled)
+            self.assertIs(runner._event_triage_active(self.box), enabled)
 
     def test_legacy_settings_after_turning_off(self):
-        # 旧設定: 一覧は止めたが feed_triage はそのまま（ウィザード未再実行）。
+        # 旧設定: 一覧は止めたが event_triage はそのまま（ウィザード未再実行）。
         self.prepare()
         self.post("p", "t", "議題を共有します", posted=self.at(-30))
         self.sync()
         self.listing(False)
-        self.assertEqual(feed_switch.effective(self.ws), {"feed": False, "triage": False, "digest": False})
+        self.assertEqual(event_switch.effective(self.ws), {"events": False, "triage": False, "digest": False})
         self.assertEqual(ft.run(self.ws, ["山田"], now=NOW)["submitted"]["state"], "disabled")
 
 
@@ -696,7 +696,7 @@ class SourceGoneTests(Base):
         self.assertEqual(posts.version_hash(base, "本文\n"), posts.version_hash(base, "本文\r\n"))
         self.assertNotEqual(posts.version_hash(base, "本文\n"), posts.version_hash(dict(base, due_at="2027-01-05"), "本文\n"))
 
-    def test_feed_note_keeps_full_text_after_source_is_gone(self):
+    def test_event_note_keeps_full_text_after_source_is_gone(self):
         self.prepare()
         self.post("p", "t", "残しておきたい全文", author="田中", posted=self.at(-30))
         self.post("r", "t", "返信", author="佐藤", posted=self.at(-20))

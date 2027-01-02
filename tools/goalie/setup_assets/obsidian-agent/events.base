@@ -1,7 +1,7 @@
 filters:
   or:
-    - 'note_type == "goalie-feed"'
-    - 'note_type == "goalie-feed-stats"'
+    - 'note_type == "goalie-event"'
+    - 'note_type == "goalie-event-stats"'
     - 'note_type == "goalie-proposal"'
     - 'note_type == "goalie-request" && file.inFolder("agent/requests")'
     - 'note_type == "goalie-thread" && file.inFolder("agent/threads")'
@@ -143,7 +143,7 @@ views:
     filters:
       or:
         - 'formula.turn != "その他"'
-        - 'note_type != "goalie-feed-stats" && category != "出来事" && (now() - formula.when).days <= 14'
+        - 'note_type != "goalie-event-stats" && category != "出来事" && (now() - formula.when).days <= 14'
     groupBy:
       property: formula.turn
       direction: ASC
@@ -169,7 +169,7 @@ views:
       and:
         - 'if(note_type == "goalie-thread", if(replied_at, if(seen_at, date(replied_at) > date(seen_at), true), false), seen != true)'
         - '(now() - formula.when).days <= 14'
-        - 'category != "出来事" && note_type != "goalie-feed-stats"'
+        - 'category != "出来事" && note_type != "goalie-event-stats"'
         - 'formula.turn == "その他"'
     sort:
       - property: formula.when
@@ -363,7 +363,7 @@ views:
     name: "計測"
     filters:
       and:
-        - 'note_type == "goalie-feed-stats"'
+        - 'note_type == "goalie-event-stats"'
     order:
       - summary
       - updated_at
@@ -371,7 +371,7 @@ views:
     name: "すべて"
     filters:
       and:
-        - 'note_type != "goalie-feed-stats"'
+        - 'note_type != "goalie-event-stats"'
     groupBy:
       property: formula.kind_label
       direction: ASC

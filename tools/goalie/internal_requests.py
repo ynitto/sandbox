@@ -1,7 +1,7 @@
 """内部依頼の目的の表。識別だけをここに集め、選び方・検証・失敗の数え方は目的ごとに残す。
 
 対象は goalie が自分で出す問いだけ。人の依頼・Teams・定型実行と、人が選んだ出来事の
-提案下書き（feed-draft）は載せない。表に無い依頼は呼び出し側が従来どおり扱う。
+提案下書き（event-draft）は載せない。表に無い依頼は呼び出し側が従来どおり扱う。
 """
 from __future__ import annotations
 
@@ -21,14 +21,14 @@ PURPOSES = {
         "eligible": "新旧の印台帳が併存していないこと。intake_guard と posts.guard",
         "unknown": "受け箱が結果不明として保留し、収集側は依頼が残っている間待つ。再送しない",
     },
-    "feed_triage": {
-        "labels": ("feed-triage",),
+    "event_triage": {
+        "labels": ("event-triage",),
         "legacy_labels": (),
         "match": "suffix",
         "stages": ("candidate_generation",),
-        "ledger": ".goalie/feed-triage.json",
-        "lock": ".goalie/feed-triage.lock",
-        "eligible": "feed_switch.effective の triage。intake_guard と posts.guard",
+        "ledger": ".goalie/event-triage.json",
+        "lock": ".goalie/event-triage.lock",
+        "eligible": "event_switch.effective の triage。intake_guard と posts.guard",
         "unknown": "受け箱が結果不明として保留し、収集側は依頼が残っている間待つ。再送しない",
     },
     "knowledge_pages": {
@@ -38,7 +38,7 @@ PURPOSES = {
         "stages": ("candidate_generation",),
         "ledger": ".goalie/knowledge-pages.json",
         "lock": ".goalie/knowledge-pages.lock",
-        "eligible": "feed_switch.pages。intake_guard と posts.guard",
+        "eligible": "event_switch.pages。intake_guard と posts.guard",
         "unknown": "受け箱が結果不明として保留し、収集側は依頼が残っている間待つ。再送しない",
     },
     "today_pilot": {
@@ -65,9 +65,9 @@ PURPOSES = {
 }
 
 # 表に載せない旧の受け箱ラベル。runner の intake 扱いだけ従来どおり残す。
-LEGACY_INTAKE_SUFFIXES = ("-feed-draft",)
-BATCH = ("posts_mark", "feed_triage", "knowledge_pages")
-SWEEP_KIND = {"posts-mark": "posts_mark", "feed-triage": "feed_triage", "knowledge-pages": "knowledge_pages"}
+LEGACY_INTAKE_SUFFIXES = ("-event-draft",)
+BATCH = ("posts_mark", "event_triage", "knowledge_pages")
+SWEEP_KIND = {"posts-mark": "posts_mark", "event-triage": "event_triage", "knowledge-pages": "knowledge_pages"}
 
 
 def suffixes(name: str) -> tuple[str, ...]:
@@ -112,7 +112,7 @@ def is_intake(job_id: str) -> bool:
 
 
 def intake_suffixes() -> tuple[str, ...]:
-    return (*LEGACY_INTAKE_SUFFIXES, *suffixes("feed_triage"), *suffixes("knowledge_pages"), *suffixes("posts_mark"))
+    return (*LEGACY_INTAKE_SUFFIXES, *suffixes("event_triage"), *suffixes("knowledge_pages"), *suffixes("posts_mark"))
 
 
 def _read(path: Path):
@@ -131,7 +131,7 @@ def _ids(values) -> set[str]:
 
 def _ledger_path(hub: Path, relative: str) -> Path:
     path = Path(relative)
-    if path.parent == Path(".goalie") and path.name in ("feed-triage.json", "knowledge-pages.json"):
+    if path.parent == Path(".goalie") and path.name in ("event-triage.json", "knowledge-pages.json"):
         import layout
         return layout.at(hub, path)
     if relative.startswith(".goalie/today-pilot/"):
@@ -151,11 +151,11 @@ def sources_by_purpose(hub: Path) -> dict[str, set[str]]:
         if isinstance(item, dict) and isinstance(item.get("identity"), str):
             found["posts_mark"].add(item["identity"])
 
-    triage = _read(_ledger_path(hub, PURPOSES["feed_triage"]["ledger"]))
+    triage = _read(_ledger_path(hub, PURPOSES["event_triage"]["ledger"]))
     pending = (triage or {}).get("pending") if isinstance((triage or {}).get("pending"), dict) else {}
     for event in pending.get("events") or []:
         if isinstance(event, dict):
-            found["feed_triage"].update(_ids(event.get("identities")))
+            found["event_triage"].update(_ids(event.get("identities")))
 
     pages = _read(_ledger_path(hub, PURPOSES["knowledge_pages"]["ledger"]))
     pending = (pages or {}).get("pending") if isinstance((pages or {}).get("pending"), dict) else {}

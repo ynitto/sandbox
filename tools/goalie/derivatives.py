@@ -117,8 +117,12 @@ def proposal_ids(row: dict) -> list[str] | None:
         ids.update(stored)
     if ids:
         return normalize_ids(ids)
-    # フィードから作った提案は必ず集約投稿に由来する。根拠を失った旧形式は出典不明。
-    return None if row.get("origin") == "feed" else []
+    # 出来事一覧から作った提案は必ず集約投稿に由来する。根拠を失った旧形式は出典不明。
+    # 旧 origin "feed" と未知の origin も、移行前・想定外として保留する。
+    origin = row.get("origin")
+    if origin in (None, "", "knowledge"):
+        return []
+    return None
 
 
 def evaluation_ids(evaluation: dict) -> list[str] | None:
@@ -459,6 +463,7 @@ def collect_proposals(hub: Path, ctx: Context) -> Iterable[Record]:
         except Failure:
             row = None
         if not isinstance(row, dict):
+            print(f"system derivatives: 提案を読めません: {path.name}", file=sys.stderr)
             yield Record("proposal", f"proposal:{path.stem}", path, {}, None, sig="unreadable",
                          extra={"unreadable": True})
             continue
@@ -505,11 +510,11 @@ def check_proposal(ctx: Context, rec: Record) -> tuple[str, str]:
     return outcome, ""
 
 
-# -- 出来事（.goalie/feed-events.json の events）
+# -- 出来事（.goalie/events.json の events）
 
-def _feed_state(hub: Path) -> tuple[Path, dict | None]:
-    import feed_events
-    path = layout.at(hub, feed_events.STATE)
+def _event_state(hub: Path) -> tuple[Path, dict | None]:
+    import event_list
+    path = layout.at(hub, event_list.STATE)
     data = _read_json(path) if path.exists() else None
     return path, data if isinstance(data, dict) else None
 
@@ -524,7 +529,7 @@ def _vault_base(hub: Path) -> Path | None:
 
 
 def collect_events(hub: Path, ctx: Context) -> Iterable[Record]:
-    path, data = _feed_state(hub)
+    path, data = _event_state(hub)
     events = (data or {}).get("events")
     if not isinstance(events, dict):
         return
@@ -555,19 +560,19 @@ def _event_id(rec: Record) -> str:
 
 def _privatize_event_state(ctx: Context, rec: Record) -> str:
     """出来事の visibility を非共有にする。ロックが取れなければ awaiting_sync。"""
-    import feed_events
+    import event_list
     g = _goalie()
     event_id = _event_id(rec)
     try:
         with g.locked(ctx.hub, wait=0):
-            data = feed_events.load(ctx.hub)
+            data = event_list.load(ctx.hub)
             event = data.get("events", {}).get(event_id)
             if not isinstance(event, dict):
                 raise Failure("stop_failed")
             event["visibility"] = "private"
-            feed_events.sync_source_ids(event)
+            event_list.sync_source_ids(event)
             import obsidian_frontend as ob
-            ob.save(layout.at(ctx.hub, feed_events.STATE), data)
+            ob.save(layout.at(ctx.hub, event_list.STATE), data)
             rec.data = event
             return ""
     except g.Busy:
@@ -596,8 +601,8 @@ def _privatize_event_note(path: Path, event_id: str) -> None:
         raise Failure("stop_failed")
     fields, _ = posts.parse_frontmatter(norm)
     note_type = str(fields.get("note_type", "")).strip().strip('"')
-    feed_id = str(fields.get("feed_id", "")).strip().strip('"')
-    if note_type != "goalie-feed" or feed_id != event_id:
+    note_event_id = str(fields.get("event_id", "")).strip().strip('"')
+    if note_type != "goalie-event" or note_event_id != event_id:
         raise Failure("stop_failed")
     vis = str(fields.get("visibility", "")).strip().strip('"').lower()
     if vis not in ("public", "private"):
@@ -619,15 +624,15 @@ def _privatize_event_note(path: Path, event_id: str) -> None:
 
 
 def _event_note_path(rec: Record) -> Path | None:
-    """出来事ノートの実体。台帳の note が feed の範囲外を指す・リンクを通る場合は Failure。
+    """出来事ノートの実体。台帳の note が events の範囲外を指す・リンクを通る場合は Failure。
 
     実体が無い場合だけ None（除去済み）。リンク・読めない・範囲外は完了にしない。"""
     note, base = rec.extra.get("note"), rec.extra.get("base")
     if note is None:
         return None
-    if base is None or not note.is_relative_to(base / "feed"):
+    if base is None or not note.is_relative_to(base / "events"):
         raise Failure("stop_failed")
-    current = base / "feed"
+    current = base / "events"
     for part in note.relative_to(current).parts:
         current = current / part
         if current.is_symlink():
@@ -674,12 +679,12 @@ def check_event(ctx: Context, rec: Record) -> tuple[str, str]:
     if not rec.ids:
         return OK, ""
     # 一覧が止まっていても、非共有になった出典の出来事は state とノートの区分を自分で直す。
-    # 下書きの依頼は依頼の種類（job）が取り下げる。欠落はフィードの通常の状態なので保留にしない。
+    # 下書きの依頼は依頼の種類（job）が取り下げる。欠落は出来事一覧の通常の状態なので保留にしない。
     verdict = ctx.guard(rec.ids, recorded=posts.visibility(rec.data), shared=True)
     if verdict != "private" and rec.data.get("visibility") != "private":
         return OK, ""
     if rec.data.get("note") and rec.extra.get("base") is None:
-        # 台帳にノートの指定があるのに Vault/agent/feed を特定できない（未設定・読み取り失敗・
+        # 台帳にノートの指定があるのに Vault/agent/events を特定できない（未設定・読み取り失敗・
         # ディレクトリ自体のリンク等）。「実体なし」と誤認せず確認待ちにする。
         raise Failure("stop_failed")
     note = _event_note_path(rec)      # リンク・範囲外・実体でないものは完了にしない
@@ -929,10 +934,10 @@ KINDS: dict[str, Kind] = {kind.name: kind for kind in (
          "取りかかり中・振った後は結果不明として触らない", ("runner.submit",), collect_jobs, check_job),
     Kind("proposal", ".goalie/discovery/proposals/*.json", proposal_ids,
          "visibility を非共有にする（書き出し済みの取り下げ・承認の保留は既存の同期）。旧形式は source_held",
-         ("goalie.receive_discovery", "feed_events.enqueue_proposal"), collect_proposals, check_proposal),
-    Kind("event", ".goalie/feed-events.json の events", event_ids,
+         ("goalie.receive_discovery", "event_list.enqueue_proposal"), collect_proposals, check_proposal),
+    Kind("event", ".goalie/events.json の events", event_ids,
          "一覧が止まっていても state とノートの visibility を非共有にする。ロック中は反映待ち。欠落では保留しない",
-         ("feed_events.assign", "feed_events.sync"), collect_events, check_event),
+         ("event_list.assign", "event_list.sync"), collect_events, check_event),
     Kind("evaluation", ".goalie/discovery/evaluation.json", evaluation_ids,
          "prompt.md を消す（依頼は job が取り下げる）。旧形式は source_held",
          ("goalie.cmd_tick", "goalie.cycle_discovery"), collect_evaluation, check_evaluation),
@@ -1104,10 +1109,10 @@ def _residual_fingerprint(hub: Path) -> str:
                 except OSError:
                     rows.append(["digest", _sha(path.name)[:20], "unreadable"])
     try:
-        path, data = _feed_state(Path(hub))
+        path, data = _event_state(Path(hub))
     except Failure:
-        import feed_events
-        path, data = layout.at(Path(hub), feed_events.STATE), None
+        import event_list
+        path, data = layout.at(Path(hub), event_list.STATE), None
         rows.append(["events", "unreadable"])
     try:
         stat = path.lstat()

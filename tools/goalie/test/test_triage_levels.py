@@ -1,4 +1,4 @@
-"""出来事の 5 段階（feed_levels）と共通の学習台帳（learning）、ツール選択への配線を確かめる。"""
+"""出来事の 5 段階（event_levels）と共通の学習台帳（learning）、ツール選択への配線を確かめる。"""
 import datetime as dt
 import json
 from pathlib import Path
@@ -8,12 +8,12 @@ from unittest import mock
 
 import yaml
 
-import test_feed_events as base
+import test_event_list as base
 import test_obsidian_frontend as vault_tests
-import feed_audit
-import feed_events as fe
-import feed_levels as fl
-import feed_triage as ft
+import event_audit
+import event_list as fe
+import event_levels as fl
+import event_triage as ft
 import posts_fixtures as fixtures
 import learning
 import obsidian_frontend as ob
@@ -71,7 +71,7 @@ class LevelTests(unittest.TestCase):
             config.parent.mkdir(parents=True)
             config.write_text("{壊れた", encoding="utf-8")
             self.assertEqual(fl.load_settings(Path(tmp)), fl.settings(None))   # 壊れた設定でも既定で動く
-            config.write_text(json.dumps({"learning": False, "feed_triage": {"mute_senders": ["News"]}}), encoding="utf-8")
+            config.write_text(json.dumps({"learning": False, "event_triage": {"mute_senders": ["News"]}}), encoding="utf-8")
             loaded = fl.load_settings(Path(tmp))
             self.assertEqual((loaded["learning"], loaded["mute_senders"]), (False, ["news"]))
 
@@ -159,10 +159,10 @@ class LevelTests(unittest.TestCase):
         self.assertEqual(learning.aggregate(rows, "triage", NOW, scope="mail:private"), {})
 
     def test_legacy_confirmations_do_not_count(self):
-        rule = feed_audit.rule_for({}, "x", NOW - dt.timedelta(days=8))
+        rule = event_audit.rule_for({}, "x", NOW - dt.timedelta(days=8))
         rule["confirmed"] = {str(i): {"sampled": True} for i in range(9)}
         rule["confirmed"].update(expired={"sampled": False}, legacy={})
-        self.assertFalse(feed_audit.ready(rule, NOW, fl.settings({"audit_percent": 2})))
+        self.assertFalse(event_audit.ready(rule, NOW, fl.settings({"audit_percent": 2})))
 
     def test_audit_floors_cannot_be_relaxed_by_settings(self):
         loose = fl.settings({"audit_min_confirmations": 1, "audit_l2_threshold": 10, "audit_percent": 0.5})
@@ -176,19 +176,19 @@ class LevelTests(unittest.TestCase):
         # settings を通らない設定でも採用ゲートは下限で判定する
         raw = dict(strict, audit_min_confirmations=1, audit_l2_threshold=10)
         for conf in (strict, raw):
-            self.assertFalse(feed_audit.ready(rule, NOW, conf))   # 確認 9 件では採用しない
+            self.assertFalse(event_audit.ready(rule, NOW, conf))   # 確認 9 件では採用しない
         rule["confirmed"]["9"] = {"sampled": True}
         for conf in (strict, raw):
-            self.assertTrue(feed_audit.ready(rule, NOW, conf))
-            self.assertFalse(feed_audit.ready(rule, NOW, dict(conf, audit_percent=0.5)))   # 抽出 2% 未満は採用しない
-            self.assertFalse(feed_audit.ready(rule, NOW, dict(conf, audit_percent=0)))
-            self.assertFalse(feed_audit.ready(rule, NOW, dict(conf, audit_max_per_day=0)))
-            self.assertFalse(feed_audit.ready(dict(rule, since=(NOW - dt.timedelta(days=6)).isoformat()), NOW, conf))
+            self.assertTrue(event_audit.ready(rule, NOW, conf))
+            self.assertFalse(event_audit.ready(rule, NOW, dict(conf, audit_percent=0.5)))   # 抽出 2% 未満は採用しない
+            self.assertFalse(event_audit.ready(rule, NOW, dict(conf, audit_percent=0)))
+            self.assertFalse(event_audit.ready(rule, NOW, dict(conf, audit_max_per_day=0)))
+            self.assertFalse(event_audit.ready(dict(rule, since=(NOW - dt.timedelta(days=6)).isoformat()), NOW, conf))
         rule.update(mismatch={"a": {}, "b": {}}, recent=["a", "b"])
         for conf in (strict, raw):
-            self.assertFalse(feed_audit.ready(rule, NOW, conf))   # 直近の L2 が 2 件あれば不採用
+            self.assertFalse(event_audit.ready(rule, NOW, conf))   # 直近の L2 が 2 件あれば不採用
         rule.update(severe={"c": {}}, mismatch={}, recent=[])
-        self.assertFalse(feed_audit.ready(rule, NOW, strict))
+        self.assertFalse(event_audit.ready(rule, NOW, strict))
 
     def test_me_is_a_rule_input(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -197,7 +197,7 @@ class LevelTests(unittest.TestCase):
             config.parent.mkdir(parents=True)
 
             def load(posts, **triage):
-                config.write_text(json.dumps({"posts": posts, "feed_triage": triage}, ensure_ascii=False),
+                config.write_text(json.dumps({"posts": posts, "event_triage": triage}, ensure_ascii=False),
                                   encoding="utf-8")
                 return fl.load_settings(hub)
 
@@ -357,7 +357,7 @@ class LearningTests(unittest.TestCase):
         config = self.hub / learning.CONFIG
         config.parent.mkdir(parents=True)
         self.assertTrue(learning.enabled(self.hub, "triage"))
-        config.write_text(json.dumps({"feed_triage": {"learning": False}}), encoding="utf-8")
+        config.write_text(json.dumps({"event_triage": {"learning": False}}), encoding="utf-8")
         self.assertFalse(learning.enabled(self.hub, "triage"))
         self.assertTrue(learning.enabled(self.hub, "tool_selection"))
         config.write_text(json.dumps({"learning": False}), encoding="utf-8")
@@ -366,23 +366,23 @@ class LearningTests(unittest.TestCase):
         self.assertTrue(learning.enabled(self.hub, "triage"))
 
 
-class FeedLearningTests(unittest.TestCase):
-    """出来事の同期を通した学習・監査・定型（test_feed_events の部品を使う）。"""
-    setUp = base.FeedTests.setUp
-    save_policy = base.FeedTests.save_policy
+class EventLearningTests(unittest.TestCase):
+    """出来事の同期を通した学習・監査・定型（test_event_list の部品を使う）。"""
+    setUp = base.EventListTests.setUp
+    save_policy = base.EventListTests.save_policy
     def prepare(self, **options):
-        base.FeedTests.prepare(self, **{"notes": "all", **options})
+        base.EventListTests.prepare(self, **{"notes": "all", **options})
 
-    post = base.FeedTests.post
-    sync = base.FeedTests.sync
-    events = base.FeedTests.events
-    press = base.FeedTests.press
-    at = base.FeedTests.at
+    post = base.EventListTests.post
+    sync = base.EventListTests.sync
+    events = base.EventListTests.events
+    press = base.EventListTests.press
+    at = base.EventListTests.at
 
     def configure(self, **triage):
         config = fixtures.configure(self.ws, public=[self.inbox], me=["山田"])
         data = json.loads(config.read_text(encoding="utf-8"))
-        config.write_text(json.dumps({**data, "feed_triage": triage}, ensure_ascii=False), encoding="utf-8")
+        config.write_text(json.dumps({**data, "event_triage": triage}, ensure_ascii=False), encoding="utf-8")
 
     def ledger(self):
         path = self.ws / learning.LEDGER
@@ -557,7 +557,7 @@ class FeedLearningTests(unittest.TestCase):
         self.assertEqual(self.fields("c")["triage_severe"], "1")
         self.assertEqual(self.fields("c")["triage_level"], "2")
         queued = ft.candidates(self.ws, ft.load_ledger(self.ws), later, 10)
-        row = next(r for r in queued if r["event"] == self.fields("c")["feed_id"])
+        row = next(r for r in queued if r["event"] == self.fields("c")["event_id"])
         ob.save(self.ws / ft.LEDGER, {"judged": {row["event"]: {
             "pin": row["pin"], "input_digest": row["input_digest"], "level": 0, "summary": "共有"}}})
         self.press(self.path("c"), triage_adopt=True)
@@ -577,7 +577,7 @@ class FeedLearningTests(unittest.TestCase):
         self.sync(NOW + dt.timedelta(hours=1))
         judged = {}
         for name in ("a", "b", "c", *others):
-            eid = self.fields(name)["feed_id"]
+            eid = self.fields(name)["event_id"]
             decision = fe.load(self.ws)["events"][eid]["triage_rule"]
             judged[eid] = dict(pin=decision["version"], input_digest=decision["input_digest"],
                                level=4 if name == "c" else 2, summary="共有")
@@ -803,8 +803,8 @@ class FeedLearningTests(unittest.TestCase):
         self.assertEqual(self.fields("x2")["triage_confirmed"], "1")
         self.assertEqual(self.fields("x2")["triage_mismatch"], "1")
         rule = fe.load(self.ws)["rules"][self.fields("x2")["triage_rule"]]
-        self.assertIn(self.fields("x0")["feed_id"], rule["mismatch"])
-        self.assertNotIn(self.fields("x0")["feed_id"], rule["confirmed"])
+        self.assertIn(self.fields("x0")["event_id"], rule["mismatch"])
+        self.assertNotIn(self.fields("x0")["event_id"], rule["confirmed"])
         # 期限切れでも L3 以上は重大として記録し、停止する
         self.press(self.path("x0"), triage_fixed="L3")
         self.sync(NOW + dt.timedelta(days=9))
@@ -872,11 +872,11 @@ class FeedLearningTests(unittest.TestCase):
             eid = str(n)
             state["events"][eid] = {"triage_rule": {"stratum": "rule:teams"}}
             pool[eid] = (True, n != 19, n != 20, 1 if n == 20 else 3)
-        feed_audit.rule_for(state, "rule:teams", NOW)
+        event_audit.rule_for(state, "rule:teams", NOW)
         sunday = dt.date(2026, 12, 20)
-        self.assertEqual(feed_audit.sample(state, pool, sunday, conf), {"19"})
+        self.assertEqual(event_audit.sample(state, pool, sunday, conf), {"19"})
         self.assertEqual(state["strata"]["rule:teams"]["waiting"], ["20"])
-        self.assertEqual(feed_audit.sample(state, pool, sunday + dt.timedelta(days=1), conf), {"19", "20"})
+        self.assertEqual(event_audit.sample(state, pool, sunday + dt.timedelta(days=1), conf), {"19", "20"})
 
     def test_severe_refix_stops_even_with_learning_disabled(self):
         self.prepare()
@@ -995,7 +995,7 @@ class FeedLearningTests(unittest.TestCase):
         self.assertEqual(len({row["triage_group"] for row in hidden}), 1)
         self.assertNotEqual(shared["triage_group"], hidden[0]["triage_group"])
         queued = ft.candidates(self.ws, ft.load_ledger(self.ws), NOW, 10)
-        self.assertEqual([row["event"] for row in queued], [shared["feed_id"]])   # 非共有は渡さない
+        self.assertEqual([row["event"] for row in queued], [shared["event_id"]])   # 非共有は渡さない
         self.assertNotIn("同じ定型", queued[0]["decision"]["reason"])
         # 逆向き: 共有が増えても非共有側の件数と判定は変わらない。台帳に残った古い鍵は次の同期で作り直す。
         for index in (3, 4):
@@ -1061,7 +1061,7 @@ class FeedLearningTests(unittest.TestCase):
         self.assertFalse(self.fields("y11")["triage_rule"].startswith("own-post@"))   # 前の本人の投稿はもう自分のものではない
         self.assertEqual(fe.load(self.ws)["rules"][adopted["triage_rule"]]["status"], "shadow")
         queued = ft.candidates(self.ws, ft.load_ledger(self.ws), NOW + dt.timedelta(days=8), 20)
-        self.assertIn(self.fields("p")["feed_id"], [row["event"] for row in queued])
+        self.assertIn(self.fields("p")["event_id"], [row["event"] for row in queued])
 
 
 class ToolSelectionTests(unittest.TestCase):
@@ -1388,7 +1388,7 @@ class ToolSelectionTests(unittest.TestCase):
         config = self.ws / ".goalie/config/goalie.json"
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text(json.dumps({"learning": True, "enable_learning_apply": True,
-                                      "feed_triage": {"learning": True, "auto_demote": True}}))
+                                      "event_triage": {"learning": True, "auto_demote": True}}))
         self.assertEqual(tools.resolve(self.box, "dev", "月次報告をまとめて")[1], hint)
         self.assertTrue(hint.startswith("候補 use: alpha"), hint)
         self.assertNotIn("根拠", hint)
@@ -1420,7 +1420,7 @@ class ToolSelectionTests(unittest.TestCase):
 
 class AssetTests(unittest.TestCase):
     def test_modules_are_distributed(self):
-        for name in ("learning.py", "feed_levels.py", "feed_audit.py"):
+        for name in ("learning.py", "event_levels.py", "event_audit.py"):
             self.assertIn(name, system_setup.GOALIE_MODULES)
             self.assertTrue((HERE / name).is_file())
 
@@ -1428,21 +1428,21 @@ class AssetTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         hub = Path(tmp.name)
-        text = system_setup.render_goalie_config(hub, hub / "sync", hub / "art", feed="on")
-        triage = json.loads(text)["feed_triage"]
+        text = system_setup.render_goalie_config(hub, hub / "sync", hub / "art", events="on")
+        triage = json.loads(text)["event_triage"]
         self.assertEqual(triage, {"max_per_day": 200, "watch_keywords": [], "mute_keywords": [], "watch_senders": [],
                                   "mute_senders": [], "audit_percent": 2, "audit_max_per_day": 20})
         kept = json.loads(system_setup.render_goalie_config(
-            hub, hub / "sync", hub / "art", feed="on", previous_triage={"mute_keywords": ["定期"], "learning": False}))
-        self.assertEqual((kept["feed_triage"]["mute_keywords"], kept["feed_triage"]["learning"]), (["定期"], False))
+            hub, hub / "sync", hub / "art", events="on", previous_triage={"mute_keywords": ["定期"], "learning": False}))
+        self.assertEqual((kept["event_triage"]["mute_keywords"], kept["event_triage"]["learning"]), (["定期"], False))
 
-    def test_feed_base_and_panel_use_five_levels(self):
-        feed = yaml.safe_load((HERE / "setup_assets/obsidian-agent/feed.base").read_text(encoding="utf-8"))
-        views = {view["name"]: view for view in feed["views"]}
+    def test_events_base_and_panel_use_five_levels(self):
+        events = yaml.safe_load((HERE / "setup_assets/obsidian-agent/events.base").read_text(encoding="utf-8"))
+        views = {view["name"]: view for view in events["views"]}
         for name in ("出来事（L4 要判断）", "出来事（L3 要確認）", "出来事（L2 あとで）", "出来事（L1・L0）", "出来事（監査）",
                      "出来事（定型）", "出来事", "すべて"):
             self.assertIn(name, views)
-        level = feed["formulas"]["level"]
+        level = events["formulas"]["level"]
         for label in fl.LEVELS.values():
             if not label.startswith("L2"):
                 self.assertIn(f'"{label}"', level)   # L2 は既定（未判定・空も L2）

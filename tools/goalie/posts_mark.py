@@ -1,6 +1,6 @@
 """集約マークダウンの未処理の投稿を Copilot に判定させ、担当・期限・返信待ちの印を goalie の台帳に記録する。
 
-Discovery の posts とフィードは投稿の assignee・due_at・needs_reply を見る。印のない投稿から提案を出す
+Discovery の posts と出来事一覧は投稿の assignee・due_at・needs_reply を見る。印のない投稿から提案を出す
 ため、このバッチが本文を Copilot に読ませて印を補う。集約マークダウンには書き戻さない（読み取り専用）。
 
     1 回の run でやること（Dagu から定期的に呼ぶ）:
@@ -462,8 +462,8 @@ def submit(hub: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int)
             return {"state": "busy"}
     else:
         rows = posts.model_items(hub)
-    import feed_events
-    items = candidates(rows, ledger, limit, me=me, horizon=feed_events.backfill_horizon(hub, now))
+    import event_list
+    items = candidates(rows, ledger, limit, me=me, horizon=event_list.backfill_horizon(hub, now))
     if pending and (not items or not job_sweep.withdraw_unsent(hub, runner.box_of(hub), pending["job_id"], LABEL)):
         return {"state": "busy"}
     names = {name.strip().casefold() for name in me if name.strip()}
@@ -546,9 +546,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "preview":
             ledger = load_ledger(hub)
-            import feed_events
+            import event_list
             items = candidates(posts.model_items(hub), ledger, args.max_items, me=posts.read_config(hub).get("me") or [],
-                               horizon=feed_events.backfill_horizon(hub, _now()))
+                               horizon=event_list.backfill_horizon(hub, _now()))
             for item in items:
                 print(f"{item['identity']}\t{item['title']}")
             if not items:

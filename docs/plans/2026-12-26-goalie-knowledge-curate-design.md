@@ -10,7 +10,7 @@ Slack #agent-talk のくもじろうの意見を取り込んだ。
 ## 結論
 
 - 実行の載せ先は既存の **agent-batch**（Dagu DAG は変えない。毎分 `goalie batch` を呼ぶだけ）。
-  ただし `feed_triage` 段には足さず、**日次の独立段を 1 つだけ** `stages.slow_stages` に足す。
+  ただし `event_triage` 段には足さず、**日次の独立段を 1 つだけ** `stages.slow_stages` に足す。
   段名は仮に `knowledge_curate`。整理（wiki-use）と昇華（ltm-use）は同じ段の中で順に少しずつ進める。
 - 新しい定期ジョブ・DAG は作らない。番の決定は既存の `goalie.json` の `schedule` と
   `stages.decide()` に載せる。`ALLOWED` に goalie 内モジュールを 1 つ足し、
@@ -21,9 +21,9 @@ Slack #agent-talk のくもじろうの意見を取り込んだ。
 - 書き込みを始める場合の最初の範囲は、再生成可能なものの決定的修復だけ
   （index の不整合など）。統合・昇華は提案のまま、採用は人の確認を経る。
 
-## なぜ feed_triage 段に足さないか（agent-batch 判断の根拠）
+## なぜ event_triage 段に足さないか（agent-batch 判断の根拠）
 
-`knowledge_digest` が `feed_triage` 段の 2 つ目コマンドでよいのは、入力が集約マークダウンで、
+`knowledge_digest` が `event_triage` 段の 2 つ目コマンドでよいのは、入力が集約マークダウンで、
 振り分けと同じ鮮度・同じ区分判定・同じ要約を共有できるからである。
 今回の 2 つは性質が違う。
 
@@ -34,13 +34,13 @@ Slack #agent-talk のくもじろうの意見を取り込んだ。
 | 判断 | 決定的（モデル新規呼び出しなし） | 意味の重複・統合・陳腐化・昇華可否はモデル判断が要る |
 | 失敗の影響 | まとめが少し遅れるだけ | 手書き・原文・recall を壊しうる |
 
-agent-batch は毎分 1 段だけ動かす。`feed_triage` 段に足すと、長い整理が新着処理
+agent-batch は毎分 1 段だけ動かす。`event_triage` 段に足すと、長い整理が新着処理
 （印付け・振り分け・今日）を遅らせる。日次の独立段にすれば、衝突は 1 日 1 回・上限つきに
 閉じ込められ、`batch.json` で占有時間を実測できる。
 
 代替案との比較:
 
-- **feed_triage 段の後続コマンドに足す**: 段は増えないが、鮮度重視の段に低優先の重い処理が
+- **event_triage 段の後続コマンドに足す**: 段は増えないが、鮮度重視の段に低優先の重い処理が
   混ざり、失敗・ロックの切り分けも曖昧になる。不採用。
 - **整理と昇華で段を 2 つ作る**（くもじろう案）: 切り分けはきれいだが、昇華で増えた atom の
   整理が次周期まで遅れ、段・台帳・監査が 2 組になる。量が小さいうちは 1 段の中で
@@ -51,7 +51,7 @@ agent-batch は毎分 1 段だけ動かす。`feed_triage` 段に足すと、長
 
 ## 現状（2026-12-26 実測、main 32185599）
 
-- `knowledge_digest`: `feed_triage` 段（既定 15 分ごと）の 2 つ目コマンド。
+- `knowledge_digest`: `event_triage` 段（既定 15 分ごと）の 2 つ目コマンド。
   1 回上限トピック 5 / 投稿 100、台帳 `.goalie/knowledge-digest.json`（同一性→版）、
   学習は処理順の補助のみ、非共有は `private/digest/` のみ、生成節区切りで手書き保護。
 - agent-batch: Dagu DAG が毎分 `goalie batch` を呼ぶ。何をいつ動かすかは
@@ -127,7 +127,7 @@ agent-batch は毎分 1 段だけ動かす。`feed_triage` 段に足すと、長
 - 意味の重複（同じ主題の atom が複数）、統合案、矛盾、陳腐化の判定、
   topic への集約案（複数 atom を束ねる横断まとめの候補）。
 - 入力は小さな構造化入力に限る（候補ペアの題・要約・出典・版）。Luna 前提。
-  モデル経路は既存の Copilot 経路（`feed_triage` の candidate_generation と同じ形）を
+  モデル経路は既存の Copilot 経路（`event_triage` の candidate_generation と同じ形）を
   使う。新しいローカルモデル専用経路は作らない。
 
 手書き保護:
@@ -196,7 +196,7 @@ agent-batch は毎分 1 段だけ動かす。`feed_triage` 段に足すと、長
 3. **統合・昇華の採用**: 人の確認を経た提案だけを書き込む。
    自動統合・自動削除はこの設計の範囲外。
 
-shadow→監査→採用の不変条件はフィード側と同じく維持し、
+shadow→監査→採用の不変条件は出来事一覧側と同じく維持し、
 設定だけで自動採用を有効化できる経路は作らない。
 
 ## 判断待ち事項
@@ -211,7 +211,7 @@ shadow→監査→採用の不変条件はフィード側と同じく維持し�
 
 - 実 Windows / 実 Vault（Obsidian）/ 実 Copilot / 実 Dagu での通し。
 - wiki / ltm の実データ量と、候補抽出の精度・提案の一致率。
-- batch 占有時間が `feed_triage` 等の既存段を圧迫しないこと。
+- batch 占有時間が `event_triage` 等の既存段を圧迫しないこと。
 
 ## 追記　承認負荷を増やさない運用
 

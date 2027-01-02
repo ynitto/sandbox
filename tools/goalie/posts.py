@@ -1970,7 +1970,7 @@ def warning_lines(hub: Path) -> list[str]:
 def load(hub: Path) -> tuple[list[dict], list[dict]]:
     """ハブの置き場所から (項目, 警告) を返す。印付けの台帳の印を重ねる。置き場所が無ければ ([], [])。
 
-    同じ投稿の区分は、両方の置き場所と過去に確認した版のうち最も厳しいものになる（フィードもまとめもこれを正本にする）。"""
+    同じ投稿の区分は、両方の置き場所と過去に確認した版のうち最も厳しいものになる（出来事一覧もまとめもこれを正本にする）。"""
     items, warnings, _ = load_with_private_ids(hub)
     return items, warnings
 
@@ -2010,7 +2010,7 @@ def load_with_private_ids(hub: Path) -> tuple[list[dict], list[dict], set[str]]:
                                   all_private_declared=sources_state(block) == "empty", cache=cache)
     cache.save()
     if sources_state(block) == "unset":
-        # heartbeat_only は「走査自体は完了した」印（未登録の注意と同じ）。feed の complete_scan を壊さず、
+        # heartbeat_only は「走査自体は完了した」印（未登録の注意と同じ）。events の complete_scan を壊さず、
         # 台帳の alerts が解消→再発の世代管理になる。置き場所が無い回は台帳を更新しない（既存の警告と同じ）。
         warnings.append({
             "path": str(Path(hub).resolve() / CONFIG), "post": "", "kind": "sources_unset",
@@ -2666,7 +2666,7 @@ def guard(hub, identities, *, recorded=None, hashes=None, shared=False, snapshot
 
 def _posts_evidence(evidence) -> bool:
     # 旧台帳の根拠も版・共有区分の照合と撤回の対象にする。
-    # 根拠の kind は post_due_soon などの信号名やフィードの post_feed。どれも出所の収集元は posts。
+    # 根拠の kind は post_due_soon などの信号名や出来事一覧の post_event（旧名 post_feed）。どれも出所の収集元は posts。
     if not isinstance(evidence, dict):
         return False
     kind = evidence.get("kind")
@@ -3153,12 +3153,12 @@ def _passed_private(hub: Path) -> str:
     """非共有を Copilot に渡した実績。提案が実際に動いた記録だけを「あり」とし、それ以外は不明。"""
     import layout
     try:
-        feed = _read_json(layout.place(hub, "feed-events.json"))
+        events = _read_json(layout.place(hub, "events.json"))
     except Exception:   # noqa: BLE001  置き場所の移行中などは判定できない
         return "不明"
-    if not isinstance(feed, dict):
+    if not isinstance(events, dict):
         return "不明"
-    events = feed.get("events") if isinstance(feed.get("events"), dict) else feed
+    events = events.get("events") if isinstance(events.get("events"), dict) else events
     rows = events.values() if isinstance(events, dict) else events if isinstance(events, list) else []
     for event in rows:
         if not isinstance(event, dict) or event.get("visibility") != "private":

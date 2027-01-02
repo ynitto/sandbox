@@ -46,7 +46,7 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(victim.read_bytes(), b"keep")
 
     def test_migration_rejects_linked_destination(self):
-        source = layout.old_path(self.ws, "feed-events.json")
+        source = layout.old_path(self.ws, "events.json")
         source.parent.mkdir(exist_ok=True)
         source.write_bytes(b"{}")
         (source.parent / "ledger").symlink_to(self.ws, target_is_directory=True)
@@ -81,13 +81,13 @@ class LayoutTests(unittest.TestCase):
 
     def test_old_place_until_the_wizard_moves_it(self):
         self.assertEqual(layout.place(self.ws, "obsidian.json"), self.ws / ".goalie/obsidian.json")
-        self.assertEqual(layout.at(self.ws, ".goalie/feed/x.json"), self.ws / ".goalie/feed/x.json")
+        self.assertEqual(layout.at(self.ws, ".goalie/events/x.json"), self.ws / ".goalie/events/x.json")
         self.assertEqual(layout.at(self.ws, ".goalie/state.json"), self.ws / ".goalie/state.json")   # 表に無いものはそのまま
         layout.apply(self.ws, [])
         self.assertTrue(layout.migrated(self.ws))
         self.assertEqual(layout.place(self.ws, "obsidian.json"), self.ws / ".goalie/config/obsidian.json")
-        self.assertEqual(layout.at(self.ws, ".goalie/feed/x.json"), self.ws / ".goalie/ledger/feed/x.json")
-        self.assertEqual(layout.place(self.ws, "feed-inbox"), self.ws / ".goalie/queue/feed-inbox")
+        self.assertEqual(layout.at(self.ws, ".goalie/events/x.json"), self.ws / ".goalie/ledger/events/x.json")
+        self.assertEqual(layout.place(self.ws, "event-inbox"), self.ws / ".goalie/queue/event-inbox")
         self.assertEqual(layout.place(self.ws, "tool-directives.jsonl"), self.ws / ".goalie/ledger/tool-directives.jsonl")
         with self.assertRaises(KeyError):
             layout.place(self.ws, "state.json")
@@ -138,18 +138,18 @@ class LayoutTests(unittest.TestCase):
         inbox_root = (self.root / "aggregated").resolve()
         inbox_root.mkdir(parents=True)
         fixtures.configure(self.ws, public=[inbox_root])
-        note = ob.feed_link(self.ws, "n1", "通知", "受け箱で依頼が滞留しています")
+        note = ob.event_link(self.ws, "n1", "通知", "受け箱で依頼が滞留しています")
         code, err = self.run_goalie()
         self.assertEqual(code, 0, err)
         before = {name for name in layout.PLACES if (self.ws / ".goalie" / name).exists()}
-        self.assertTrue({"obsidian.json", "schedule.json", "feed", "feed-inbox"} <= before, before)
+        self.assertTrue({"obsidian.json", "schedule.json", "events", "event-inbox"} <= before, before)
         moved = self.migrate()
         self.assertEqual(len(moved), len(before))
         for name in before:
             self.assertFalse((self.ws / ".goalie" / name).exists(), name)
             self.assertTrue(layout.new_path(self.ws, name).exists(), name)
         # 移した後も同じハブとして動き、旧の場所にファイルを作り直さない。
-        self.assertEqual(ob.feed_link(self.ws, "n1", "通知", "受け箱で依頼が滞留しています"), note)
+        self.assertEqual(ob.event_link(self.ws, "n1", "通知", "受け箱で依頼が滞留しています"), note)
         self.assertEqual(posts.read_roots(self.ws), {"public": [inbox_root], "private": []})   # goalie.json は動かさない
         code, err = self.run_goalie()
         self.assertEqual(code, 0, err)

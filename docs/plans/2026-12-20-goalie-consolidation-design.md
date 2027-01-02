@@ -15,8 +15,8 @@
 | 毎分の DAG（agent-cycle） | change-watch の受付 5 段 ＋ goalie を 7 回: `job route-sync`・`job export-results`・`job detect-stuck`・`obsidian`・`proposals export`・`proposals import-decisions`・`cycle` |
 | 取り込みの DAG | `intake-adapters`（5 分）・`intake-mark`（15 分）・`intake-archive`（30 分）の 3 本。それぞれ別のスクリプト（`intake_adapters.py`・`intake_mark.py`・`intake_archive.py`）を直接呼び、設定を引数で持つ |
 | harvest の DAG | `goalie-harvest`（毎朝 8 時）。目標ごとに 1 本置く |
-| Vault | `<Vault>/inbox/`（取り込みのルート）と `<Vault>/agent/`（feed・ideas・requests・threads）が別 |
-| ハブ | `.goalie/` 直下に設定・台帳・受け口・ログが 20 以上平置き（`obsidian.json`・`intake.json`・`feed-events.json`・`teams-adapter.json`・`mail-adapter.json`・`knowledge-archive.json`・`vault-decisions/`・`feed-inbox/`・`hook.jsonl` など） |
+| Vault | `<Vault>/inbox/`（取り込みのルート）と `<Vault>/agent/`（events・ideas・requests・threads）が別 |
+| ハブ | `.goalie/` 直下に設定・台帳・受け口・ログが 20 以上平置き（`obsidian.json`・`intake.json`・`events.json`・`teams-adapter.json`・`mail-adapter.json`・`knowledge-archive.json`・`vault-decisions/`・`event-inbox/`・`hook.jsonl` など） |
 | 設定 | `obsidian.json`・`intake.json`・各 DAG の引数（呼び名・許可チャンネル・生データの場所） |
 
 ## 2. 方針
@@ -24,7 +24,7 @@
 1. **Dagu は 2 本。** agent-cycle は毎分の速い流れで、① 受付（change-watch）→ ② `goalie run`。agent-batch はバッチ処理をまとめる DAG で、毎分 `goalie batch` を呼び、取り込み・harvest など番が来た段を 1 件ずつ動かす。今後のバッチ（Redmine の取り込みなど）も段の表に足すだけで、DAG は変えない。
 2. **「いつ動かすか」と「何をするか」を分ける。** `goalie run` は起動係で、段の表を見て番の段を呼ぶだけ。段の中身も Obsidian も知らない。
 3. **段は書き手で分ける。** Vault の運用ノートに書くのは `goalie vault` 段だけ。ハブの段（proposals・cycle・jobs）は台帳・受け箱・同期フォルダにだけ書く。
-4. **新しい取り込み元は段ではなくアダプタ。** Redmine などは intake のアダプタとして共通形式を出すだけで、run・フィード・Vault は変えない。
+4. **新しい取り込み元は段ではなくアダプタ。** Redmine などは intake のアダプタとして共通形式を出すだけで、run・出来事一覧・Vault は変えない。
 5. **DAG には設定を書かない。** 引数は `--dir <ハブ>` だけ。設定と段の表はハブの `config/goalie.json` 1 か所。
 6. **置き場所は書き手で分ける。** Vault で goalie が使うのは `agent/` だけ。ハブは `config/`・`ledger/`・`queue/`・`log/` の 4 つ。
 7. **外との約束は変えない。** `.copilot-jobs/`、同期フォルダ（inbox・outbox・proposal-inbox）、Teams・メールの生データ、`llm-wiki/` はそのまま。
@@ -49,11 +49,11 @@ C は主方式にせず、A の上に「早めに起こす合図」として後�
 | --- | --- | --- | --- |
 | `goalie run`（agent-cycle の ②） | 起動係。段の表で毎分の段を `vault import → proposals → cycle → jobs → vault export` の順に呼ぶ。バッチの段は待たない | `ledger/schedule.json` | 毎分の 7 ステップ |
 | `goalie batch`（agent-batch） | バッチの段の番を決め、1 回に 1 件だけ前景で動かす。取り込みと harvest を交互に、harvest は目標ごと。ほかの batch が動いていれば何もしない | `ledger/batch.json` | intake 3 本・harvest の DAG |
-| 段 `vault` | import: 人の欄・判定・依頼・相談・inbox を読み、台帳と受け口へ。export: 台帳の状態をノートへ（提案・フィード・結果・返信） | Vault の運用ノート（ここだけ）・`queue/` | `goalie obsidian`、proposals export の提案ノート、export-results のフィードノート |
+| 段 `vault` | import: 人の欄・判定・依頼・相談・inbox を読み、台帳と受け口へ。export: 台帳の状態をノートへ（提案・出来事一覧・結果・返信） | Vault の運用ノート（ここだけ）・`queue/` | `goalie obsidian`、proposals export の提案ノート、export-results の一覧ノート |
 | 段 `proposals` | 採否の正本。Vault の判定と Teams の採否を取り込み、書き出す | 採否台帳・同期フォルダ | `proposals export`・`import-decisions` |
 | 段 `cycle` | 承認済みの提案を仕事にし、巡回・評価する | 仕事の台帳・受け箱 | `cycle` |
 | 段 `jobs` | 受け箱の振り先・結果の回収・滞留の点検、成果物のコピー | 受け箱・同期フォルダ | `job route-sync`・`export-results`・`detect-stuck` |
-| 段 `intake`（バッチ） | アダプタ（Teams・メール・今後の Redmine）→ inbox、原文の保管、印付け（フィードを切ったときだけ） | `agent/inbox/`（intake の持ち物）・`llm-wiki/sources/` | intake の 3 本 |
+| 段 `intake`（バッチ） | アダプタ（Teams・メール・今後の Redmine）→ inbox、原文の保管、印付け（出来事一覧を切ったときだけ） | `agent/inbox/`（intake の持ち物）・`llm-wiki/sources/` | intake の 3 本 |
 | 段 `harvest`（バッチ） | 目標ごとに放置・失敗・期限を検出 | 候補の台帳 | 目標ごとの goalie-harvest |
 
 ### 3.3 起動係を薄く保つ決まり
@@ -100,7 +100,7 @@ Dagu は 1 回分の DAG が終わるまで次の回を始めない（実行中�
 <Vault>/
   agent/               goalie が使う場所はここだけ
     今日.md  *.base
-    feed/ ideas/ requests/ threads/ templates/
+    events/ ideas/ requests/ threads/ templates/
     inbox/             取り込んだ項目（旧 <Vault>/inbox。intake 段が書き、vault 段が読む。運用ノートではないので vault 段以外が書いてよい唯一の場所）
   llm-wiki/            知識。原文の写しは llm-wiki/sources/（変えない）
 ```
@@ -109,7 +109,7 @@ Discovery の `vault` コレクタはもともと `agent/` を読まないので
 
 ### 4.2 ハブ
 
-2026-12-23 に段階 3 の範囲を絞った（もふお・くもじろうと相談）。`.goalie/` はハブだけでなく全ワークスペースの中核（`state.json`、状態ストアの `state-events.jsonl`、`works/`・`archive/`・`discovery/`、routines・`runs/`、`prompt.md`、`hook.jsonl`）も持ち、ほかの道具も同じ形で読む。中核とロックは動かさず、Obsidian・取り込み・フィード・起動まわりのハブのファイルだけを分ける。
+2026-12-23 に段階 3 の範囲を絞った（もふお・くもじろうと相談）。`.goalie/` はハブだけでなく全ワークスペースの中核（`state.json`、状態ストアの `state-events.jsonl`、`works/`・`archive/`・`discovery/`、routines・`runs/`、`prompt.md`、`hook.jsonl`）も持ち、ほかの道具も同じ形で読む。中核とロックは動かさず、Obsidian・取り込み・出来事一覧・起動まわりのハブのファイルだけを分ける。
 
 ```text
 <ハブ>/
@@ -118,11 +118,11 @@ Discovery の `vault` コレクタはもともと `agent/` を読まないので
     config/   人とウィザードが書く。goalie は読むだけ
               goalie.json・obsidian.json・intake.json
     ledger/   goalie だけが書く。再開に要る状態
-              feed-events・feed-recurrence・feed-triage・feed/（ノートの予約）
+              events・event-recurrence・event-triage・events/（ノートの予約）
               teams-adapter・mail-adapter・knowledge-archive・tool-directives.jsonl（実績の正本）
               schedule.json・batch.json・today-pilot/
     queue/    外から入る受け口。処理したら消す
-              vault-decisions/・feed-inbox/
+              vault-decisions/・event-inbox/
     log/      消えても動きを取り戻せる診断ログだけ（いまは対象なし）
     state.json・state-events.jsonl・works/・discovery/ など   ワークスペースの中核（動かさない）
   .copilot-jobs/   変えない（Copilot との約束）

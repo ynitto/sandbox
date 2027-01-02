@@ -39,7 +39,7 @@ E（依頼ノート）は残す。**結果を 1 回受け取れば終わる仕�
 | `submit` | 人・goalie | 送信時にチェック。受付後に goalie が外す |
 | `seen` | 人・goalie | 既読にするときにチェック。記録後に goalie が外す |
 | `seen_at` | goalie | 最後に既読操作を処理した日時 |
-| `pinned` | 人 | 優先。チェックすると番の表と番ボードで先頭に出る（本体 [§4.3](../obsidian-frontend.md#43-フィードノート)） |
+| `pinned` | 人 | 優先。チェックすると番の表と番ボードで先頭に出る（本体 [§4.3](../obsidian-frontend.md#43-一覧ノート)） |
 | `status` | goalie | `下書き` / `送信待ち` / `実行中` / `確認待ち` / `完了` / `失敗` |
 | `status_at` | goalie | `status` が変わった日時 |
 | `updated_at` | goalie | 最終更新時刻（作成時はテンプレート、以後は goalie） |
@@ -206,7 +206,7 @@ Copilot for Obsidian、Smart Connections、Text Generator など、Obsidian か�
 - 表ビュー「未読」: `replied_at` が `seen_at` より新しい（または `seen_at` が空で `replied_at` がある）スレッドを、`replied_at` の新しい順に出す。
 - 表ビュー「動いているもの」: `status` が `送信待ち` / `実行中` / `確認待ち` のスレッドを、`status_at` の古い順（待たせている順）に出す。最終更新が古いものは「状況未確認」と表示する式を持つ。
 - 表ビュー「すべて」: `status` でグループにする。
-- フィードの一覧（`feed.base`）にもスレッドを入れ、分類「スレッド」として `status_at` の時系列に並べる（返信が付くと上がってくる）。未読の返信や確認待ちのスレッドはフィードの「あなたの番」に、送信待ち・実行中のスレッドは「エージェントの番」に出る（番に入るものはフィードの「新着」には出さない）。人が `pinned` を付けたスレッドは、番の表と番ボードで先頭に出る。
+- 出来事一覧の一覧（`events.base`）にもスレッドを入れ、分類「スレッド」として `status_at` の時系列に並べる（返信が付くと上がってくる）。未読の返信や確認待ちのスレッドは出来事一覧の「あなたの番」に、送信待ち・実行中のスレッドは「エージェントの番」に出る（番に入るものは出来事一覧の「新着」には出さない）。人が `pinned` を付けたスレッドは、番の表と番ボードで先頭に出る。
 
 定義は雛形の [threads.base](../../../../tools/goalie/setup_assets/obsidian-agent/threads.base)。雛形では「状況未確認」の境目を 1 時間に固定している。レーンごとに変える場合は、goalie が受け付けたときに想定の期限を goalie 欄（例 `expect_by`）に書き、式はそれと比べる形にする。
 
@@ -243,7 +243,7 @@ Copilot for Obsidian、Smart Connections、Text Generator など、Obsidian か�
 | 段階 | すること |
 |---|---|
 | C1 | スレッドノートの形式、`submit` による送信、[§2.3](#23-新しい発言の特定二重処理の防止) の特定と台帳、通常レーンでの job 化、返信の追記、状態の遷移。プラグイン無しで成り立つことをテストで確かめる |
-| C2 | `threads.base` と `feed.base` への追加、Meta Bind のボタン、`progress` と「状況未確認」の表示、Teams 通知の `note` |
+| C2 | `threads.base` と `events.base` への追加、Meta Bind のボタン、`progress` と「状況未確認」の表示、Teams 通知の `note` |
 | C3 | 高速レーン（Kiro の工程と予算判定への追加）。本体 §11 の同時書き込みの検証が通れば、本文への節目ごとの追記（疑似ストリーミング）に広げる |
 
 ## 8. 未確認のこと

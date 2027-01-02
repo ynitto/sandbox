@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, replace as replaced
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -24,7 +24,7 @@ import subprocess
 import sys
 import time
 
-import feed_switch
+import event_switch
 import posts
 
 
@@ -37,9 +37,9 @@ GOALIE = HERE / "goalie.py"
 GOALIE_MODULES = (
     "goalie.py", "system_setup.py", "runner.py", "internal_requests.py", "job_sweep.py", "job_unstick.py", "queue_cli.py", "discovery.py", "routines.py", "route_sync.py", "job_token.py", "state_store.py",
     "toolkit.py", "obsidian_frontend.py", "tool_directives.py", "discipline.py",
-    "personal_ops.py", "posts.py", "posts_doctor.py", "posts_normalize.py", "posts_mark.py", "feed_events.py",
-    "stages.py", "auto_update.py", "feed_triage.py", "feed_cards.py", "feed_levels.py", "feed_audit.py", "learning.py", "knowledge_digest.py", "knowledge_pages.py",
-    "knowledge_curate.py", "feed_switch.py", "derivatives.py",
+    "personal_ops.py", "posts.py", "posts_doctor.py", "posts_normalize.py", "posts_mark.py", "event_list.py",
+    "stages.py", "auto_update.py", "event_triage.py", "event_cards.py", "event_levels.py", "event_audit.py", "learning.py", "knowledge_digest.py", "knowledge_pages.py",
+    "knowledge_curate.py", "event_switch.py", "derivatives.py",
     "today_pilot.py", "today_candidates.py", "today_state.py", "request_ops.py", "domain_cli.py", "today_view.py", "today_common.py", "layout.py", "report_ticket.py",
     "machine_steps.py", "check_gate.py", "execution_exceptions.py", "action_approvals.py", "criteria.py", "judgment_review.py",
     "wiki_migration.py", "retention.py",
@@ -537,8 +537,8 @@ OLD_HARVEST_SCHEDULE = {"at": "08:00", "grace_hours": 6}   # 前の版のウィ�
 
 
 def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, posts_public=None, posts_private=None, names=None,
-                         feed: str = "off", today: dict | None = None,
-                         previous_triage: dict | None = None, feed_explicit: bool = False) -> str:
+                         events: str = "off", today: dict | None = None,
+                         previous_triage: dict | None = None, events_explicit: bool = False) -> str:
     """ハブの .goalie/config/goalie.json。goalie run と batch の設定は DAG に書かず、ここにまとめる。
 
     today は {"today_pilot": 値}。手で変えた値を再実行で戻さないよう、呼び出し側が今の値を渡す。
@@ -553,7 +553,7 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, posts_public
             "artifact_root": artifacts.as_posix(),
         },
         "schedule": {"marking": {"every_min": 5}, "harvest": dict(HARVEST_SCHEDULE, at=list(HARVEST_SCHEDULE["at"])),
-                     "feed_triage": {"every_min": 15}},
+                     "event_triage": {"every_min": 15}},
     }
     try:
         saved = read_object(hub / GOALIE_CONFIG, {})
@@ -604,19 +604,19 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, posts_public
         config["posts"] = places
     else:
         config.pop("posts", None)
-    if feed == "on":
+    if events == "on":
         # 出来事の要約と振り分け（Copilot は事前フィルターで決まらない中間だけ）。キーワードは本人が足す。
         # ウィザードをやり直しても、本人が書いたキーワード・学習・監査の設定は残す。
         triage = {"max_per_day": 200, "watch_keywords": [], "mute_keywords": [],
                   "watch_senders": [], "mute_senders": [], "audit_percent": 2, "audit_max_per_day": 20}
-        if isinstance(saved.get("feed_triage"), dict):
-            triage.update(saved["feed_triage"])
+        if isinstance(saved.get("event_triage"), dict):
+            triage.update(saved["event_triage"])
         triage.update(dict(previous_triage or {}))
-        if feed_explicit:
+        if events_explicit:
             triage.pop("enabled", None)
-        config["feed_triage"] = triage
-    elif isinstance(config.get("feed_triage"), dict):
-        config["feed_triage"]["enabled"] = False
+        config["event_triage"] = triage
+    elif isinstance(config.get("event_triage"), dict):
+        config["event_triage"]["enabled"] = False
     if proposals:
         config.setdefault("harvest", {})
     config.update(today or {})
@@ -670,9 +670,750 @@ def machine_store(routing: dict, default: Path) -> Path:
     return Path(store)
 
 
-# 出来事のフィード（obsidian.json の feed.events）と、候補収集（harvest、既定は 6・13・20 時）の投稿の扱い。
+# 出来事一覧（obsidian.json の events.events）と、候補収集（harvest、既定は 6・13・20 時）の投稿の扱い。
 OLD_POSTS = "info_intake"
 OLD_FEED = "intake"
+
+
+# 出来事一覧の旧名。実行時は読まず、初期設定の再実行でだけ移す。
+OLD_EVENT_FILES = (
+    ("feed-events.json", "events.json"),
+    ("feed-recurrence.json", "event-recurrence.json"),
+    ("feed-triage.json", "event-triage.json"),
+    ("feed-cards.json", "event-cards.json"),
+    ("feed", "events"),
+    ("feed-inbox", "event-inbox"),
+)
+OLD_EVENT_LOCKS = ("feed-triage.lock", "event-triage.lock")
+OLD_EVENT_LABELS = (("feed-draft", "event-draft"), ("feed-triage", "event-triage"))
+RUNNING_QUEUE_DIRS = ("running", "dispatched")
+LEDGER_PATH_FIELDS = frozenset({"note", "event_note", "feed_note", "path", "uri", "link", "sources"})
+NOTE_TYPE_RENAMES = (
+    ("goalie-feed-stats", "goalie-event-stats"),
+    ("goalie-feed-list", "goalie-event-list"),
+    ("goalie-feed", "goalie-event"),
+)
+
+
+def _stopped_flag(section: object) -> bool:
+    return isinstance(section, dict) and (
+        section.get("events") is False or section.get("intake") is False or section.get("enabled") is False)
+
+
+def _merge_stop(old: dict, new: dict) -> dict:
+    merged = {**old, **new}
+    if _stopped_flag(old) or _stopped_flag(new):
+        if "events" in old or "events" in new:
+            merged["events"] = False
+        if old.get("enabled") is False or new.get("enabled") is False:
+            merged["enabled"] = False
+        if old.get("intake") is False or new.get("intake") is False:
+            merged["intake"] = False
+    return merged
+
+
+def _rename_exclusive(old: Path, new: Path, label: str) -> bool:
+    """旧だけあれば改名する。両方あれば上書きせず止める。"""
+    old_here, new_here = old.exists() or old.is_symlink(), new.exists() or new.is_symlink()
+    if old_here and new_here:
+        raise ValueError(f"{label} の旧名と新名が両方あります（{old} と {new}）。上書きしません。"
+                         "どちらを使うか決めてから初期設定を再実行してください")
+    if not old_here:
+        return False
+    check_unlinked(old)
+    if new.parent.exists():
+        check_unlinked(new.parent)
+    new.parent.mkdir(parents=True, exist_ok=True)
+    old.rename(new)
+    return True
+
+
+def _read_utf8(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except UnicodeError as error:
+        raise ValueError(f"{path} を UTF-8 として読めません") from error
+    except OSError as error:
+        raise ValueError(f"{path} を読めません ({type(error).__name__})") from error
+
+
+def _read_marked(path: Path) -> tuple[str, bool, str]:
+    """本文と、先頭 BOM・改行の種類を返す。書き換えでも同じ印を残す。"""
+    try:
+        raw = path.read_bytes()
+    except OSError as error:
+        raise ValueError(f"{path} を読めません ({type(error).__name__})") from error
+    bom = raw.startswith(b"\xef\xbb\xbf")
+    body = raw[3:] if bom else raw
+    try:
+        text = body.decode("utf-8")
+    except UnicodeError as error:
+        raise ValueError(f"{path} を UTF-8 として読めません") from error
+    newline = "\r\n" if b"\r\n" in body else "\n"
+    return text, bom, newline
+
+
+def _write_marked(path: Path, text: str, bom: bool, newline: str) -> None:
+    body = text.replace("\r\n", "\n").replace("\n", newline) if newline == "\r\n" else text.replace("\r\n", "\n")
+    payload = body.encode("utf-8")
+    if bom:
+        payload = b"\xef\xbb\xbf" + payload
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        with temporary.open("xb") as output:
+            output.write(payload)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _rewrite_text(path: Path, replacements: tuple[tuple[str, str], ...] = (), *,
+                  updated: str | None = None) -> bool:
+    if not path.is_file() or path.is_symlink():
+        return False
+    text, bom, newline = _read_marked(path)
+    original = text
+    if updated is None:
+        updated = text
+        for old, new in replacements:
+            updated = updated.replace(old, new)
+    if updated == original:
+        return False
+    _write_marked(path, updated, bom, newline)
+    return True
+
+
+def _replace_folder_feed(text: str, folder: str) -> str:
+    """実際の folder 配下の feed パスだけを events にする。feedback などは触らない。"""
+    prefix = re.escape(folder)
+    text = re.sub(rf"(?<![A-Za-z0-9_-]){prefix}/feed\.base(?![A-Za-z0-9_-])",
+                  f"{folder}/events.base", text)
+    return re.sub(rf"(?<![A-Za-z0-9_-]){prefix}/feed(?![A-Za-z0-9_-])",
+                  f"{folder}/events", text)
+
+
+def _obsidian_vault_folder(hub: Path) -> tuple[str, str] | None:
+    try:
+        config_path = layout.place(hub, "obsidian.json")
+    except (KeyError, layout.Migrating, OSError):
+        return None
+    if not config_path.is_file() or config_path.is_symlink():
+        return None
+    try:
+        config = read_object(config_path, {})
+    except (OSError, ValueError):
+        return None
+    vault, folder = config.get("vault"), config.get("folder", "agent")
+    if not isinstance(vault, str) or not vault or not isinstance(folder, str) or not folder:
+        return None
+    return vault, folder
+
+
+def _event_paths_conflict(old: Path, new: Path, label: str) -> None:
+    old_here, new_here = old.exists() or old.is_symlink(), new.exists() or new.is_symlink()
+    if old_here and new_here:
+        raise ValueError(f"{label} の旧名と新名が両方あります（{old} と {new}）。上書きしません。"
+                         "どちらを使うか決めてから初期設定を再実行してください")
+
+
+def _check_rename_path(path: Path) -> None:
+    if path.exists() or path.is_symlink():
+        check_unlinked(path)
+
+
+def _pid_alive(pid: int) -> bool:
+    """プロセスが生きているか。Windows では os.kill(pid, 0) を使わない。"""
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ctypes.GetLastError() == 5  # ERROR_ACCESS_DENIED は見えないが生きている
+        try:
+            code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return True
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return True
+    return True
+
+
+def _lock_unused(path: Path, stale: float) -> bool:
+    if path.is_symlink():
+        raise ValueError("リンクは点検・削除しません")
+    if not path.exists():
+        return True
+    if not path.is_file():
+        raise ValueError(f"{path} は通常ファイルではありません")
+    try:
+        raw = path.read_bytes()
+        pid_text = raw.decode("ascii", "ignore").strip()
+        pid = int(pid_text) if pid_text.isdigit() else None
+        age = time.time() - path.stat().st_mtime
+    except OSError as error:
+        raise ValueError(f"{path} を確認できません") from error
+    if pid:
+        return not _pid_alive(pid)
+    return age > stale
+
+
+def _frontmatter_migrate(text: str) -> str:
+    """frontmatter の note_type / feed_id だけを移す。本文は変えない。"""
+    match = re.match(r"\A---\r?\n(.*?\r?\n)---", text, re.S)
+    if not match:
+        return text
+    head = match.group(1)
+    updated = head
+    for old, new in NOTE_TYPE_RENAMES:
+        updated = re.sub(
+            rf'(?m)^note_type:[ \t]*(["\']?){re.escape(old)}\1[ \t]*\r?$',
+            lambda found, new=new: f"note_type: {found.group(1)}{new}{found.group(1)}"
+            + ("\r" if found.group(0).endswith("\r") else ""),
+            updated)
+    updated = re.sub(r"(?m)^feed_id:", "event_id:", updated)
+    if updated == head:
+        return text
+    return text[:match.start(1)] + updated + text[match.end(1):]
+
+
+def _ignore_alias(line: str, folder: str, *, relative: bool) -> str | None:
+    raw = line.rstrip("\r\n")
+    stripped = raw.lstrip()
+    if not stripped or stripped.startswith("#"):
+        return None
+    updated = raw
+    if relative:
+        pattern = re.compile(r"(?<![A-Za-z0-9_-])feed(?:\.base)?(?![A-Za-z0-9_-])")
+        if pattern.search(updated):
+            updated = pattern.sub(lambda found: "events.base" if found.group(0).endswith(".base") else "events",
+                                  updated)
+    else:
+        folder_pat = re.compile(
+            rf"(?<![A-Za-z0-9_-]){re.escape(folder)}/feed(?:\.base)?(?![A-Za-z0-9_-])")
+        if folder_pat.search(updated):
+            updated = folder_pat.sub(
+                lambda found: f"{folder}/events.base" if found.group(0).endswith(".base") else f"{folder}/events",
+                updated)
+        # Vault 直下の feed/ と **/feed/。feedback / newsfeed や other/feed は触らない。
+        root_pat = re.compile(r"(^|[\s!])(/)?(\*\*/)?feed(\.base)?(?![A-Za-z0-9_-])")
+        updated = root_pat.sub(
+            lambda found: f"{found.group(1)}{found.group(2) or ''}{found.group(3) or ''}events{found.group(4) or ''}",
+            updated)
+    return None if updated == raw else updated
+
+
+def _add_event_ignore_aliases(path: Path, folder: str, *, relative: bool) -> bool:
+    if not path.is_file() or path.is_symlink():
+        return False
+    text, bom, nl = _read_marked(path)
+    lines = text.splitlines()
+    existing = set(lines)
+    added = []
+    for line in lines:
+        alias = _ignore_alias(line, folder, relative=relative)
+        if alias and alias not in existing and alias not in added:
+            added.append(alias)
+    if not added:
+        return False
+    body = text if not text or text.endswith(("\n", "\r\n")) else text + nl
+    _write_marked(path, body + nl.join(added) + nl, bom, nl)
+    return True
+
+
+def _old_job_rename(name: str) -> str | None:
+    for old, new in OLD_EVENT_LABELS:
+        marker = f"-{old}"
+        index = name.find(marker)
+        if index < 0:
+            continue
+        after = name[index + len(marker):]
+        if after == "" or after.startswith("."):
+            return name[:index] + f"-{new}" + after
+    return None
+
+
+def _rename_job_id(job_id: str) -> str:
+    for old, new in OLD_EVENT_LABELS:
+        suffix = f"-{old}"
+        if job_id.endswith(suffix):
+            return job_id[: -len(suffix)] + f"-{new}"
+    return job_id
+
+
+def _migrate_path_value(value, folder: str):
+    if isinstance(value, str):
+        return _replace_folder_feed(value, folder)
+    if isinstance(value, list):
+        return [_migrate_path_value(item, folder) for item in value]
+    return _migrate_ledger_obj(value, folder)
+
+
+def _migrate_ledger_obj(obj, folder: str):
+    """台帳の note 等の欄と job_id、feed_id キーだけを移す。"""
+    if isinstance(obj, dict):
+        out = {}
+        for key, value in obj.items():
+            new_key = "event_id" if key == "feed_id" else key
+            if new_key == "job_id" and isinstance(value, str):
+                value = _rename_job_id(value)
+            elif new_key in LEDGER_PATH_FIELDS:
+                value = _migrate_path_value(value, folder)
+            else:
+                value = _migrate_ledger_obj(value, folder)
+            if new_key in out and key == "feed_id":
+                continue
+            out[new_key] = value
+        return out
+    if isinstance(obj, list):
+        return [_migrate_ledger_obj(item, folder) for item in obj]
+    return obj
+
+
+def _rewrite_ledger_json(path: Path, folder: str) -> bool:
+    if not path.is_file() or path.is_symlink():
+        return False
+    text, bom, newline = _read_marked(path)
+    try:
+        data = json.loads(text)
+    except ValueError as error:
+        raise ValueError(f"{path} を読めません") from error
+    updated = _migrate_ledger_obj(data, folder)
+    if updated == data:
+        return False
+    dumped = json.dumps(updated, ensure_ascii=False, indent=2) + "\n"
+    _write_marked(path, dumped, bom, newline)
+    return True
+
+
+def _running_old_jobs(hub: Path) -> list[Path]:
+    found = []
+    box = Path(hub) / ".copilot-jobs"
+    if not box.is_dir():
+        return found
+    for state in RUNNING_QUEUE_DIRS:
+        folder = box / state
+        if not folder.is_dir():
+            continue
+        for path in folder.iterdir():
+            if path.is_file() and _old_job_rename(path.name):
+                found.append(path)
+    return found
+
+
+def _preflight_event_config(hub: Path) -> None:
+    work = hub / layout.WORK
+    for relative in (Path("obsidian.json"), Path("config/obsidian.json")):
+        path = work / relative
+        if not path.is_file() or path.is_symlink():
+            if path.is_symlink():
+                check_unlinked(path)
+            continue
+        check_unlinked(path)
+        data = read_object(path)
+        if "feed" in data:
+            old, new = data.get("feed"), data.get("events")
+            if not isinstance(old, dict) or (new is not None and not isinstance(new, dict)):
+                raise ValueError(f"{path} の feed / events はオブジェクトにしてください")
+    config_path = hub / GOALIE_CONFIG
+    if config_path.is_symlink():
+        check_unlinked(config_path)
+    elif config_path.is_file():
+        check_unlinked(config_path)
+        data = read_object(config_path)
+        if "feed_triage" in data:
+            old, new = data.get("feed_triage"), data.get("event_triage")
+            if not isinstance(old, dict) or (new is not None and not isinstance(new, dict)):
+                raise ValueError(f"{config_path} の feed_triage / event_triage はオブジェクトにしてください")
+        schedule = data.get("schedule")
+        if isinstance(schedule, dict) and "feed_triage" in schedule:
+            old, new = schedule.get("feed_triage"), schedule.get("event_triage")
+            if new is not None and old != new and not (isinstance(old, dict) and isinstance(new, dict)):
+                raise ValueError(f"{config_path} の schedule.feed_triage と schedule.event_triage が両方あります。"
+                                 "上書きしません")
+        _read_utf8(config_path)
+
+
+def assert_event_renames_safe(hub: Path) -> None:
+    """改名の前に、新旧併存・型・衝突・リンク・文字コードをすべて見つける。途中まで移して止めない。"""
+    hub = Path(hub)
+    work = hub / layout.WORK
+    folders = [work, work / "ledger", work / "queue"]
+    for old_name, new_name in OLD_EVENT_FILES:
+        olds = [folder / old_name for folder in folders
+                if (folder / old_name).exists() or (folder / old_name).is_symlink()]
+        news = [folder / new_name for folder in folders
+                if (folder / new_name).exists() or (folder / new_name).is_symlink()]
+        if olds and news:
+            raise ValueError(f"{old_name} と {new_name} が両方あります。上書きしません。"
+                             "どちらを使うか決めてから初期設定を再実行してください")
+        if len(olds) > 1:
+            raise ValueError(f"{old_name} が複数の場所にあります。上書きしません")
+        for path in (*olds, *news):
+            _check_rename_path(path)
+            if path.is_file():
+                _read_utf8(path)
+    for name in OLD_EVENT_LOCKS:
+        for folder in folders:
+            _check_rename_path(folder / name)
+    _preflight_event_config(hub)
+    running = _running_old_jobs(hub)
+    if running:
+        names = "、".join(path.name for path in running)
+        raise ValueError(f"実行中の依頼があります（{names}）。終わってから初期設定を再実行してください")
+    box = hub / ".copilot-jobs"
+    if box.is_dir():
+        for state in QUEUE_DIRS:
+            folder = box / state
+            if not folder.is_dir():
+                continue
+            for path in folder.iterdir():
+                if not path.is_file() and not path.is_symlink():
+                    continue
+                renamed = _old_job_rename(path.name)
+                if not renamed:
+                    continue
+                _check_rename_path(path)
+                target = path.with_name(renamed)
+                if target.exists() or target.is_symlink():
+                    raise ValueError(f"{path.name} と {target.name} が両方あります。上書きしません。"
+                                     "どちらを使うか決めてから初期設定を再実行してください")
+    for folder in folders:
+        for name in ("feed", "events", "feed-inbox", "event-inbox"):
+            reserved = folder / name
+            if not reserved.is_dir() or reserved.is_symlink():
+                if reserved.is_symlink():
+                    check_unlinked(reserved)
+                continue
+            check_unlinked(reserved)
+            ignore = reserved / ".gitignore"
+            _check_rename_path(ignore)
+            if ignore.is_file():
+                _read_utf8(ignore)
+            for path in reserved.glob("*.json"):
+                if path.is_symlink():
+                    check_unlinked(path)
+                elif path.is_file():
+                    try:
+                        read_object(path)
+                    except (OSError, ValueError) as error:
+                        raise ValueError(f"{path} を読めません") from error
+        for ledger_name in ("events.json", "event-triage.json", "event-cards.json",
+                            "feed-events.json", "feed-triage.json", "feed-cards.json"):
+            ledger = folder / ledger_name
+            if ledger.is_file() and not ledger.is_symlink():
+                try:
+                    read_object(ledger)
+                except (OSError, ValueError) as error:
+                    raise ValueError(f"{ledger} を読めません") from error
+    proposals = work / "discovery" / "proposals"
+    if proposals.is_dir() and not proposals.is_symlink():
+        for path in proposals.glob("*.json"):
+            if path.is_symlink():
+                check_unlinked(path)
+            elif path.is_file():
+                try:
+                    read_object(path)
+                except (OSError, ValueError) as error:
+                    raise ValueError(f"{path} を読めません") from error
+    found = _obsidian_vault_folder(hub)
+    if found is None:
+        try:
+            config_path = layout.place(hub, "obsidian.json")
+        except (KeyError, layout.Migrating, OSError):
+            return
+        if config_path.is_file() and not config_path.is_symlink():
+            config = read_object(config_path, {})
+            vault, folder = config.get("vault"), config.get("folder", "agent")
+            if vault not in (None, "") and (not isinstance(vault, str) or not isinstance(folder, str)):
+                raise ValueError(f"{config_path} の vault / folder の型が不正です")
+        return
+    vault, folder = found
+    if not re.fullmatch(r"[\w-]+", folder):
+        raise ValueError("ローカル Vault と直下のフォルダを指定してください")
+    base = Path(vault) / folder
+    _event_paths_conflict(base / "feed", base / "events", f"{folder}/feed")
+    _event_paths_conflict(base / "feed.base", base / "events.base", "feed.base")
+    for path in (base / "feed", base / "events", base / "feed.base", base / "events.base",
+                 Path(vault) / ".gitignore", base / ".gitignore",
+                 Path(vault) / ".git" / "info" / "exclude"):
+        _check_rename_path(path)
+        if path.is_file():
+            _read_utf8(path)
+    events = base / "feed" if (base / "feed").is_dir() else base / "events"
+    if events.is_dir() and not events.is_symlink():
+        check_unlinked(events)
+        for path in events.rglob("*"):
+            if path.is_symlink():
+                raise ValueError("リンクは点検・削除しません")
+            if path.is_file() and path.suffix in {".md", ".gitignore"}:
+                _read_utf8(path)
+    if base.is_dir() and not base.is_symlink():
+        for path in base.rglob("*"):
+            if path.is_symlink():
+                continue
+            if path.is_file() and path.suffix in {".md", ".base"}:
+                _read_utf8(path)
+    for name in ("today.md", "今日.md"):
+        path = base / name
+        _check_rename_path(path)
+        if path.is_file():
+            _read_utf8(path)
+
+
+def _write_json(path: Path, data: dict) -> None:
+    replace_file(path, json_text(data))
+
+
+def migrate_event_config(hub: Path) -> list[str]:
+    """設定キーは Vault と台帳のあとで切り替える。途中で止まっても再実行できる。"""
+    hub = Path(hub)
+    moved = []
+    work = hub / layout.WORK
+    if not work.is_dir():
+        return moved
+    for relative in (Path("obsidian.json"), Path("config/obsidian.json")):
+        path = work / relative
+        if not path.is_file() or path.is_symlink():
+            continue
+        data = read_object(path)
+        if "feed" not in data:
+            continue
+        old, new = data.get("feed"), data.get("events")
+        if not isinstance(old, dict) or (new is not None and not isinstance(new, dict)):
+            raise ValueError(f"{path} の feed / events はオブジェクトにしてください")
+        data["events"] = _merge_stop(old, new) if isinstance(new, dict) else dict(old)
+        if _stopped_flag(old) or _stopped_flag(new):
+            data["events"]["events"] = False
+        del data["feed"]
+        _write_json(path, data)
+        moved.append(f"{path}: feed → events")
+    config_path = hub / GOALIE_CONFIG
+    if config_path.is_file() and not config_path.is_symlink():
+        data = read_object(config_path)
+        changed = False
+        if "feed_triage" in data:
+            old, new = data.get("feed_triage"), data.get("event_triage")
+            if not isinstance(old, dict) or (new is not None and not isinstance(new, dict)):
+                raise ValueError(f"{config_path} の feed_triage / event_triage はオブジェクトにしてください")
+            data["event_triage"] = _merge_stop(old, new) if isinstance(new, dict) else dict(old)
+            del data["feed_triage"]
+            changed = True
+        schedule = data.get("schedule")
+        if isinstance(schedule, dict) and "feed_triage" in schedule:
+            old, new = schedule.get("feed_triage"), schedule.get("event_triage")
+            if new is None:
+                schedule["event_triage"] = old
+            elif old != new:
+                # 両方あるときは新しい側を残し、止めている指定があれば止めを優先する。
+                if isinstance(old, dict) and isinstance(new, dict):
+                    schedule["event_triage"] = _merge_stop(old, new)
+                else:
+                    raise ValueError(f"{config_path} の schedule.feed_triage と schedule.event_triage が両方あります。"
+                                     "上書きしません")
+            del schedule["feed_triage"]
+            changed = True
+        if changed:
+            _write_json(config_path, data)
+            moved.append(f"{config_path}: feed_triage → event_triage")
+    return moved
+
+
+def migrate_event_hub(hub: Path) -> list[str]:
+    """旧 feed 名の台帳・予約・依頼を events 名へ移す。設定キーはここでは触らない。"""
+    hub = Path(hub)
+    moved = []
+    work = hub / layout.WORK
+    if not work.is_dir():
+        return moved
+    found = _obsidian_vault_folder(hub)
+    vault_folder = found[1] if found else "agent"
+    # 台帳・予約・受け口。ロックファイルは移さない。平置きと layout 後の両方を見る。
+    folders = [work, work / "ledger", work / "queue"]
+    for old_name, new_name in OLD_EVENT_FILES:
+        found_paths = [(folder / old_name, folder / new_name) for folder in folders
+                       if (folder / old_name).exists() or (folder / old_name).is_symlink()
+                       or (folder / new_name).exists() or (folder / new_name).is_symlink()]
+        olds = [pair for pair in found_paths if pair[0].exists() or pair[0].is_symlink()]
+        news = [pair for pair in found_paths if pair[1].exists() or pair[1].is_symlink()]
+        if olds and news:
+            raise ValueError(f"{old_name} と {new_name} が両方あります。上書きしません。"
+                             "どちらを使うか決めてから初期設定を再実行してください")
+        if len(olds) > 1:
+            raise ValueError(f"{old_name} が複数の場所にあります。上書きしません")
+        if olds:
+            old, new = olds[0]
+            if _rename_exclusive(old, new, old_name):
+                moved.append(f"{old} → {new}")
+    # 受け箱の依頼ラベル。QUEUE_DIRS の実行中状態も含めて改名し、台帳の job_id と揃える。
+    box = hub / ".copilot-jobs"
+    if box.is_dir():
+        running = _running_old_jobs(hub)
+        if running:
+            names = "、".join(path.name for path in running)
+            raise ValueError(f"実行中の依頼があります（{names}）。終わってから初期設定を再実行してください")
+        for state in QUEUE_DIRS:
+            folder = box / state
+            if not folder.is_dir():
+                continue
+            for path in list(folder.iterdir()):
+                renamed = _old_job_rename(path.name)
+                if renamed:
+                    _rename_exclusive(path, path.with_name(renamed), path.name)
+    # 予約台帳と出来事台帳のノートパス。note 等の欄に限る。
+    for folder in folders:
+        for ledger_name in ("events.json", "event-triage.json", "event-cards.json", "event-recurrence.json"):
+            ledger = folder / ledger_name
+            if _rewrite_ledger_json(ledger, vault_folder):
+                moved.append(f"{ledger}: ノートパスと依頼名")
+        reserved = folder / "events"
+        if reserved.is_dir() and not reserved.is_symlink():
+            for path in reserved.glob("*.json"):
+                if _rewrite_ledger_json(path, vault_folder):
+                    moved.append(f"{path}: ノートパス")
+    # 提案キューの origin と欄
+    proposals = work / "discovery" / "proposals"
+    if proposals.is_dir():
+        for path in proposals.glob("*.json"):
+            if not path.is_file() or path.is_symlink():
+                continue
+            try:
+                row = read_object(path)
+            except (OSError, ValueError) as error:
+                print(f"提案を読めません: {path}", file=sys.stderr)
+                raise ValueError(f"{path} を読めません") from error
+            changed = False
+            if row.get("origin") == "feed":
+                row["origin"] = "events"
+                changed = True
+            if "feed_event" in row and "event_id" not in row:
+                row["event_id"] = row.pop("feed_event")
+                changed = True
+            elif "feed_event" in row:
+                del row["feed_event"]
+                changed = True
+            if "feed_note" in row and "event_note" not in row:
+                row["event_note"] = _replace_folder_feed(str(row.pop("feed_note")), vault_folder)
+                changed = True
+            elif "feed_note" in row:
+                del row["feed_note"]
+                changed = True
+            if isinstance(row.get("event_note"), str):
+                rewritten = _replace_folder_feed(row["event_note"], vault_folder)
+                if rewritten != row["event_note"]:
+                    row["event_note"] = rewritten
+                    changed = True
+            if changed:
+                text, bom, newline = _read_marked(path)
+                dumped = json.dumps(row, ensure_ascii=False, indent=2) + "\n"
+                _write_marked(path, dumped, bom, newline)
+    return moved
+
+
+def migrate_event_vault(hub: Path) -> list[str]:
+    """Vault の feed と雛形・ノート欄・Git 除外を events 名へ移す。"""
+    moved = []
+    found = _obsidian_vault_folder(hub)
+    if found is None:
+        return moved
+    vault, folder = found
+    base = Path(vault) / folder
+    if not base.is_dir():
+        return moved
+    vault_root = Path(vault)
+    # 改名前に新名の除外を足す。旧規則は残し、読めないノートで止まっても除外が外れない。
+    ignore_targets = (
+        (vault_root / ".gitignore", False),
+        (base / ".gitignore", True),
+        (base / "feed" / ".gitignore", True),
+        (base / "events" / ".gitignore", True),
+        (vault_root / ".git" / "info" / "exclude", False),
+    )
+    for ignore, relative in ignore_targets:
+        if _add_event_ignore_aliases(ignore, folder, relative=relative):
+            moved.append(f"{ignore}: {folder}/events の除外を追加")
+    if _rename_exclusive(base / "feed", base / "events", f"{folder}/feed"):
+        moved.append(f"{base / 'feed'} → {base / 'events'}")
+    if _rename_exclusive(base / "feed.base", base / "events.base", "feed.base"):
+        moved.append(f"{base / 'feed.base'} → {base / 'events.base'}")
+    events = base / "events"
+    if events.is_dir() and not events.is_symlink():
+        for path in events.rglob("*.md"):
+            if path.is_symlink() or not path.is_file():
+                continue
+            text, bom, newline = _read_marked(path)
+            updated = _replace_folder_feed(_frontmatter_migrate(text), folder)
+            if updated != text:
+                _write_marked(path, updated, bom, newline)
+    base_file = base / "events.base"
+    if base_file.is_file() and not base_file.is_symlink():
+        text, bom, newline = _read_marked(base_file)
+        updated = _replace_folder_feed(text, folder)
+        for old, new in NOTE_TYPE_RENAMES:
+            updated = updated.replace(old, new)
+        updated = re.sub(r"(?<![A-Za-z0-9_])feed_id(?![A-Za-z0-9_])", "event_id", updated)
+        if updated != text:
+            _write_marked(base_file, updated, bom, newline)
+    if base.is_dir() and not base.is_symlink():
+        for path in base.rglob("*"):
+            if path.is_symlink() or not path.is_file():
+                continue
+            if path.suffix not in {".md", ".base"}:
+                continue
+            if events in path.parents or path == base_file:
+                continue
+            text, bom, newline = _read_marked(path)
+            updated = _replace_folder_feed(text, folder)
+            if updated != text:
+                _write_marked(path, updated, bom, newline)
+    return moved
+
+
+@contextmanager
+def _event_migration_locks(hub: Path):
+    """ハブのロックと triage ロックを取ってから移す。ロックファイル自体は移行しない。"""
+    import event_triage
+    import goalie
+    hub = Path(hub)
+    work = hub / layout.WORK
+    if not work.is_dir():
+        yield
+        return
+    stack = ExitStack()
+    held = []
+    try:
+        try:
+            stack.enter_context(goalie.locked(hub, wait=0))
+        except goalie.Busy as error:
+            raise ValueError("ハブが使用中です。終わってから初期設定を再実行してください") from error
+        for name in OLD_EVENT_LOCKS:
+            path = work / name
+            if path.exists() or path.is_symlink():
+                if not _lock_unused(path, event_triage.LOCK_STALE):
+                    raise ValueError(f"{path} が使用中です。終わってから初期設定を再実行してください")
+                path.unlink()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            held.append(path)
+            try:
+                os.write(fd, str(os.getpid()).encode())
+            finally:
+                os.close(fd)
+        yield
+    finally:
+        for path in held:
+            path.unlink(missing_ok=True)
+        stack.close()
 
 
 def migrate_posts(data: dict) -> bool:
@@ -693,18 +1434,18 @@ def migrate_posts(data: dict) -> bool:
     return True
 
 
-FEED_MODES = {
+EVENTS_MODES = {
     "on": "使う（既定 6・13・20 時の候補収集では同じ投稿を扱いません）",
     "off": "使わない",
 }
-FEED_ANSWERS = {"1": "on", "0": "off"}
+EVENTS_ANSWERS = {"1": "on", "0": "off"}
 # 「今日」（goalie.json の today_pilot）。
 TODAY_MODES = {
     "on": "使う（Copilot への受け渡しは別設定、依頼の OK は人）",
     "off": "使わない",
 }
 # ワークスペースにできないハブ（読めない目標の state.json がある）では使えないもの。
-WORKSPACE_ONLY = "出来事の一覧・提案・候補収集（既定は 6・13・20 時）"
+WORKSPACE_ONLY = "出来事一覧・提案・候補収集（既定は 6・13・20 時）"
 DEFAULT_WIKI_DIR = "llm-wiki"
 # ハブの自動実行が、依頼を別の作業セッションへ渡すときに Copilot が使うツール（ハブの policy.json の tools.allow）。
 SESSION_TOOL = "create_session"
@@ -731,7 +1472,7 @@ GROUPS = (
     ("自動実行", ("dagu", "stay", "session_tool", "hook_mode", "retention")),
     ("Obsidian", ("obsidian", "wiki_dir")),
     ("Teams・メールの読み込み", ("posts_public", "posts_private", "posts_me", "posts_sources", "posts_copilot")),
-    ("Obsidianに出す機能", ("feed", "digest", "today", "today_vault")),
+    ("Obsidianに出す機能", ("events", "digest", "today", "today_vault")),
     ("業務係", ("routines",)),
 )
 FIELDS = {
@@ -754,7 +1495,7 @@ FIELDS = {
     "posts_sources": ("取得元ごとの共有区分", "未登録は非共有です。チャット・DM は共有できません。"),
     "posts_copilot": ("非共有をCopilotに渡す", "未設定は渡しません。渡すと非共有の投稿も要約・提案・ナレッジの対象です。"),
     "retention": ("古い記録の片付け", "未設定は消しません。有効にするときは対象の件数と最古日を確認します。"),
-    "feed": ("出来事の一覧", "既定は使います。止めると一覧への追加と振り分けが止まります。"),
+    "events": ("出来事一覧", "既定は使います。止めると一覧への追加と振り分けが止まります。"),
     "digest": ("ナレッジのまとめ", "既定は一覧に追随します。止めると Wiki にまとめを追加しません。"),
     "today": ("今日のページ", "既定は表示のみです。止めると表示の更新と候補の配信が止まります。"),
     "today_vault": ("今日のノートを見る範囲",
@@ -798,7 +1539,7 @@ class Options:
     posts_public: list[str] | None = None
     posts_private: list[str] | None = None
     posts_me: list[str] | None = None
-    feed: str | None = None
+    events: str | None = None
     today: str | None = None
     session_tool: str | None = None
     hook_mode: str | None = None
@@ -905,7 +1646,7 @@ class Wizard:
         self.posts_changes = {}
         self.retention_change = None
         self.digest_choice = None
-        self.picked_feed: str | None = None
+        self.picked_events: str | None = None
         self.picked_today: str | None = None
         self.today_match: tuple | None = None   # 「今日」の取得元の照合結果（条件, 不一致か）
         self.picked_dispatch: bool | None = None   # 「今日」の Copilot 配信を画面で選び直したときだけ
@@ -998,7 +1739,7 @@ class Wizard:
         self.routine_folder = self.setting("routines", None, None, saved=self.settings.get("routines"))
         self.posts_places = {key: self.places(key) for key in POSTS_PLACES}
         self.posts_me = self.names("posts_me", self.args.posts_me)
-        self.feed = self.feed_mode()
+        self.events = self.events_mode()
         self.today, self.today_block = self.resolve_today()
         self.stay = self.copilot_stay()
         self.session_tool = self.session_tool_mode()
@@ -1115,22 +1856,34 @@ class Wizard:
         self.sources["roots"] = "既定"
         return [str(self.root)]
 
-    def feed_mode(self) -> str:
-        """出来事のフィードを、画面での変更、渡された値、前回の値の順に決める。どれもなければ使う（on）。"""
+    def events_mode(self) -> str:
+        """出来事一覧を、画面での変更、渡された値、前回の値の順に決める。どれもなければ使う（on）。"""
         try:
-            current = read_object(layout.place(self.hub, "obsidian.json"), {}).get("feed", {})
+            data = read_object(layout.place(self.hub, "obsidian.json"), {})
+            current = data.get("events", {})
+            # ウィザードの確認中だけ、未移行の旧 feed から前回の停止を読む。実行時は events だけを見る。
+            old = data.get("feed")
+            if isinstance(old, dict):
+                if "events" not in data:
+                    current = old
+                elif isinstance(current, dict):
+                    current = _merge_stop(old, current)
+                    if _stopped_flag(old) or _stopped_flag(current):
+                        current = {**current, "events": False}
         except (OSError, ValueError):
             current = {}
         flag = current.get("events") if isinstance(current, dict) else None
         if isinstance(current, dict) and OLD_FEED in current:
             flag = current[OLD_FEED] is True and current.get("events", True) is True
-        previous = ("on" if flag else "off") if isinstance(flag, bool) else self.settings.get("feed")
-        for source, value in (("変更", self.picked_feed), ("指定", self.args.feed),
+        previous = ("on" if flag else "off") if isinstance(flag, bool) else (
+            self.settings.get("events") if self.settings.get("events") in EVENTS_MODES
+            else self.settings.get("feed"))
+        for source, value in (("変更", self.picked_events), ("指定", self.args.events),
                               ("前回", previous)):
-            if value in FEED_MODES:
-                self.sources["feed"] = source
+            if value in EVENTS_MODES:
+                self.sources["events"] = source
                 return value
-        self.sources["feed"] = "既定"
+        self.sources["events"] = "既定"
         return "on"
 
     def places(self, key: str) -> list[Path]:
@@ -1247,15 +2000,19 @@ class Wizard:
         return hook_folders(self.hub, self.routine_folder, target_dirs(self.box))
 
     def effective_features(self, config: dict) -> dict:
-        """反映した後の goalie.json で、batch が振り分けとまとめを動かすか（feed_switch と同じ判定）。"""
+        """反映した後の goalie.json で、batch が振り分けとまとめを動かすか（event_switch と同じ判定）。"""
         preview = json.loads(json.dumps(config if isinstance(config, dict) else {}))
-        if self.feed == "on" and not isinstance(preview.get("feed_triage"), dict):
-            preview["feed_triage"] = {}     # 一覧を使うときはウィザードが振り分けの設定を書く
+        if not isinstance(preview.get("event_triage"), dict) and isinstance(preview.get("feed_triage"), dict):
+            preview["event_triage"] = dict(preview["feed_triage"])
+        elif isinstance(preview.get("event_triage"), dict) and isinstance(preview.get("feed_triage"), dict):
+            preview["event_triage"] = _merge_stop(preview["feed_triage"], preview["event_triage"])
+        if self.events == "on" and not isinstance(preview.get("event_triage"), dict):
+            preview["event_triage"] = {}     # 一覧を使うときはウィザードが振り分けの設定を書く
         try:
             self.update_features(preview)
         except ValueError:
             pass
-        return feed_switch.effective_from(self.feed == "on", preview)
+        return event_switch.effective_from(self.events == "on", preview)
 
     def feature_rows(self) -> dict[str, str]:
         readable = True
@@ -1302,7 +2059,7 @@ class Wizard:
             "posts_sources": posts.sources_line(sources_block),
             "posts_copilot": copilot,
             "retention": retention_label,
-            "feed": "使う" if self.feed == "on" else "使わない",
+            "events": "使う" if self.events == "on" else "使わない",
             "digest": DIGEST_MODES[mode] + (("（ON）" if followed else "（OFF）") if mode == "1" else ""),
             "today": today_label(self.today, self.today_block.get("today_pilot"),
                                  unmatched=self.today_sources_unmatched()),
@@ -1374,7 +2131,7 @@ class Wizard:
                 f"{rows['obsidian']}、Wiki {self.wiki_dir}",
                 f"共有用 {len(self.posts_places['posts_public'])}件、非共有用 {len(self.posts_places['posts_private'])}件、"
                 f"呼び名{'あり' if self.posts_me else 'なし'}、{rows['posts_sources']}、非共有をCopilotに{rows['posts_copilot']}",
-                f"一覧 {rows['feed']}、まとめ {rows['digest']}、今日 {rows['today']}、"
+                f"一覧 {rows['events']}、まとめ {rows['digest']}、今日 {rows['today']}、"
                 f"今日のノート {rows['today_vault']}",
                 rows["routines"],
             ]
@@ -1527,8 +2284,8 @@ class Wizard:
                 self.digest_choice = answer
             elif answer:
                 print("1、2、0 のいずれかを入力してください。")
-        elif key == "feed":
-            self.pick_feed()
+        elif key == "events":
+            self.pick_events()
         elif key == "today":
             self.pick_today()
         elif key == "today_vault":
@@ -1543,8 +2300,8 @@ class Wizard:
             self.pick_stay()
         elif key == "session_tool":
             answer = input("作業セッションの作成（1: 許可する、0: 許可しない、Enter: 変更しない） > ").strip()
-            if answer in FEED_ANSWERS:
-                self.picked_session_tool = FEED_ANSWERS[answer]
+            if answer in EVENTS_ANSWERS:
+                self.picked_session_tool = EVENTS_ANSWERS[answer]
             elif answer:
                 print("1 か 0 を入力してください。")
         elif key == "hook_mode":
@@ -1646,10 +2403,10 @@ class Wizard:
             except ValueError as error:
                 print(error)
 
-    def pick_feed(self) -> None:
-        answer = input("出来事の一覧（1: 使う、0: 使わない、Enter: 変更しない） > ").strip()
-        if answer in FEED_ANSWERS:
-            self.picked_feed = FEED_ANSWERS[answer]
+    def pick_events(self) -> None:
+        answer = input("出来事一覧（1: 使う、0: 使わない、Enter: 変更しない） > ").strip()
+        if answer in EVENTS_ANSWERS:
+            self.picked_events = EVENTS_ANSWERS[answer]
         elif answer:
             print("1 か 0 を入力してください。")
 
@@ -1671,7 +2428,7 @@ class Wizard:
     def pick_today(self) -> None:
         answer = input("「今日」（1: 使う・表示のみ、2: 使う・Copilot配信あり、0: 使わない、Enter: 変更しない） > ").strip()
         if answer in ("1", "0"):
-            self.picked_today = FEED_ANSWERS[answer]
+            self.picked_today = EVENTS_ANSWERS[answer]
             self.picked_dispatch = False if answer == "1" else None
         elif answer == "2":
             current = (saved_today(self.hub) or {}).get("today_pilot")
@@ -1712,6 +2469,11 @@ class Wizard:
         self.settings = self.state.get("settings")
         if not isinstance(self.settings, dict):
             self.settings = {}
+        if self.settings.get("feed") in EVENTS_MODES:
+            previous = self.settings.get("events")
+            saved = self.settings.pop("feed")
+            self.settings["events"] = "off" if "off" in (previous, saved) else (
+                previous if previous in EVENTS_MODES else saved)
         for suffix in ("public", "private", "me", "sources", "copilot"):
             old_key = f"intake_{suffix}"
             if old_key in self.settings:
@@ -1959,7 +2721,7 @@ class Wizard:
                       "結果は一括診断（system doctor）の「派生物の出典照合」の行で確かめます。")
         else:
             self.note(f"集約マークダウンの置き場所が未指定です。確認画面の {item('posts_public')}・{item('posts_private')} で指定すると、"
-                      "フィード・「今日」・印付けが集約マークダウンを読みます。")
+                      "出来事一覧・「今日」・印付けが集約マークダウンを読みます。")
         for path in [*public, *private]:
             if not path.is_dir():
                 self.note(f"{path.as_posix()} はまだありません（外の仕組みが作ります）。")
@@ -1986,15 +2748,15 @@ class Wizard:
 
         policy = self.hub / "policy.json"
         sync = supports_proposal_sync(self.hub)
-        feed = self.feed_plan(sync)
-        feeding = feed == "on"
-        enable = (bool(self.posts_me) or feeding) and sync
+        events = self.events_plan(sync)
+        listing = events == "on"
+        enable = (bool(self.posts_me) or listing) and sync
         missing = enable and (policy.is_symlink() or not policy.is_file())
         pending = harvest = migrate = False
         if missing:
             self.note(f"{policy} が無いため、harvest の投稿（posts）は未設定です。", alert=True)
         else:
-            data = read_object(policy) if (enable or feed) and policy.is_file() and not policy.is_symlink() else {}
+            data = read_object(policy) if (enable or events) and policy.is_file() and not policy.is_symlink() else {}
             migrate = migrate_posts(data)
             if enable:
                 discovery = data.get("discovery") if isinstance(data.get("discovery"), dict) else {}
@@ -2010,26 +2772,26 @@ class Wizard:
                     pending = data["discovery"].get("collectors", {}).get("posts", {}).get("enabled") is not True
                 elif pending:
                     self.note(f"{policy} の discovery.enabled と discovery.collectors.posts.enabled を true にします。"
-                              + ("出来事ノートから作った提案の出典を照合するのに使います。" if feeding
+                              + ("出来事ノートから作った提案の出典を照合するのに使います。" if listing
                                  else "印の付いた項目を harvest が提案の材料として拾います。"))
                     self.note("discovery.enabled を true にすると、無効にしていない既定の収集元（goalie・plans・skill_feedback）も動きます。")
-            if feed:
-                harvest = self.harvest_stopped(data) != feeding and (
-                    feeding or self.sources["feed"] in ("変更", "指定"))
-                if harvest and feed == "on":
+            if events:
+                harvest = self.harvest_stopped(data) != listing and (
+                    listing or self.sources["events"] in ("変更", "指定"))
+                if harvest and events == "on":
                     self.note(f"{policy} の discovery.collectors.posts.harvest を false にし、"
                               "候補収集（harvest、既定は 6・13・20 時）が投稿を拾わないようにします。同じ出来事が再び提案になるのを防ぎます。")
                 elif harvest:
                     self.note(f"{policy} の discovery.collectors.posts.harvest を外し、候補収集（harvest、既定は 6・13・20 時）が"
                               "投稿をまた拾うようにします。")
         obsidian = layout.place(self.hub, "obsidian.json")
-        switch = bool(feed) and self.feed_enabled(obsidian) is not feeding
+        switch = bool(events) and self.events_flag(obsidian) is not listing
 
         def create():
-            if feed or self.sources.get("feed") != "既定":
+            if events or self.sources.get("events") != "既定":
                 # 再実行と goalie system drift が同じ選択を使えるように残す（選んだものは使える条件が揃う前でも残す。
                 # 既定の「使う」は、実際に反映したときだけ残す）。
-                self.settings["feed"] = self.feed
+                self.settings["events"] = self.events
             tracked = False
             for place, rules in privacy_rules.items():
                 posts.ensure_gitignore(place, rules)
@@ -2050,54 +2812,54 @@ class Wizard:
                     if harvest:
                         collector = data.setdefault("discovery", {}).setdefault("collectors", {}).setdefault(
                             "posts", {})
-                        if feed == "on":
+                        if events == "on":
                             collector["harvest"] = False
                         else:
                             collector.pop("harvest", None)
                     self.runner.write_export_json(policy, data)
             if switch:
                 if not obsidian.is_file() or obsidian.is_symlink():
-                    self.note(f"{obsidian} が無いため、出来事のフィードは未設定です。Obsidian の vault を設定して再実行します。",
+                    self.note(f"{obsidian} が無いため、出来事一覧は未設定です。Obsidian の vault を設定して再実行します。",
                               alert=True)
                     return "未設定"
                 config = read_object(obsidian)
-                section = config.setdefault("feed", {})
+                section = config.setdefault("events", {})
                 if not isinstance(section, dict):
-                    raise ValueError("obsidian.json の feed はオブジェクトにしてください")
+                    raise ValueError("obsidian.json の events はオブジェクトにしてください")
                 section.pop(OLD_FEED, None)
-                section["events"] = feeding
+                section["events"] = listing
                 self.runner.write_export_json(obsidian, config)
-            # policy.json が無くても、出来事のフィードの切り替え（obsidian.json）は済ませてから未設定と返す。
+            # policy.json が無くても、出来事一覧の切り替え（obsidian.json）は済ませてから未設定と返す。
             return "要確認" if tracked or overlap else ("未設定" if missing else None)
 
         value = json.dumps({"public": [str(p) for p in public], "private": [str(p) for p in private]}, ensure_ascii=False)
         ready = not overlap and not missing and not pending and not migrate and not harvest and not switch and privacy_ready
         return self.configured("aggregate_markdown", value, ready, create)
 
-    def feed_plan(self, sync: bool) -> str:
-        """出来事のフィードの選択を、使える条件と今の設定に照らして説明し、反映する値を返す。"""
+    def events_plan(self, sync: bool) -> str:
+        """出来事一覧の選択を、使える条件と今の設定に照らして説明し、反映する値を返す。"""
         if not sync:
-            if self.feed != "off" and not self.make_workspace:
-                self.note("ハブをワークスペースにできないため、出来事のフィードは使えません。", alert=True)
+            if self.events != "off" and not self.make_workspace:
+                self.note("ハブをワークスペースにできないため、出来事一覧は使えません。", alert=True)
             return ""
-        if self.feed == "off":
-            self.note("出来事のフィードは使いません（obsidian.json の feed.events を false にします）。")
+        if self.events == "off":
+            self.note("出来事一覧は使いません（obsidian.json の events.events を false にします）。")
             return "off"
-        self.note("出来事のフィードを使います。毎分の goalie run の vault の段が、書き出しの新着を"
-                  " Obsidian の feed/ に出来事ノートとして出し、「提案を作る」を押した出来事だけを提案の下書きに回します。")
+        self.note("出来事一覧を使います。毎分の goalie run の vault の段が、書き出しの新着を"
+                  " Obsidian の events/ に出来事ノートとして出し、「提案を作る」を押した出来事だけを提案の下書きに回します。")
         self.note("下書きは定期実行から依頼を受けたハブの Copilot 作業セッションが書き、ideas/ に提案ノートとして出ます。"
-                  "1 日の下書きの上限などは obsidian.json の feed で変えられます。")
+                  "1 日の下書きの上限などは obsidian.json の events で変えられます。")
         if not self.posts_me:
             self.note(f"本人の呼び名（確認画面の {item('posts_me')}）が無いと印付けをしないため、出来事の方向性は"
                       "期限と再発だけから付きます。")
-        return self.feed
+        return self.events
 
     @staticmethod
-    def feed_enabled(path: Path) -> bool | None:
+    def events_flag(path: Path) -> bool | None:
         config = read_object(path, {}) if path.is_file() and not path.is_symlink() else {}
-        section = config.get("feed", {})
+        section = config.get("events", {})
         if not isinstance(section, dict):
-            raise ValueError("obsidian.json の feed はオブジェクトにしてください")
+            raise ValueError("obsidian.json の events はオブジェクトにしてください")
         return None if OLD_FEED in section else section.get("events") is True
 
     @staticmethod
@@ -2435,11 +3197,11 @@ class Wizard:
                 digest.pop("enabled", None)
             else:
                 digest["enabled"] = self.digest_choice == "2"
-        triage = data.get("feed_triage")
+        triage = data.get("event_triage")
         if isinstance(triage, dict):
-            if self.feed == "off":
+            if self.events == "off":
                 triage["enabled"] = False
-            elif self.picked_feed == "on" or self.args.feed == "on":
+            elif self.picked_events == "on" or self.args.events == "on":
                 triage.pop("enabled", None)
 
     def apply_features(self) -> None:
@@ -2455,6 +3217,35 @@ class Wizard:
             replace_file(path, content)
             if unedited:
                 self.generated[str(path)] = content_digest(content)
+
+    def migrate_event_names(self) -> None:
+        """旧 feed 名を events 名へ移す。確認画面では呼ばない。"""
+        config_path = self.hub / GOALIE_CONFIG
+        unedited = config_path.is_file() and self.unedited(config_path)
+        assert_event_renames_safe(self.hub)
+        with _event_migration_locks(self.hub):
+            assert_event_renames_safe(self.hub)
+            moved = migrate_event_vault(self.hub)
+            moved.extend(migrate_event_hub(self.hub))
+            if self.settings.get("feed") in EVENTS_MODES:
+                previous = self.settings.get("events")
+                saved = self.settings.pop("feed")
+                self.settings["events"] = "off" if "off" in (previous, saved) else (
+                    previous if previous in EVENTS_MODES else saved)
+            moved.extend(migrate_event_config(self.hub))
+        if unedited and config_path.is_file() and not config_path.is_symlink():
+            digest = content_digest(config_path.read_text(encoding="utf-8-sig"))
+            self.generated[str(config_path)] = digest
+            # 直後の resolve_settings が状態を読み直すので、手編集なしの指紋を先に残す。
+            if self.state_path.is_file() and not self.state_path.is_symlink():
+                state = read_object(self.state_path)
+                generated = state.get("generated")
+                generated = dict(generated) if isinstance(generated, dict) else dict(self.generated)
+                generated[str(config_path)] = digest
+                state["generated"] = generated
+                replace_file(self.state_path, json_text(state))
+        for item in moved:
+            self.note(f"出来事一覧の名前を移しました: {item}")
 
     def migrate_post_settings(self) -> None:
         path = self.hub / GOALIE_CONFIG
@@ -2619,7 +3410,7 @@ class Wizard:
         public, private = self.written_places()
         if public or private:
             self.note(f'外の集約側には python "{self.goalie_path}" posts format で読み取り仕様を取得させてください。')
-            self.note("集約マークダウン: フィード・「今日」・印付けが、共有と非共有の置き場所の集約マークダウンを読みます"
+            self.note("集約マークダウン: 出来事一覧・「今日」・印付けが、共有と非共有の置き場所の集約マークダウンを読みます"
                       "（書き換えません）。非共有の投稿は posts.allow_private_copilot が true のときだけ Copilot に渡します。")
             self.note("共有として扱うのは posts.sources に public で登録したソースだけです（未登録は非共有。"
                       "チャット・DM は登録にかかわらず非共有。会議と未知の種類は posts.kinds に public で登録したときだけ共有）。")
@@ -2636,14 +3427,17 @@ class Wizard:
         self.note_today()
         self.note_curate()
         try:
-            previous = json.loads((self.hub / GOALIE_CONFIG).read_text(encoding="utf-8-sig")).get("feed_triage")
+            saved = json.loads((self.hub / GOALIE_CONFIG).read_text(encoding="utf-8-sig"))
+            previous = saved.get("event_triage")
+            if not isinstance(previous, dict):
+                previous = saved.get("feed_triage")
         except (OSError, ValueError, AttributeError):
             previous = None
         return render_goalie_config(self.hub, self.sync_path, self.artifacts, posts_public=public,
-                                    posts_private=private, names=self.posts_me, feed=self.feed,
+                                    posts_private=private, names=self.posts_me, events=self.events,
                                     today=self.today_block,
                                     previous_triage=previous if isinstance(previous, dict) else None,
-                                    feed_explicit=self.picked_feed == "on" or self.args.feed == "on")
+                                    events_explicit=self.picked_events == "on" or self.args.events == "on")
 
     def resolve_knowledge_wiki(self) -> None:
         """スキルと同じ vault の Wiki（既定 llm-wiki/）。Git 除外の規則に使う。"""
@@ -2938,7 +3732,7 @@ class Wizard:
             self.settings["obsidian_wiki_dir"] = wiki_dir
         self.note(f"選んだ Obsidian 接続先{'（予定）' if preview else ''} {vault}。"
                   f"新規設定の書き込み先フォルダ {wiki}。")
-        self.note("agent/ にフィード、提案、依頼、スレッドを用意します。同期対象外のローカル Vault を選び、機密は書かないでください。")
+        self.note("agent/ に出来事一覧、提案、依頼、スレッドを用意します。同期対象外のローカル Vault を選び、機密は書かないでください。")
         self.note(".obsidian/ 配下に QuickAdd・Templater・ホットキー・プロパティ型・ブックマークの設定を"
                   "既存設定を優先して補います。未導入のプラグイン分はスキップします。")
         if not preview:
@@ -3215,7 +4009,7 @@ class Wizard:
             command = "& " + command
         self.note(f'一括診断は {command} system doctor --dir "{self.hub}" を Dagu の実行ユーザーで実行します。')
         self.note("doctor は同期先の inbox と proposal-inbox にある、画面に見えない指示（非表示の HTML など）も検出します。検出したファイルは出所を確かめ、処理前に隔離または修正します。")
-        self.note(f'ローカル合成 E2E は {command} system e2e --dir "{self.hub}" を実行します。専用の一時フォルダで受付・模擬実行・結果回収・フィード・提案・集約マークダウンの読み取り・派生物の出典照合を確認し、終了時に削除します。')
+        self.note(f'ローカル合成 E2E は {command} system e2e --dir "{self.hub}" を実行します。専用の一時フォルダで受付・模擬実行・結果回収・出来事一覧・提案・集約マークダウンの読み取り・派生物の出典照合を確認し、終了時に削除します。')
         self.note(f'生成物との差分は {command} system drift --dir "{self.hub}"、設定一式の控えは {command} system backup --dir "{self.hub}" で確認・作成します。')
         self.note(f'承認待ち・入力待ち・滞留中の依頼は {command} system jobs show --dir "{self.hub}" --format html で {(self.box / "status.html").as_posix()} に書き出して確認します。定期的に更新する場合は同じコマンドを Dagu で定期実行します。')
         index_path = self.box / "routing-index.json"
@@ -3308,6 +4102,19 @@ class Wizard:
                 return 130
             print()
         else:
+            self.resolve_settings()
+        if not self.read_only:
+            try:
+                read_object(self.hub / GOALIE_CONFIG, {})
+            except (ValueError, OSError):
+                print(f"管理フォルダの設定 {(self.hub / GOALIE_CONFIG).as_posix()} を読めません。"
+                      "設定を修復してから再実行してください。ファイルは変更していません。", file=sys.stderr)
+                return 1
+            try:
+                self.migrate_event_names()
+            except (OSError, ValueError) as error:
+                print(str(error), file=sys.stderr)
+                return 1
             self.resolve_settings()
         self.resolve_knowledge_wiki()
         if (self.hub / ".goalie/wiki-migration.json").exists():
@@ -3966,7 +4773,7 @@ def register_configured(hub: Path, asked: bool) -> int:
 
 OLD_MODULES = ("intake", "intake_mark", "intake_adapters", "intake_archive", "intake_cleanup", "intake_import", "mail_adapter",
                "meeting_adapter", "raw_cleanup", "teams_adapter", "knowledge_intake", "knowledge_notes", "posts_migrate",
-               "setup_wizard")
+               "setup_wizard", "feed_events", "feed_triage", "feed_cards", "feed_levels", "feed_switch", "feed_audit")
 OLD_SCRIPTS = {m + ".py" for m in OLD_MODULES}
 # 旧 DAG が呼ぶ現役のスクリプトと外部アダプターも参照だけ点検する。
 DAG_SCRIPTS = OLD_SCRIPTS | {"goalie.py", "posts_mark.py", "posts.py", "teams_export.py"}
@@ -4067,7 +4874,7 @@ OLD_GOALIE_CLI = re.compile(
     r"|(?:(?:^|[/\\\s])goalie\.(?:py|cmd)|^(?:\S*[/\\])?goalie)\s+(?:" + "|".join(OLD_COMMANDS) + r")"
     r"|(?:^|[/\\\s])goalie\s+(?:intake|derivatives)"
     r"|(?:^|[/\\\s])goalie(?:\.py|\.cmd)?\s+posts\s+migrate"
-    r"|(?:^|[/\\\s])(?:posts|posts_mark|knowledge_curate|knowledge_digest|knowledge_pages|derivatives|feed_events|feed_triage)\.py)(?:\s|$)", re.I)
+    r"|(?:^|[/\\\s])(?:posts|posts_mark|knowledge_curate|knowledge_digest|knowledge_pages|derivatives|event_list|event_triage)\.py)(?:\s|$)", re.I)
 
 
 def old_cli_invocation(command, args) -> bool:
@@ -4345,6 +5152,34 @@ def inspect_legacy(hub):
             candidate(config, "旧設定のみ削除", UNKNOWN, "intake")
         else:
             issue(config, "旧設定 intake → posts（初期設定ウィザードを再実行）")
+    if "feed_triage" in settings_json or (
+            isinstance(settings_json.get("schedule"), dict) and "feed_triage" in settings_json["schedule"]):
+        issue(config, "旧設定 feed_triage → event_triage（初期設定ウィザードを再実行）")
+    try:
+        obsidian_path = layout.place(hub, "obsidian.json")
+    except (KeyError, layout.Migrating, OSError):
+        obsidian_path = None
+    if obsidian_path is not None and "feed" in obj(obsidian_path):
+        issue(obsidian_path, "旧設定 feed → events（初期設定ウィザードを再実行）")
+    if obsidian_path is not None:
+        vault = obj(obsidian_path).get("vault")
+        folder = obj(obsidian_path).get("folder", "agent")
+        if isinstance(vault, str) and vault and isinstance(folder, str):
+            old_dir = Path(vault) / folder / "feed"
+            new_dir = Path(vault) / folder / "events"
+            if old_dir.exists() or old_dir.is_symlink():
+                issue(old_dir, "新旧の agent/feed と agent/events を手で確認" if new_dir.exists() or new_dir.is_symlink()
+                      else "旧 agent/feed（初期設定ウィザードを再実行）")
+    for old_name, new_name in OLD_EVENT_FILES:
+        for folder in (hub / layout.WORK, hub / layout.WORK / "ledger", hub / layout.WORK / "queue"):
+            old, new = folder / old_name, folder / new_name
+            if old.exists() or old.is_symlink():
+                issue(old, f"新旧の {old_name} と {new_name} を手で確認" if new.exists() or new.is_symlink()
+                      else f"旧 {old_name}（初期設定ウィザードを再実行）")
+    for folder in (hub / layout.WORK, hub / layout.WORK / "ledger", hub / layout.WORK / "queue"):
+        old = folder / "feed-triage.lock"
+        if old.exists() or old.is_symlink():
+            issue(old, "旧 feed-triage.lock（初期設定ウィザードを再実行）")
     old_marks = hub / posts.OLD_MARKS_LEDGER
     if read(old_marks) is not None:
         issue(old_marks, "新旧の印台帳を手で確認" if read(hub / posts.MARKS_LEDGER) is not None
@@ -4369,7 +5204,7 @@ def inspect_legacy(hub):
             issue(path, "旧 done_check_pin", INERT)
     # 移行前に削除すると停止指定が消えるため、削除候補にはしない。
     for path, parts, replacement in (
-            (layout.place(hub, "obsidian.json"), ("feed", OLD_FEED), "feed.events"),
+            (layout.place(hub, "obsidian.json"), ("events", OLD_FEED), "events.events"),
             (hub / "policy.json", ("discovery", "collectors", OLD_POSTS), "discovery.collectors.posts")):
         block = obj(path)
         for part in parts[:-1]:

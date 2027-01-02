@@ -10,8 +10,8 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE)]
 
-import feed_cards
-import feed_switch
+import event_cards
+import event_switch
 import job_sweep
 import knowledge_digest as kd
 import knowledge_pages as kp
@@ -35,8 +35,8 @@ class PagesTests(unittest.TestCase):
             folder.mkdir(parents=True)
         fixtures.configure(self.ws, public=[self.shared], private=[self.private])
         (self.ws / ".goalie/obsidian.json").write_text(
-            json.dumps({"vault": str(self.vault), "feed": {"events": True}}), encoding="utf-8")
-        self.config(feed_triage={})
+            json.dumps({"vault": str(self.vault), "events": {"events": True}}), encoding="utf-8")
+        self.config(event_triage={})
         self.wiki, self.box = self.vault / "llm-wiki", runner.ensure_box(runner.box_of(self.ws)) or runner.box_of(self.ws)
 
     def config(self, **block):
@@ -417,8 +417,8 @@ class PagesTests(unittest.TestCase):
         self.config(knowledge_pages={"enabled": True})
         self.assertTrue(job_sweep.withdraw_unsent(self.ws, self.box, job_id, kp.LABEL))
         self.assertEqual(self.run_pages()["collected"], "unsent")
-        self.config(knowledge_pages={"enabled": True}, feed_triage={"enabled": False})
-        self.assertFalse(feed_switch.pages(self.ws, feed_switch.read_config(self.ws)))   # まとめも止まるので動かない
+        self.config(knowledge_pages={"enabled": True}, event_triage={"enabled": False})
+        self.assertFalse(event_switch.pages(self.ws, event_switch.read_config(self.ws)))   # まとめも止まるので動かない
 
     def test_review_regroups_lines_without_changing_or_losing_them(self):
         self.post("a", "基幹システム移行の本番日は 1/31", day=1)
@@ -468,15 +468,15 @@ class PagesTests(unittest.TestCase):
         pool = posts.scan(self.ws)
         member = next(item for item in pool if item["title"] == "q")
         shelf = {"works": [], "pages": [], "knowledge": kp.shelf(self.ws)}
-        rows, hashes = feed_cards.context(event, [member], pool, shelf)
+        rows, hashes = event_cards.context(event, [member], pool, shelf)
         [row] = [row for row in rows if row["kind"] == "ナレッジ"]
         self.assertRegex(row["text"], r"決定（(2026/)?12/5）本番日は 1/31")
         self.assertIn("teams:general:plan", hashes)
-        self.assertTrue(feed_cards.uses_past({"sources": [row["ref"]]}))
+        self.assertTrue(event_cards.uses_past({"sources": [row["ref"]]}))
         edited = [{**item, "content_hash": "x"} if item["title"] == "plan" else item for item in pool]
         hidden = {**shelf, "knowledge": [{**page, "visibility": "private"} for page in shelf["knowledge"]]}
         for items, table in ((edited, shelf), (pool, hidden)):
-            self.assertNotIn("ナレッジ", [row["kind"] for row in feed_cards.context(event, [member], items, table)[0]])
+            self.assertNotIn("ナレッジ", [row["kind"] for row in event_cards.context(event, [member], items, table)[0]])
 
     def test_human_page_gets_a_proposal_and_is_not_rewritten(self):
         import goalie

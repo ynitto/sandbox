@@ -20,10 +20,10 @@ import tool_directives as tools
 CONFIG = Path(".goalie/obsidian.json")
 # Vault に配る雛形は goalie 内に同梱する。雛形の正本はここだけ（docs には例のノートだけを置く）。
 SAMPLES = Path(__file__).resolve().parent / "setup_assets/obsidian-agent"
-FOLDERS = ("ideas", "feed", "requests", "threads", "templates")
+FOLDERS = ("ideas", "events", "requests", "threads", "templates")
 HOME = "today.md"
 LEGACY_HOME = "今日.md"
-FILES = ("ideas.base", "feed.base", "requests.base", "threads.base", HOME,
+FILES = ("ideas.base", "events.base", "requests.base", "threads.base", HOME,
          "templates/依頼.md", "templates/スレッド.md", "templates/回答.md", "templates/判定.md",
          "templates/抜粋依頼.md")
 save = runner.write_export_json
@@ -1151,54 +1151,54 @@ def process(hub, config, base, note, answers, chat):
     project(note, state, chat, reset_submit=chat)
 
 
-FEED_INBOX = Path(".goalie/feed-inbox")
+EVENT_INBOX = Path(".goalie/event-inbox")
 
 
-def feed_ledger(hub, ident):
-    return layout.place(hub, "feed") / (sha(ident) + ".json")
+def event_ledger(hub, ident):
+    return layout.place(hub, "events") / (sha(ident) + ".json")
 
 
-def feed_reserve(hub, base, ident, category, summary, ref=""):
-    """フィードノートの場所を決めて台帳に予約する。Vault には書かない（ノートは vault 段の export が作る）。"""
-    ledger = feed_ledger(hub, ident)
+def event_reserve(hub, base, ident, category, summary, ref=""):
+    """一覧ノートの場所を決めて台帳に予約する。Vault には書かない（ノートは vault 段の export が作る）。"""
+    ledger = event_ledger(hub, ident)
     if ledger.exists():
         return read(ledger)
     stamp = now()
     name = dt.datetime.fromisoformat(stamp).strftime("%Y%m%d-%H%M")
-    path = base / "feed" / stamp[:7] / f"{name} {category} {sha(ident)[:12]}.md"
+    path = base / "events" / stamp[:7] / f"{name} {category} {sha(ident)[:12]}.md"
     entry = dict(note=link(base, path), pending=dict(
         category=category, summary=safe(summary).split("\n")[0][:140], ref=ref, created=stamp))
     save(ledger, entry)
     return entry
 
 
-def feed(hub, ident, category, summary, ref=""):
-    """フィードノートを作る（vault 段だけが呼ぶ）。予約済みなら予約した場所と時刻で作る。"""
+def events(hub, ident, category, summary, ref=""):
+    """一覧ノートを作る（vault 段だけが呼ぶ）。予約済みなら予約した場所と時刻で作る。"""
     config = read(layout.at(hub, CONFIG))
     if not config:
         return None
     base = root(config)
-    entry = feed_reserve(hub, base, ident, category, summary, ref)
+    entry = event_reserve(hub, base, ident, category, summary, ref)
     pending = entry.get("pending")
     if not pending:
         return entry["note"]
     path = base.parent / entry["note"]["path"]
     folder = path.parent
-    if folder.resolve() != folder or folder.parent != base / "feed":
-        raise ValueError("feed にリンクは使えません")
-    folder.mkdir(parents=True, exist_ok=True)   # 人が feed/ ごと消していても作り直す
+    if folder.resolve() != folder or folder.parent != base / "events":
+        raise ValueError("events にリンクは使えません")
+    folder.mkdir(parents=True, exist_ok=True)   # 人が events/ ごと消していても作り直す
     if not path.exists():
         stamp = pending["created"]
-        create(path, dict(note_type="goalie-feed", feed_id=ident, category=pending["category"],
+        create(path, dict(note_type="goalie-event", event_id=ident, category=pending["category"],
                           title=pending["category"], summary=pending["summary"], created=stamp, updated_at=stamp,
                           ref=pending["ref"], seen=False, pinned=False),
                f"`INPUT[toggle:seen]` 読んだ ・ `INPUT[toggle:pinned]` 残す\n\n## 要約\n\n{pending['summary']}"
                f"\n\n## 参照\n\n{pending['ref']}")
-    save(feed_ledger(hub, ident), dict(note=entry["note"]))
+    save(event_ledger(hub, ident), dict(note=entry["note"]))
     return entry["note"]
 
 
-def feed_link(hub, ident, category, summary, ref=""):
+def event_link(hub, ident, category, summary, ref=""):
     """結果・滞留の通知用。ノートの場所を予約して受け口に置き、リンクだけを返す。
 
     Vault には書かない（Vault に書くのは vault 段だけ）。ノートは次の vault 段の export が作る。
@@ -1208,11 +1208,11 @@ def feed_link(hub, ident, category, summary, ref=""):
         config = read(layout.at(hub, CONFIG))
         if not config:
             return None
-        entry = feed_reserve(hub, root(config), ident, category, summary, ref)
+        entry = event_reserve(hub, root(config), ident, category, summary, ref)
         if entry.get("pending"):
-            inbox = layout.at(hub, FEED_INBOX)
+            inbox = layout.at(hub, EVENT_INBOX)
             if inbox.is_symlink():
-                raise ValueError("feed-inbox にリンクは使えません")
+                raise ValueError("event-inbox にリンクは使えません")
             inbox.mkdir(parents=True, exist_ok=True)
             event = inbox / f"{sha(ident)}.json"
             if not event.exists():
@@ -1220,7 +1220,7 @@ def feed_link(hub, ident, category, summary, ref=""):
                                  ref=ref))
         return entry["note"]
     except (OSError, ValueError, KeyError) as error:
-        print(f"vault: フィードを予約できません: {error}", file=sys.stderr)
+        print(f"vault: 出来事一覧を予約できません: {error}", file=sys.stderr)
         return None
 
 
@@ -1287,14 +1287,14 @@ def import_notes(hub, g, settle=None):
     if prepared is None:
         return
     config, base, settle = prepared
-    import feed_events
+    import event_list
     with g.locked(hub):
-        # 出来事のフィードで選ばれた下書きを先に提案キューへ入れる。
+        # 出来事一覧で選ばれた下書きを先に提案キューへ入れる。
         # 失敗しても判定・依頼・スレッドの同期は止めない。
         try:
-            feed_events.sync(hub, g, base, config, settle)
+            event_list.sync(hub, g, base, config, settle)
         except (OSError, ValueError) as error:
-            print(f"vault: 出来事のフィードを更新できません: {error}", file=sys.stderr)
+            print(f"vault: 出来事一覧を更新できません: {error}", file=sys.stderr)
         ideas(hub, g, base, settle)
     runner.ensure_box(hub / runner.BOX_NAME)
     with runner.result_export_lock(hub / ".goalie/.obsidian.lock"):
@@ -1316,15 +1316,15 @@ def export_notes(hub, g, settle=None):
     if prepared is None:
         return
     config, base, settle = prepared
-    import feed_events
+    import event_list
     with g.locked(hub):
         ideas(hub, g, base, settle, export_only=True)
         try:
-            feed_events.link(hub, g, base, config)
+            event_list.link(hub, g, base, config)
         except (OSError, ValueError) as error:
             print(f"vault: 出来事ノートに提案のリンクを書けません: {error}", file=sys.stderr)
     with runner.result_export_lock(hub / ".goalie/.obsidian.lock"):
-        inbox = layout.at(hub, FEED_INBOX)
+        inbox = layout.at(hub, EVENT_INBOX)
         if inbox.is_symlink():
             return
         for event in sorted(inbox.glob("*.json")):
@@ -1338,14 +1338,14 @@ def export_notes(hub, g, settle=None):
                     if isinstance(row.get(field), str):
                         row[field].encode("utf-8")
             except (OSError, ValueError, RecursionError) as error:
-                print(f"vault: feed-inbox を読めません {event.name}: {error}", file=sys.stderr)
+                print(f"vault: event-inbox を読めません {event.name}: {error}", file=sys.stderr)
                 continue
             if not (isinstance(row, dict) and row.get("category") in ("期限", "通知", "結果")
                     and isinstance(row.get("notification_id"), str) and row["notification_id"].strip()
                     and isinstance(row.get("summary"), str)):
-                print(f"vault: feed-inbox の形式が不正です {event.name}", file=sys.stderr)
+                print(f"vault: event-inbox の形式が不正です {event.name}", file=sys.stderr)
                 continue
-            feed(hub, row["notification_id"], row["category"], row["summary"])
+            events(hub, row["notification_id"], row["category"], row["summary"])
 
 
 def sync(hub, g, settle=None):

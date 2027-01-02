@@ -1,7 +1,7 @@
 """出来事を、人が決めるための「判断カード」にする。
 
-カードは、問い・背景・おすすめと理由・出典がそろったものだけ。振り分け（feed_triage）が前後の文脈と一緒に AI に
-作らせ、ここで検証する。フィードの同期（feed_events）が「今日」に出す分を控え（CARDS）に書き、「今日」（today_view）は
+カードは、問い・背景・おすすめと理由・出典がそろったものだけ。振り分け（event_triage）が前後の文脈と一緒に AI に
+作らせ、ここで検証する。出来事一覧の同期（event_list）が「今日」に出す分を控え（CARDS）に書き、「今日」（today_view）は
 それを描いて、押されたボタンを 1 回答 1 ファイルで CHOICES に置く。次の同期が取り込む。
 """
 from __future__ import annotations
@@ -15,10 +15,10 @@ import layout
 import obsidian_frontend as ob
 import posts
 
-CARDS = Path(".goalie/feed-cards.json")
+CARDS = Path(".goalie/event-cards.json")
 CHOICES = ".goalie/card-choices"
 SECTION = "判断の材料"          # 出来事ノートの節
-LIST_NOTE = Path("feed") / "判断不要.md"
+LIST_NOTE = Path("events") / "判断不要.md"
 ACTIONS = {"go": "おすすめで進める", "self": "自分でやる", "skip": "判断不要"}
 ANSWERS = {**ACTIONS, "other": "別の答え"}   # 「別の答え」は出来事のノートで選ぶ
 CONTROL = re.compile(
@@ -100,7 +100,7 @@ def record(event: dict, card: dict | None, choice: str, at: str, note: str = "",
 
 
 def day(at: str) -> str:
-    import feed_events as fe
+    import event_list as fe
     moment = fe.parse_time(at)
     if not moment:
         return "日付不明"
@@ -108,7 +108,7 @@ def day(at: str) -> str:
 
 
 def said(at: str, ask: str, answer: str) -> str:
-    import feed_events as fe
+    import event_list as fe
     return f"{day(at)}「{fe.excerpt(ask, LIMITS['ask'])}」に「{fe.excerpt(answer, 100)}」と答えました"
 
 
@@ -169,7 +169,7 @@ def context(event: dict, members: list[dict], pool: list[dict], shelf: dict) -> 
     → 仕事 → Wiki → 前回の判断 → 判断基準の順。
 
     共有の出来事には共有の投稿だけを添える。過去分はここで材料としてだけ使い、出来事にはしない。"""
-    import feed_events as fe
+    import event_list as fe
     own = {item["identity"] for item in members}
     public = posts.visibility(event, *members) == "public"
 
@@ -317,7 +317,7 @@ EXAMPLE = {"ask": "…", "background": "…", "recommend": "…", "why": "…", 
 
 def parse(raw, refs: dict[str, dict]) -> dict | None:
     """検証したカード。必要な欄か出典が欠けていれば None（その出来事の要約やほかの出来事は生かす）。"""
-    import feed_events as fe
+    import event_list as fe
     if not isinstance(raw, dict):
         return None
     card = {}
@@ -345,13 +345,13 @@ def valid(card) -> bool:
 # ---------------------------------------------------------------- 「今日」に出す控え
 
 def version(event_id: str, pinned: str, card: dict | None, visibility: str) -> str:
-    import feed_events as fe
+    import event_list as fe
     return fe.sha(json.dumps([event_id, pinned, card, visibility], ensure_ascii=False, sort_keys=True))
 
 
 def chase(item: dict, due: dt.date) -> dict:
     """期限を過ぎた相手の約束・返事待ちのカード。文は投稿の事実から決まった形で作る（モデルなし）。"""
-    import feed_events as fe
+    import event_list as fe
     post, said_on, limit = fe.post_of(item), day(item.get("posted_at", "")), f"{due.month}/{due.day}"
     title, text = fe.excerpt(item.get("title", ""), 40) or "この件", fe.excerpt(item.get("body", ""), 100)
     if item["follow_up"] == "owed":
@@ -368,7 +368,7 @@ def chase(item: dict, due: dt.date) -> dict:
 
 
 def links(base: Path, card: dict, scanned: dict) -> list[str]:
-    import feed_events as fe
+    import event_list as fe
     out = []
     for ref in card["sources"]:
         if "identity" in ref and ref["identity"] in scanned:

@@ -15,7 +15,7 @@ import re
 import sys
 from urllib.parse import urlsplit
 
-import feed_cards
+import event_cards
 import posts
 import today_candidates as candidates
 from today_common import MAX_BYTES, bounded_text, fresh_timestamp, reject_link
@@ -26,8 +26,11 @@ RESULT_LIMIT = 3
 TERMINAL = {"done", "cancelled"}
 NOTE = "today.md"
 # 前の版の雛形のまま（手を入れていない）なら新しい雛形に差し替える。
+# 旧名 feed.base は、ウィザード未実行の旧ホーム移行用。
 STOCK_TAILS = {"2781994d1f444cd2648b599cb267ad0ad979be1c499f8973776681142d8e0863",
-               "d15a6fccdce63ebaa96380a7ffb7a0217c1fd5d78bf9281aef740741a0a9aff3"}
+               "d15a6fccdce63ebaa96380a7ffb7a0217c1fd5d78bf9281aef740741a0a9aff3",
+               "8798557fc357000aa62116a205b1fa1927a221e680e3a7908d14364658a078c3",
+               "3eec6f76b68da9109e0cd9ef1e395c76274ecb57bc2dfbf5419f7db92e0974f1"}
 SECTION = "<!-- goalie-today: begin -->"
 END_SECTION = "<!-- goalie-today: end -->"
 MARKER = "<!-- goalie-today-pilot: managed-v1 -->"
@@ -130,8 +133,8 @@ def render(service, requests=None, *, note=None):
     except (OSError, ValueError, KeyError, TypeError, layout.Migrating):
         line, warning = "", "状態を読めません"
     if line or warning:
-        shelf = feed_cards.load(service.hub)
-        used = (f"直近 {feed_cards.USED_DAYS} 日のカード {shelf['recent']} 枚のうち {shelf['used_past']} 枚で使用"
+        shelf = event_cards.load(service.hub)
+        used = (f"直近 {event_cards.USED_DAYS} 日のカード {shelf['recent']} 枚のうち {shelf['used_past']} 枚で使用"
                 if shelf.get("recent") else "")
         text += ["- ナレッジ: " + "。".join(filter(None, (line, used, warning and "警告 " + warning))), ""]
     try:
@@ -158,7 +161,7 @@ def render(service, requests=None, *, note=None):
         for ref, version in sorted((requests or {}).items()):
             head.append(f'today_ok_{ref[6:]}: "{version}"')
         text = head + ["---"] + text
-    cards, feed = decision_cards(service, active + results) if note else ([], {})
+    cards, events = decision_cards(service, active + results) if note else ([], {})
     cards, offers = deduplicate_decisions(cards, offers, now)
     proposals = waiting_proposals(service) if note else []
     decisions = len(cards) + len(offers) + len(proposals)
@@ -207,8 +210,8 @@ def render(service, requests=None, *, note=None):
             text += ["", f"受付用ID: `{ref}` ／ 表示版: `{version}`"]
         if service.cfg.get("ui_approve") is True:
             text += metadata_button("OK（表示した案を依頼）", f"today_ok_{ref[6:]}", version, style="primary")
-    if feed and (feed["waiting"] or feed["rest"]):
-        text += ["", f"確認中 {feed['waiting']}件 ・ 判断不要とみたもの {feed['rest']}件（[[{feed['list']}|一覧]]）"]
+    if events and (events["waiting"] or events["rest"]):
+        text += ["", f"確認中 {events['waiting']}件 ・ 判断不要とみたもの {events['rest']}件（[[{events['list']}|一覧]]）"]
     if note:
         import knowledge_pages
         text += knowledge_pages.today_lines(service.hub, service.now)
@@ -271,11 +274,11 @@ def deduplicate_decisions(cards, offers, now):
 
 
 def decision_cards(service, active):
-    """フィードの判断カード（答え済みと、同じ投稿の依頼が進んでいるものを除く）と件数。"""
-    data = feed_cards.load(service.hub)
+    """出来事一覧の判断カード（答え済みと、同じ投稿の依頼が進んでいるものを除く）と件数。"""
+    data = event_cards.load(service.hub)
     if not data:
         return [], {}
-    answered = feed_cards.pending(service.hub)
+    answered = event_cards.pending(service.hub)
     # 同じ投稿から作った依頼が動いているか、結果の確認を待っている間は、そちらだけを見せる。
     moving = {(job.candidate_id, job.version) for job in active}
     busy = {ref for row in service._catalog()["rows"].values()
@@ -283,7 +286,7 @@ def decision_cards(service, active):
     held = {item["identity"] for ref, item in service._current().items() if ref in busy and item}
     cards = [card for card in data["cards"] if (card["event"], card["version"]) not in answered
              and not held.intersection(card["identities"])]
-    # フィード同期より先に「今日」を出す場合も最新の区分を照合する。
+    # 出来事一覧同期より先に「今日」を出す場合も最新の区分を照合する。
     # 不明なら公開の控えをそのまま描かない。
     snapshot = service._posts_snapshot() if any(card.get("visibility") == "public" for card in cards) else None
     cards = [{**card, "visibility": "private"}
@@ -319,13 +322,13 @@ def waiting_proposals(service):
 
 
 def proposal_lines(row, *, folder="agent", reveal_private=False):
-    import feed_events
+    import event_list
     private = row.get("visibility") != "public"
     if private and not reveal_private:
         # 提案ノート名にも題が入る。共有範囲が不明な今日には名前・直接リンクを写さない。
         return ["", "### 非共有の提案を確認", "", "非共有のため詳細は提案ノートで確認してください。", "",
                 f"[[{folder}/ideas.base|提案一覧を開く]]"]
-    why = candidates._markdown(feed_events.excerpt(row["why"], 240))
+    why = candidates._markdown(event_list.excerpt(row["why"], 240))
     lines = ["", "### 提案「" + candidates._markdown(row["title"].replace("\n", " ")) + "」を進めますか？", ""]
     if private:
         lines += ["非共有", ""]
@@ -377,10 +380,10 @@ def card_lines(card, now, *, buttons, folder="agent", reveal_private=False):
         event = card.get("event", "")
         path = card.get("note", "")
         if (re.fullmatch(r"fe-[0-9a-f]{24}", event)
-                and re.fullmatch(re.escape(folder) + r"/feed/\d{4}-\d{2}/\d{8}-\d{4} 出来事 " + event[3:15], path)):
+                and re.fullmatch(re.escape(folder) + r"/events/\d{4}-\d{2}/\d{8}-\d{4} 出来事 " + event[3:15], path)):
             private_note = f"[[{path}|出来事を開く]]"
         else:
-            private_note = f"[[{folder}/feed.base|出来事の一覧を開く]]"
+            private_note = f"[[{folder}/events.base|出来事一覧を開く]]"
         lines += ["", private_note]
     else:
         lines = ["", "### " + plain(card.get("ask") or card["title"]) + due, ""]
@@ -404,7 +407,7 @@ def card_lines(card, now, *, buttons, folder="agent", reveal_private=False):
         return lines
     key = f"today_card_{card['event'][3:]}"
     hold = card.get("visibility") != "public" or bool(card.get("draft"))
-    for choice, label in feed_cards.ACTIONS.items():
+    for choice, label in event_cards.ACTIONS.items():
         if choice == "go" and not card.get("ask"):
             continue
         if choice == "go" and hold:
@@ -417,11 +420,11 @@ def card_lines(card, now, *, buttons, folder="agent", reveal_private=False):
 
 
 def take_card_choices(service, snapshot):
-    """押された答えを置く。表示中のカードと版が同じものだけ。次のフィードの同期が取り込む。"""
-    shown = {card["event"]: card for card in feed_cards.load(service.hub).get("cards", [])}
+    """押された答えを置く。表示中のカードと版が同じものだけ。次の出来事一覧の同期が取り込む。"""
+    shown = {card["event"]: card for card in event_cards.load(service.hub).get("cards", [])}
     seen = set()
     for line in snapshot.header.splitlines():
-        match = feed_cards.CONTROL.fullmatch(line)
+        match = event_cards.CONTROL.fullmatch(line)
         if not match:
             continue
         event, version, choice = "fe-" + match[1], match[2], match[3]
@@ -432,7 +435,7 @@ def take_card_choices(service, snapshot):
         if not card or card["version"] != version or (choice == "go" and not card.get("ask")):
             continue
         release_offers(service, card)
-        feed_cards.choose(service.hub, event, version, choice)
+        event_cards.choose(service.hub, event, version, choice)
 
 
 def release_offers(service, card):

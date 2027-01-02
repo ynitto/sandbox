@@ -1,13 +1,13 @@
-"""判断カード（feed_cards）を、投稿 → AI の整理 → 「今日」のボタン → 仕事まで通して確かめる。"""
+"""判断カード（event_cards）を、投稿 → AI の整理 → 「今日」のボタン → 仕事まで通して確かめる。"""
 import datetime as dt
 import json
 import unittest
 
-import test_feed_events as base
-import test_feed_triage as triage
-import feed_cards as fc
-import feed_events as fe
-import feed_triage as ft
+import test_event_list as base
+import test_event_triage as triage
+import event_cards as fc
+import event_list as fe
+import event_triage as ft
 import layout
 import obsidian_frontend as ob
 import posts
@@ -23,18 +23,18 @@ CARD = dict(ask="田中さんに、移行を B 案で進めてよいと返しま
 
 
 class CardTests(unittest.TestCase):
-    setUp = base.FeedTests.setUp
-    save_policy = base.FeedTests.save_policy
-    post = base.FeedTests.post
-    sync = base.FeedTests.sync
-    events = base.FeedTests.events
-    at = base.FeedTests.at
+    setUp = base.EventListTests.setUp
+    save_policy = base.EventListTests.save_policy
+    post = base.EventListTests.post
+    sync = base.EventListTests.sync
+    events = base.EventListTests.events
+    at = base.EventListTests.at
 
-    def prepare(self, **feed):
-        base.FeedTests.prepare(self, **{"backfill_hours": 168, **feed})
+    def prepare(self, **events):
+        base.EventListTests.prepare(self, **{"backfill_hours": 168, **events})
         path = self.ws / fixtures.CONFIG
         data = json.loads(path.read_text(encoding="utf-8"))
-        data["feed_triage"] = {}
+        data["event_triage"] = {}
         data["posts"]["me"] = ["山田"]
         data["today_pilot"] = dict(enabled=True, private_hub=True, sources=["teams"], prepare_candidates=True,
                                    write_vault=True, ui_approve=True, copilot_dispatch=False)
@@ -77,8 +77,8 @@ class CardTests(unittest.TestCase):
         self.sync(NOW + dt.timedelta(minutes=minute))
         return shown
 
-    def scene(self, **feed):
-        self.prepare(**feed)
+    def scene(self, **events):
+        self.prepare(**events)
         self.post("prior", "t", "A 案と B 案の見積りです", author="田中", posted=(NOW - dt.timedelta(days=20)).isoformat())
         self.post("plan", "t", "山田さん、B 案で進めてよいですか", author="田中", posted=self.at(-30), due_at="2026-12-19")
         self.post("noise", "n", "了解です", author="鈴木", posted=self.at(-20))
@@ -255,9 +255,9 @@ class CardTests(unittest.TestCase):
         """その日に出ている、約束・返事の確認。"""
         return [c for c in self.sync_day(days) if "を確認しますか" in c.get("ask", "")]
 
-    def handled(self, due, **feed):
+    def handled(self, due, **events):
         """「自分でやる」と答えた、期限つきの 1 件。"""
-        self.prepare(**feed)
+        self.prepare(**events)
         self.post("plan", "t", "山田さん、B 案で進めてよいですか", author="田中", posted=self.at(-30), due_at=due)
         self.sync()
         self.judge({"plan": (CARD | {"sources": ["s0"]}, 4)})
@@ -289,9 +289,9 @@ class CardTests(unittest.TestCase):
         self.post("mine", "t", "返信しました。B 案でお願いします", author="山田", posted=self.at(90))
         self.assertFalse([c for c in self.sync_day(3) if c.get("again")])
 
-    def promise(self, *later, author="佐藤", body="見積りは 22 日までに送ります", kind="owed", due="2026-12-22", **feed):
+    def promise(self, *later, author="佐藤", body="見積りは 22 日までに送ります", kind="owed", due="2026-12-22", **events):
         import posts_mark as pm
-        self.prepare(**feed)
+        self.prepare(**events)
         self.post("quote", "q", body, author=author, posted=self.at(-30))
         for n, (who, text, minute) in enumerate(later):
             self.post(f"later{n}", "q", text, author=who, posted=self.at(minute))
@@ -363,10 +363,10 @@ class CardTests(unittest.TestCase):
         self.assertEqual(self.asked(4), [])
 
     def test_wrong_day_settings_are_reported(self):
-        for feed in ({"due_days": -1}, {"remind_days": "1"}, {"remind_days": True}, {"chase_after_days": 0},
+        for events in ({"due_days": -1}, {"remind_days": "1"}, {"remind_days": True}, {"chase_after_days": 0},
                      {"chase_within_days": 366}, {"chase_after_days": 5, "chase_within_days": 4}):
-            with self.subTest(feed), self.assertRaises(ValueError):
-                fe.settings({"feed": {"events": True, **feed}})
+            with self.subTest(events), self.assertRaises(ValueError):
+                fe.settings({"events": {"events": True, **events}})
 
     def test_due_days_decides_what_is_near(self):
         item = dict(status="open", needs_reply=False, due_at="2026-12-24")
@@ -518,11 +518,11 @@ class CardTests(unittest.TestCase):
 
     def test_untouched_old_home_gets_the_new_sections(self):
         self.scene()
-        old = ("## あなたの番\n\n![[agent/feed.base#あなたの番]]\n\n![[agent/feed.base#方向性あり]]\n")
-        new = "## 確認待ち\n\n![[agent/feed.base#確認待ち]]\n"
+        old = ("## あなたの番\n\n![[agent/events.base#あなたの番]]\n\n![[agent/events.base#方向性あり]]\n")
+        new = "## 確認待ち\n\n![[agent/events.base#確認待ち]]\n"
         path = self.base / "today.md"
         text = path.read_text(encoding="utf-8").replace(new, old).replace(
-            "[[agent/feed/判断不要|判断不要の一覧]] ・ ", "")
+            "[[agent/events/判断不要|判断不要の一覧]] ・ ", "")
         self.assertIn(old, text)
         path.write_text(text, encoding="utf-8")
         page = self.today()
@@ -540,7 +540,7 @@ class CardTests(unittest.TestCase):
             event.pop("backfilled")   # 前の版が作った台帳
         ob.save(self.ws / fe.STATE, state)
         config = ob.read(self.ws / ob.CONFIG)
-        config["feed"]["backfill_hours"] = 168
+        config["events"]["backfill_hours"] = 168
         ob.save(self.ws / ob.CONFIG, config)
         self.sync(NOW + dt.timedelta(minutes=1))
         self.assertEqual(ft.run(self.ws, ["山田"], now=NOW + dt.timedelta(minutes=2))["submitted"]["state"], "empty")
@@ -730,11 +730,11 @@ class CardTests(unittest.TestCase):
     def test_private_stale_note_path_is_not_rendered(self):
         now = NOW
         card = {"event": "fe-" + "a" * 24, "version": "1"*64, "title": "SECRET-TITLE",
-                "note": "agent/feed/SECRET-NOTE", "due": "", "sources": ["SECRET-SOURCE"],
+                "note": "agent/events/SECRET-NOTE", "due": "", "sources": ["SECRET-SOURCE"],
                 "visibility": "private", "problem": "SECRET-ERR"}
         page = "\n".join(tv.card_lines(card, now, buttons=True))
         self.assertNotIn("SECRET-", page)
-        self.assertIn("出来事の一覧を開く", page)
+        self.assertIn("出来事一覧を開く", page)
 
     def open_private(self, *, allow=True):
         private = self.inbox.parent / "dm"
@@ -808,12 +808,12 @@ class CardTests(unittest.TestCase):
         [path] = (self.ws / ".goalie/discovery/proposals").glob("pf*.json")
         self.assertEqual(ob.read(path)["status"], "pending")
 
-    def test_public_card_is_redacted_before_feed_sync_after_visibility_change(self):
+    def test_public_card_is_redacted_before_event_sync_after_visibility_change(self):
         self.scene()
         self.judge({"plan": ({**CARD, "draft": ""}, 4)})
         self.assertIn(CARD["ask"], self.today())
         fixtures.configure(self.ws, [], [self.inbox])
-        # フィードの控えはまだ公開のまま。今日の描画は最新の出典区分を使う。
+        # 出来事一覧の控えはまだ公開のまま。今日の描画は最新の出典区分を使う。
         self.set_private_vault(False)
         page = self.today(3)
         self.assertEqual(self.cards()[0]["visibility"], "public")
