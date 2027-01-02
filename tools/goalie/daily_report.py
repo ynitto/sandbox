@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import re
+import sys
 from collections import Counter
 from pathlib import Path
 
@@ -17,11 +18,21 @@ KEEP_DAYS = 90
 SAMPLE_LIMIT = 5
 BUCKETS = ("提案化", "対象外", "未処理", "判定不能", "失敗・期限切れ")
 NAME = re.compile(r"(\d{4}-\d{2}-\d{2})\.md\Z")
+MARKER = b"<!-- goalie:daily-report -->\n"
+RETRACTED = "表示範囲または出典の変更により、この日のレポートを取り下げました。\n"
+STOPPED = "振り分けを停止しています。\n"
 FAILED = "同期に失敗しました。この日の件数は更新できていません。\n"
 
 
 def path_of(base: Path, day: dt.date) -> Path:
     return base / FOLDER / f"{day.isoformat()}.md"
+
+
+def _owned(path: Path) -> bool:
+    if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+        return False
+    with path.open("rb", buffering=0) as stream:
+        return stream.read(len(MARKER)) == MARKER
 
 
 def prune(base: Path, today: dt.date) -> None:
@@ -37,7 +48,7 @@ def prune(base: Path, today: dt.date) -> None:
             day = dt.date.fromisoformat(match[1])
         except ValueError:
             continue
-        if day < limit:
+        if day < limit and _owned(path):
             path.unlink(missing_ok=True)
 
 
@@ -48,11 +59,44 @@ def _put(base: Path, day: dt.date, text: str) -> None:
     path = path_of(base, day)
     if path.is_symlink():
         raise ValueError("レポートにリンクは使えません")
-    # 一致の確認だけ。本文は処理の入力にしない。
     data = text.encode("utf-8")
-    if not (path.is_file() and path.read_bytes() == data):
-        posts._atomic_write(path, data)
-    prune(base, day)
+    header = MARKER + f"<!-- {hashlib.sha256(data).hexdigest()} -->\n".encode()
+    if path.exists():
+        if not _owned(path):
+            return
+        if text != RETRACTED:
+            with path.open("rb", buffering=0) as stream:
+                if stream.read(len(header)) == header:
+                    return
+    posts._atomic_write(path, header + data)
+
+
+def reconcile(base: Path, state: dict, scanned: dict, today: dt.date, reveal: bool) -> None:
+    """過去分の撤回は台帳と所有印だけで判断する。"""
+    reports = state.setdefault("daily_reports", {})
+    for key, row in list(reports.items()):
+        day = dt.date.fromisoformat(key)
+        if day == today:
+            continue
+        restricted = (row["reveal"] and not reveal) or any(
+            identity not in scanned or scanned[identity].get("deleted")
+            or (visibility == "public" and scanned[identity].get("visibility") != "public")
+            for identity, visibility in row["samples"].items()
+        )
+        try:
+            if restricted:
+                if _owned(path_of(base, day)):
+                    _put(base, day, RETRACTED)
+                del reports[key]
+            elif day < today - dt.timedelta(days=KEEP_DAYS):
+                del reports[key]
+        except (OSError, ValueError):
+            # 他の日の撤回と既存ノートの操作取り込みを続け、次回再試行する。
+            print("vault: 過去のレポートを取り下げられません", file=sys.stderr)
+    try:
+        prune(base, today)
+    except OSError:
+        print("vault: 古いレポートを削除できません", file=sys.stderr)
 
 
 def failed(base: Path, now: dt.datetime) -> None:
@@ -62,7 +106,7 @@ def failed(base: Path, now: dt.datetime) -> None:
         pass
 
 
-def _reveal_private(hub: Path) -> bool:
+def reveal_private(hub: Path) -> bool:
     try:
         today = event_switch.read_config(hub).get("today_pilot")
     except (OSError, ValueError):
@@ -83,8 +127,7 @@ def _sample_line(base: Path, item: dict, reason: str) -> str:
     return f"- 取得元 {origin} ・ 時刻 {_when(item)} ・ 理由 {reason} ・ 元リンク {event_list.source_link(base, item)}"
 
 
-def render(hub: Path, base: Path, state: dict, scanned: dict, population, now: dt.datetime) -> str:
-    reveal = _reveal_private(hub)
+def render(base: Path, state: dict, scanned: dict, population, now: dt.datetime, reveal: bool) -> str:
     counts, reasons = Counter(), Counter()
     excluded = []
     for identity, _, outcome, reason in population:
@@ -94,10 +137,10 @@ def render(hub: Path, base: Path, state: dict, scanned: dict, population, now: d
         counts[outcome] += 1
         if reason:
             reasons[reason] += 1
-        if outcome == "対象外":
+        if outcome == "対象外" and not item.get("deleted"):
             excluded.append((identity, reason))
     total = sum(counts[name] for name in BUCKETS)
-    lines = [f"受信総数 {total}件 ＝ " + " ／ ".join(f"{name} {counts[name]}件" for name in BUCKETS)]
+    lines = [f"この時点の累計　受信総数 {total}件 ＝ " + " ／ ".join(f"{name} {counts[name]}件" for name in BUCKETS)]
     # 台帳の last_received は公開・非共有を分けない。制限時は出さない。
     if reveal:
         received = event_list.parse_time(state.get("last_received", ""))
@@ -116,14 +159,13 @@ def render(hub: Path, base: Path, state: dict, scanned: dict, population, now: d
     if samples:
         lines += ["", "対象外の標本"]
         lines += [_sample_line(base, item, reason) for _, _, reason, item in samples]
+    state["daily_reports"][day] = {
+        "reveal": reveal, "samples": {identity: item.get("visibility") for _, identity, _, item in samples}}
     return "\n".join(lines) + "\n"
 
 
-def write(hub: Path, base: Path, state: dict, scanned: dict, population, now: dt.datetime) -> None:
+def write(base: Path, now: dt.datetime, text: str) -> None:
     try:
-        if state.get("sync_ok") is True:
-            _put(base, now.astimezone().date(), render(hub, base, state, scanned, population, now))
-        else:
-            failed(base, now)
-    except (OSError, ValueError, TypeError, KeyError):
+        _put(base, now.astimezone().date(), text)
+    except (OSError, ValueError):
         failed(base, now)

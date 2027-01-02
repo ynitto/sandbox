@@ -186,7 +186,7 @@ def render(service, requests=None, *, note=None):
         text += ["## 集約の警告", "", *warnings, "", "対処の提案は `goalie system doctor --dir <ハブ> --posts` で確認できます。", ""]
     # 派生物の出典確認は期限超過・連続失敗・保留のときだけ 1 行（件数だけ。正常な分割処理の途中は出さない）。
     import derivatives
-    alert = [] if restricted else derivatives.today_lines(service.hub)
+    alert = derivatives.today_lines(service.hub, restricted=restricted)
     if alert:
         text += [*alert, ""]
     try:   # 集約マークダウンのまとめの進み具合（件数と時刻だけ）

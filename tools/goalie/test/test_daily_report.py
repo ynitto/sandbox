@@ -44,7 +44,7 @@ class DailyReportTests(unittest.TestCase):
         total = sum(state["source_counts"].values())
         import posts
         self.assertEqual(total, len(posts.scan(case.ws)))
-        self.assertIn(f"受信総数 {total}件", first)
+        self.assertIn(f"この時点の累計　受信総数 {total}件", first)
         for name in daily_report.BUCKETS:
             self.assertIn(f"{name} {state['source_counts'].get(name, 0)}件", first)
         self.assertEqual(sum(state["source_counts"].get(name, 0) for name in daily_report.BUCKETS), total)
@@ -71,7 +71,7 @@ class DailyReportTests(unittest.TestCase):
         old = folder / "2026-09-19.md"
         keep = folder / "2026-09-20.md"
         other = folder / "notes.md"
-        old.write_text("古い", encoding="utf-8")
+        old.write_bytes(daily_report.MARKER + b"old")
         keep.write_text("残す", encoding="utf-8")
         other.write_text("対象外ファイル", encoding="utf-8")
         case.sync(cards.NOW + dt.timedelta(minutes=6))
@@ -136,7 +136,7 @@ class DailyReportTests(unittest.TestCase):
         path = case.base / "reports" / "2026-12-19.md"
         self.assertTrue(path.is_file())
         old = case.base / "reports" / "2026-09-19.md"
-        old.write_text("古い", encoding="utf-8")
+        old.write_bytes(daily_report.MARKER + b"old")
         stamp = path.stat().st_mtime_ns - 2_000_000_000
         os.utime(path, ns=(stamp, stamp))
         before = path.stat().st_mtime_ns
@@ -165,3 +165,57 @@ class DailyReportTests(unittest.TestCase):
         self.assertIn("同期に失敗しました", text)
         self.assertNotIn("受信総数", text)
         self.assertIs(event_list.load(case.ws)["sync_ok"], False)
+
+    def test_unmarked_files_survive_write_failure_and_prune(self):
+        case = self.scene()
+        paths = [case.base / "reports" / name for name in ("2026-09-19.md", "2026-12-19.md")]
+        for path in paths:
+            path.write_bytes(b"personal")
+        case.sync()
+        daily_report.failed(case.base, cards.NOW)
+        for path in paths:
+            self.assertEqual(path.read_bytes(), b"personal")
+
+    def test_retract_past_sample_on_private_or_deleted(self):
+        for attrs in ({"visibility": "private"}, {"deleted": True}):
+            with self.subTest(attrs):
+                case = self.scene()
+                case.post("skip", "s", "了解です", posted=case.at(-12))
+                case.sync(cards.NOW + dt.timedelta(minutes=2))
+                case.judge({"skip": (None, 1)}, minute=3)
+                identity = next(i["identity"] for i in posts.scan(case.ws) if i["title"] == "skip")
+                row = event_list.load(case.ws)["daily_reports"]["2026-12-19"]
+                self.assertEqual(row["samples"][identity], "public")
+                case.post("skip", "s", "了解です", posted=case.at(-12), **attrs)
+                case.sync(cards.NOW + dt.timedelta(days=1))
+                self.assertTrue(self.report(case).endswith(daily_report.RETRACTED))
+                self.assertNotIn("受信総数", self.report(case))
+
+    def test_vault_change_and_stopped_triage(self):
+        case = self.scene()
+        case.set_private_vault(True)
+        case.sync()
+        self.assertIn("最終受信", self.report(case))
+        tomorrow = cards.NOW + dt.timedelta(days=1)
+        case.sync(tomorrow)
+        case.set_private_vault(False)
+        config = case.ws / fixtures.CONFIG
+        ob = event_list.ob
+        ob.save(config, {**ob.read(config), "event_triage": {"enabled": False}})
+        case.sync(tomorrow)
+        self.assertTrue(self.report(case).endswith(daily_report.RETRACTED))
+        self.assertTrue(self.report(case, tomorrow.date()).endswith(daily_report.STOPPED))
+
+    def test_last_save_failure_does_not_publish_success(self):
+        case = self.scene()
+        save = event_list.ob.save
+
+        def fail_success(path, data):
+            if data.get("sync_ok") is True:
+                raise OSError("保存失敗")
+            save(path, data)
+
+        with mock.patch.object(event_list.ob, "save", side_effect=fail_success):
+            case.sync()
+        self.assertTrue(self.report(case).endswith(daily_report.FAILED))
+        self.assertFalse(event_list.load(case.ws)["sync_ok"])

@@ -211,6 +211,11 @@ class RemovalTests(unittest.TestCase):
                 mock.patch("knowledge_pages.today_lines", return_value=[]) as pages, \
                 mock.patch("posts.warning_lines", return_value=["非共有 7 件"]):
             page = case.today()
+        for holds, failures in ((732, 0), (0, 732)):
+            with mock.patch("derivatives.summary", return_value={"holds": holds, "stop_failures": failures}):
+                warning = case.today()
+            self.assertIn("撤回に確認待ちがあります。goalie system doctor", warning)
+            self.assertNotIn("732 件", warning)
         self.assertIs(pages.call_args.kwargs["public_only"], True)
         self.assertNotIn("投稿 7 件", page)
         self.assertNotIn("非共有 7 件", page)

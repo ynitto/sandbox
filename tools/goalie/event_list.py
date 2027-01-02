@@ -1459,17 +1459,19 @@ def sync_internal(hub: Path, g, base: Path, config: dict, settle: int, now=None,
 
 
 def _sync_internal(hub: Path, g, base: Path, config: dict, settle: int, now, *, surfaces=False) -> None:
+    import daily_report
     stopped = event_switch.triage_stopped(event_switch.read_config(hub))
     state = load(hub)
     # 読み込み途中の例外やカード保存失敗でも前回の成功を使わない。
     state["sync_ok"] = False
     ob.save(layout.at(hub, STATE), state)
     options = settings()
+    reveal = daily_report.reveal_private(hub)
     places = post_store.read_roots(hub)
     if places is None:
         print("vault: 投稿の取り込みには集約マークダウンの置き場所（goalie.json の posts.public・posts.private）が必要です",
               file=sys.stderr)
-        import daily_report
+        daily_report.reconcile(base, state, {}, now.astimezone().date(), reveal)
         daily_report.failed(base, now)
         return
     roots = post_store.all_roots(places)
@@ -1477,6 +1479,7 @@ def _sync_internal(hub: Path, g, base: Path, config: dict, settle: int, now, *, 
     found_items, warnings = post_store.load(hub)
     post_store.report_warnings(warnings, "vault")
     scanned = {item["identity"]: item for item in found_items}
+    daily_report.reconcile(base, state, scanned, now.astimezone().date(), reveal)
     changed_sources = [key for key, row in scanned.items()
                        if state["items"].get(key, {}).get("hash") != row["content_hash"]]
     if not stopped:
@@ -1620,6 +1623,7 @@ def _sync_internal(hub: Path, g, base: Path, config: dict, settle: int, now, *, 
                 logs.setdefault(event_id, []).append(line)
 
     if stopped:
+        daily_report.write(base, now, daily_report.STOPPED)
         ob.save(layout.at(hub, STATE), state)
         ob.save(layout.at(hub, RECURRENCE), {"version": 1, "entries": recurrence})
         return
@@ -1861,12 +1865,13 @@ def _sync_internal(hub: Path, g, base: Path, config: dict, settle: int, now, *, 
             path.unlink(missing_ok=True)
         if surfaces:
             write_stats_note(hub, g, base, now)
+        text = daily_report.render(base, state, scanned, population, now, reveal)
         state["sync_ok"] = True
         ob.save(layout.at(hub, STATE), state)
     except (OSError, ValueError) as exc:
+        state["sync_ok"] = False
         print(f"vault: カードの控えを書けません: {exc}", file=sys.stderr)
-    import daily_report
-    daily_report.write(hub, base, state, scanned, population, now)
+    daily_report.write(base, now, text if state["sync_ok"] else daily_report.FAILED)
 
 
 def prune(state: dict, now: dt.datetime) -> None:

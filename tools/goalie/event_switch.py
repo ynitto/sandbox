@@ -75,7 +75,7 @@ def retired_notice(hub: Path) -> str:
         return ""
     notice = "obsidian.json の events は廃止済みの設定です。無視します（削除はしません）。"
     old = data["events"]
-    if (old is False or isinstance(old, dict) and old.get("events") is False) and effective(hub)["triage"]:
+    if (old is False or isinstance(old, dict) and any(old.get(k) is False for k in ("events", "intake"))) and effective(hub)["triage"]:
         notice += " Copilot への振り分け依頼が再開します。止めるには goalie.json の event_triage.enabled を false にしてください。"
     return notice
 

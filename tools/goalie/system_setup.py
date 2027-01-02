@@ -1489,7 +1489,7 @@ FIELDS = {
     "posts_copilot": ("非共有をCopilotに渡す", "未設定は渡しません。渡すと非共有の投稿も要約・提案・ナレッジの対象です。"),
     "retention": ("古い記録の片付け", "未設定は消しません。有効にするときは対象の件数と最古日を確認します。"),
     "post_proposals": ("投稿を自動で提案にする",
-                       "する・しないのどちらでも、振り分けと今日のカードは使います。指定がなければ既定ONです。"),
+                       "する・しないのどちらでも、振り分けと今日のカードは使います。前回の選択や収集の停止指定がなければ既定ONです。"),
     "digest": ("ナレッジのまとめ", "既定は振り分けに追随します。止めると Wiki にまとめを追加しません。"),
     "today": ("今日のページ", "既定は表示のみです。止めると表示の更新と候補の配信が止まります。"),
     "today_vault": ("今日のノートを見る範囲",
@@ -1851,14 +1851,22 @@ class Wizard:
         return [str(self.root)]
 
     def proposals_mode(self) -> str:
-        """投稿を自動で提案にするか（on / off）。画面での変更、渡された値、前回の選択の順。どれもなければ既定ON。
-
-        以前の「出来事一覧」の設定・記録や今の harvest の値からは推測しない。"""
+        """画面・引数・保存した選択がなければ収集の停止指定を尊重する。"""
         for source, value in (("変更", self.picked_proposals), ("指定", self.args.post_proposals),
                               ("前回", self.settings.get("post_proposals"))):
             if isinstance(value, str) and value in PROPOSAL_MODES:
                 self.sources["post_proposals"] = source
                 return value
+        try:
+            policy = read_object(self.hub / "policy.json", {})
+            migrate_posts(policy)
+            self.posts_collector_enabled(policy)
+            posts = policy.get("discovery", {}).get("collectors", {}).get("posts", {})
+            if posts.get("harvest") is False and self.settings.get("events") != "on":
+                self.sources["post_proposals"] = "停止指定"
+                return "off"
+        except (OSError, ValueError, RecursionError):
+            pass  # 設定の反映時に読み取りエラーを報告する
         self.sources["post_proposals"] = "既定ON"
         return "on"
 
@@ -2011,7 +2019,9 @@ class Wizard:
     def route_line(self, routes: dict | None) -> str:
         message = routes["message"] if routes else "投稿が提案になる経路: 設定を確認できません（未確認）"
         if self.sources["post_proposals"] == "既定ON":
-            return "投稿の自動提案は既定ONです。旧「出来事一覧」の選択とは無関係です。" + message
+            return "投稿の自動提案は既定ONです。" + message
+        if self.sources["post_proposals"] == "停止指定":
+            return "投稿の自動提案は harvest: false のためOFFを維持します。" + message
         return message
 
     def feature_rows(self) -> dict[str, str]:
@@ -2739,6 +2749,9 @@ class Wizard:
                     data = read_object(policy)
                     migrate_posts(data)
                     self.runner.write_export_json(policy, self.policy_with_choice(data) if chosen else data)
+            if chosen and not missing:
+                # 旧一覧が書いた false と、移行後の手編集を区別する。
+                self.settings.pop("events", None)
             return "要確認" if tracked or overlap else ("未設定" if missing else None)
 
         value = json.dumps({"public": [str(p) for p in public], "private": [str(p) for p in private]}, ensure_ascii=False)
@@ -2766,8 +2779,18 @@ class Wizard:
         data = json.loads(json.dumps(data))
         self.posts_collector_enabled(data)
         discovery = data.setdefault("discovery", {})
+        collectors = discovery.setdefault("collectors", {})
+        if "enabled" not in discovery and self.post_proposals == "off":
+            import discovery as sources
+            # 承認後の出典照合には discovery が必要。休止中の他の収集元は起動しない。
+            for name in sources.COLLECTOR_NAMES:
+                if name == "posts":
+                    continue
+                source = collectors.get(name, {})
+                if isinstance(source, dict) and source.get("enabled", name in sources.DEFAULT_ENABLED) is True:
+                    collectors.setdefault(name, {})["enabled"] = False
         discovery.setdefault("enabled", True)
-        collector = discovery.setdefault("collectors", {}).setdefault("posts", {})
+        collector = collectors.setdefault("posts", {})
         collector.setdefault("enabled", True)
         collector["harvest"] = self.post_proposals == "on"
         return data
@@ -2783,7 +2806,10 @@ class Wizard:
             if a is not b:
                 self.note(f"{path} の {name} を {json.dumps(b)} にします。")
         if old[0] is not True and new[0] is True:
-            self.note("discovery.enabled を true にすると、無効にしていない既定の収集元（goalie・plans・skill_feedback）も動きます。")
+            if self.post_proposals == "off":
+                self.note("カードの出典照合のため discovery を有効にし、投稿以外の収集元は無効にします。")
+            else:
+                self.note("discovery.enabled を true にすると、無効にしていない既定の収集元（goalie・plans・skill_feedback）も動きます。")
         if new[0] is False or new[1] is False:
             self.note("収集は設定で止めてあるため、停止したままにします。投稿は提案になりません"
                       "（再開は policy.json の discovery.enabled と discovery.collectors.posts.enabled を true にします）。", alert=True)
@@ -3225,7 +3251,7 @@ class Wizard:
                       "候補収集（harvest）は、設定にあれば 6 時・13 時・20 時に動きます"
                       "（猶予 6 時間以内に PC が起きていれば枠ごとに 1 回）。")
         elif self.make_workspace:
-            self.note("ハブをワークスペースにした後、提案の同期を動かします。投稿の候補収集（harvest）は既定ONです。")
+            self.note("ハブをワークスペースにした後、提案の同期を動かします。")
         else:
             self.note("ハブをワークスペースにできないため、提案の同期と harvest は動かしません。")
         self.note(f"goalie の設定 {settings}（同期フォルダ・成果物・印付け・harvest・番の規則）。")
@@ -4109,7 +4135,7 @@ class Wizard:
         routes = self.planned_routes() if self.read_only else event_switch.routes_of(self.hub)
         # 既定ONは本人が選んだ値ではないので、経路があっても結果の画面に出す。
         self.note(self.route_line(routes), alert=self.confirming and (
-            self.sources["post_proposals"] == "既定ON" or not (routes and routes["routes"])))
+            self.sources["post_proposals"] in ("既定ON", "停止指定") or not (routes and routes["routes"])))
         if retired := event_switch.retired_notice(self.hub):
             self.note(retired, alert=self.confirming)
         remaining = "".join(f"{number}. {item}\n" for number, item in enumerate(self.remaining, 1))

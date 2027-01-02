@@ -1422,11 +1422,15 @@ def doctor_lines(hub: Path, now: dt.datetime | None = None) -> list[str]:
             f"{failed} / 連続失敗 {s['consecutive_failures']} 回"]
 
 
-def today_lines(hub: Path, now: dt.datetime | None = None) -> list[str]:
+def today_lines(hub: Path, now: dt.datetime | None = None, *, restricted=False) -> list[str]:
     """Today に出す行。期限超過・連続失敗 3 回以上・保留 1 件以上のときだけ、1 行にまとめて件数だけ。"""
     try:
         s = summary(hub, now)
     except (OSError, ValueError, layout.Migrating):
+        return []
+    if restricted:
+        if s["holds"] or s["stop_failures"]:
+            return ["- 出典の撤回に確認待ちがあります。goalie system doctor で確認してください。"]
         return []
     parts = []
     if s["stop_failures"]:

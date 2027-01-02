@@ -2035,7 +2035,9 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(json.loads(policy.read_text(encoding="utf-8")),
                          {**before, "tools": {"allow": ["create_session"], "mode": "assist"},
                           "discovery": {**before.get("discovery", {}), "enabled": True,
-                                        "collectors": {"posts": {"enabled": True, "harvest": False}}}})
+                                        "collectors": {"posts": {"enabled": True, "harvest": False},
+                                                       "goalie": {"enabled": False}, "plans": {"enabled": False},
+                                                       "skill_feedback": {"enabled": False}}}})
 
     def test_posts_mark_and_collector_are_configured(self):
         self.install_files("--root-dir", self.root)
@@ -2301,7 +2303,7 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual({x.path for x in issues}, {policy})
         self.assertFalse(any(x.selectable for x in issues))
         for _ in range(2):
-            self.invoke(*options)
+            self.assertIn("振り分け依頼が再開", self.invoke(*options))
             collectors = system_setup.read_object(policy)["discovery"]["collectors"]
             self.assertEqual(collectors, {"posts": {"enabled": False, "harvest": True}})
             self.assertEqual(system_setup.read_object(obsidian)["events"], retired)   # 廃止した設定は移しも消しもしない
@@ -2379,25 +2381,46 @@ class SetupWizardTests(unittest.TestCase):
         config.setdefault("posts", {})["allow_private_copilot"] = False
         config["today_pilot"].update(private_vault=False, copilot_dispatch=False)
         path.write_text(json.dumps(config), encoding="utf-8")
-        for old in ("off", "on"):
+        for old in (None, "off", "on", None):
             state = system_setup.read_object(self.state)
             self.assertNotIn("post_proposals", state["settings"])
-            state["settings"]["events"] = old
+            if old:
+                state["settings"]["events"] = old
+            else:
+                self.assertNotIn("events", state["settings"])
             self.state.write_text(json.dumps(state), encoding="utf-8")
             data = system_setup.read_object(policy)
             data["discovery"]["collectors"]["posts"].update(harvest=False, allow_private=False)
             policy.write_text(json.dumps(data), encoding="utf-8")
             _, screen, _ = self.converse([""], *options)
-            self.assertIn("既定ON", screen)
-            self.assertIn("旧「出来事一覧」の選択とは無関係", screen)
-            self.assertIn("  ! 投稿の自動提案は既定ONです", screen)   # 確認画面だけでなく結果にも出す
-            self.assertEqual(self.proposal_files()[0], {"enabled": True, "harvest": True, "allow_private": False})
+            expected = old == "on"
+            label = "既定ONです" if expected else " harvest: false のためOFFを維持します"
+            self.assertIn("  ! 投稿の自動提案は" + label, screen)
+            self.assertIn("  投稿の自動提案は" + label, screen)
+            self.assertEqual(self.proposal_files()[0], {"enabled": True, "harvest": expected, "allow_private": False})
             saved = system_setup.read_object(path)
             self.assertIs(saved["posts"]["allow_private_copilot"], False)
             self.assertEqual(saved["today_pilot"], config["today_pilot"])
         self.invoke("--yes", "--post-proposals", "off", *options)
         self.invoke("--yes", *options)
         self.assertIs(self.proposal_files()[0]["harvest"], False)
+
+    def test_off_limits_new_discovery_to_post_verification(self):
+        import discovery
+
+        wizard = self.make_wizard("--root-dir", self.root, "--hub", self.hub, "--post-proposals", "off")
+        wizard.post_proposals = "off"
+        other = {"enabled": True, "paths": ["notes"]}
+        policy = {"discovery": {"collectors": {"knowledge": other}}}
+        planned = wizard.policy_with_choice(policy)
+        parsed = discovery.parse_policy(planned, self.hub)
+        self.assertTrue(parsed["enabled"])
+        self.assertEqual([k for k, v in parsed["collectors"].items() if v["enabled"]], ["posts"])
+        self.assertFalse(parsed["collectors"]["posts"]["harvest"])
+        self.assertEqual(planned["discovery"]["collectors"]["knowledge"]["paths"], ["notes"])
+        policy["discovery"]["enabled"] = True
+        self.assertEqual(wizard.policy_with_choice(policy)["discovery"]["collectors"]["knowledge"], other)
+        self.assertTrue(other["enabled"])
 
     def test_choice_never_resumes_an_explicit_stop(self):
         policy = self.make_workspace_hub()
@@ -2466,7 +2489,9 @@ class SetupWizardTests(unittest.TestCase):
         self.assertEqual(json.loads((self.hub / "policy.json").read_text(encoding="utf-8")),
                          {"custom": 1, "tools": {"allow": ["create_session"], "mode": "assist"},
                           "discovery": {"enabled": True,
-                                        "collectors": {"posts": {"enabled": True, "harvest": False}}}})
+                                        "collectors": {"posts": {"enabled": True, "harvest": False},
+                                                       "goalie": {"enabled": False}, "plans": {"enabled": False},
+                                                       "skill_feedback": {"enabled": False}}}})
         config = json.loads((self.hub / system_setup.GOALIE_CONFIG).read_text(encoding="utf-8"))
         self.assertEqual(config["harvest"], {})
         self.assertFalse(self.harvest.exists())
