@@ -468,10 +468,10 @@ def today_label(mode: str, block) -> str:
 
 
 def today_vault_label(block) -> str:
-    """確認画面の「今日のノートを見る範囲」。未設定は本人だけとして扱い、true・未設定以外は伏せる。"""
+    """確認画面の「今日のノートを見る範囲」。明示的な true のときだけ非共有の詳細を表示する。"""
     if not isinstance(block, dict):
         return "未設定（「今日」の設定がありません）"
-    value = block.get("private_vault", True)
+    value = block.get("private_vault")
     return "本人だけ（非共有の問いも表示）" if value is True else "共有または不明（非共有の詳細は伏せる）"
 
 
@@ -1609,7 +1609,7 @@ class Wizard:
 
     def pick_today_vault(self) -> None:
         print("「今日」ノートのある Vault は、あなた本人だけが見るものですか？")
-        print("共有している、または分からない場合は 0 を選ぶと、非共有の問いなどを伏せます（未設定なら表示します）。")
+        print("共有している、または分からない場合は 0 を選ぶと、非共有の問いなどを伏せます（未設定でも伏せます）。")
         answer = input("（1: 本人だけ、0: 共有している・分からない、Enter: 変更しない） > ").strip()
         if answer in ("1", "0"):
             self.picked_private_vault = answer == "1"

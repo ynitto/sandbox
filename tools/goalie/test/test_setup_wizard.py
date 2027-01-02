@@ -845,7 +845,12 @@ class SetupWizardTests(unittest.TestCase):
         code, screen, _ = self.converse([""], *options)
         self.assertEqual(code, 0)
         self.assertNotIn("private_vault", self.today_config()[1])
-        self.assertIn("本人だけ（非共有の問いも表示）", screen)
+        self.assertIn("共有または不明（非共有の詳細は伏せる）", screen)
+        for flag in ("--check", "--yes"):
+            with self.subTest(flag=flag):
+                result = self.run_wizard(flag)
+                self.assertEqual(result.returncode, 0)
+                self.assertNotIn("private_vault", self.today_config()[1])
         code, screen, _ = self.converse(edit("today_vault", "") + [""], *options)
         self.assertEqual(code, 0)
         self.assertNotIn("private_vault", self.today_config()[1])
