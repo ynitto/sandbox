@@ -82,3 +82,38 @@ def effective(hub: Path, config: dict | None = None) -> dict:
         except (ValueError, layout.Migrating):
             return {"events": events_on(hub), "triage": False, "digest": False}
     return effective_from(events_on(hub), config)
+
+
+def proposal_routes(config, policy, events):
+    """移行診断専用。既定値による harvest 実行を本人の明示選択に数えない。"""
+    today = config.get("today_pilot", {})
+    present = today.get("enabled") is True and today.get("private_hub") is True
+    dispatch = present and today.get("copilot_dispatch") is True
+    discovery = policy.get("discovery", {})
+    posts = discovery.get("collectors", {}).get("posts", {})
+    old = discovery.get("collectors", {}).get("info_intake", {})
+    available = (discovery.get("enabled") is True and posts.get("enabled") is True
+                 and old.get("enabled", True) is True)
+    evaluate = (available and isinstance(config.get("harvest"), dict) and posts.get("harvest") is True
+                and old.get("harvest", True) is True)
+    routes = []
+    if evaluate:
+        routes.append("harvest")
+    if dispatch and today.get("prepare_candidates") is True:
+        routes.append("今日の候補")
+    if events and available:
+        routes.append("出来事チェック")
+    message = "投稿の提案化経路（設定上）: " + ("・".join(routes) or "明示された経路なし")
+    if not evaluate:
+        message += "（harvest は明示停止）" if posts.get("harvest") is False else "（harvest の有効設定を未確認）"
+    if not present:
+        message += "（今日の提示先なし）"
+    return dict(evaluate=evaluate, present=present, dispatch=dispatch, routes=routes, message=message)
+
+
+def route_message(hub):
+    import goalie
+    try:
+        return proposal_routes(read_config(hub), goalie.load_policy(hub), events_on(hub))["message"]
+    except (OSError, ValueError, AttributeError, layout.Migrating, SystemExit):
+        return "投稿の提案化経路: 設定を確認できません"

@@ -16,6 +16,7 @@ import sys
 from urllib.parse import urlsplit
 
 import event_cards
+import event_switch
 import posts
 import today_candidates as candidates
 from today_common import MAX_BYTES, bounded_text, fresh_timestamp, reject_link
@@ -85,6 +86,27 @@ def show_limit(service):
     return value
 
 
+def source_status(hub, private_vault):
+    import event_list
+
+    # 全出典の合計・最終受信の変化も非共有の存在を示す。制限時は台帳自体を読まない。
+    labels = ("未処理", "判定不能", "失敗・期限切れ", "対象外")
+    if private_vault is not True:
+        return ["最終受信・" + "・".join(labels) + " は非表示", "この画面には非共有の判断は出ません"]
+    try:
+        state = event_list.load(hub) if event_switch.events_on(hub) else {}
+        counts = state.get("source_counts")
+        received = event_list.parse_time(state.get("last_received", ""))
+        if isinstance(counts, dict) and all(type(n) is int and n >= 0 for n in counts.values()):
+            last = received.strftime("%Y-%m-%d %H:%M") if received else "不明"
+            line = "最終受信（同期で検出） " + last + " ・ " + " ・ ".join(
+                f"{label} {counts.get(label, 0)}件" for label in labels)
+            return [line + ("（収集・判定に警告あり）" if state.get("scan_warning") else "")]
+    except (OSError, ValueError, TypeError, AttributeError, layout.Migrating):
+        pass
+    return ["最終受信・" + "・".join(labels) + " は未確認（同期停止中または記録なし）"]
+
+
 def render(service, requests=None, *, note=None):
     shown = show_limit(service)
     cat = service._catalog()
@@ -101,6 +123,9 @@ def render(service, requests=None, *, note=None):
     inactive = sum(jobs.get((r["candidate_id"], r["version"])) not in TERMINAL for r in rows)
     ready = sum(jobs.get((r["candidate_id"], r["version"])) not in TERMINAL for r in verified)
     text = [MARKER, "# 今日", ""]
+    text += source_status(service.hub, service.cfg.get("private_vault") if note else False)
+    text += [event_switch.route_message(service.hub),
+             "この件を頼むには、依頼ノートか Teams に元投稿のリンクを貼ってください。", ""]
     if note and (results or offers or active):
         text += [f"結果 {len(results)}件 ・ 依頼できる案 {len(offers)}件 ・ 進行中 {len(active)}件", ""]
     try:   # 実行の確認待ちは件数だけ1行（題名・ID・ファイル名は共有側に出さない）
