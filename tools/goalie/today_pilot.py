@@ -865,8 +865,8 @@ class Pilot:
             return "failed", str(error)
         return parsed and (parsed[0], ENGINE_TRAILER.sub("", parsed[1]).strip())
 
-    def _candidate_due(self, ledger):
-        """Throttle new model requests, not the local UI or existing job exchange."""
+    def candidate_schedule(self, ledger):
+        """候補作成の台帳行と番を、枠を予約せずに返す。"""
         config = stages.read_config(self.hub)
         rules = config.get("schedule") or {}
         rule = rules.get("today_pilot") or {"every_min": 15}
@@ -878,7 +878,12 @@ class Pilot:
             old = stages.load(self.hub, stages.BATCH)["stages"].get("today_pilot", {})
             row = dict(old)
         now = self.now.astimezone()
-        due, slot, next_at, reason = stages.decide(rule, row, now, limits)
+        return row, stages.decide(rule, row, now, limits)
+
+    def _candidate_due(self, ledger):
+        """Throttle new model requests, not the local UI or existing job exchange."""
+        row, (due, slot, next_at, reason) = self.candidate_schedule(ledger)
+        now = self.now.astimezone()
         if not due:
             return False
         stamp = now.isoformat()

@@ -1076,8 +1076,8 @@ def events_e2e(root, cli, run, stage):
     require(events["相談"]["visibility"] == "private" and
             all(e["event"] != events["相談"]["id"] for e in pending["events"]),
             "渡さない設定なのに、非共有の投稿が振り分け依頼に入りました")
-    stage("ナレッジのまとめ (batch event_triage)")
-    # 振り分けと同じ回に、集約マークダウンから話題ごとのまとめを Wiki（既定 llm-wiki）に書く。
+    stage("ナレッジのまとめ (batch knowledge_digest)")
+    # まとめの段で、集約マークダウンから話題ごとのまとめを Wiki（既定 llm-wiki）に書く。
     wiki = vault / "llm-wiki"
     shared_notes = sorted((wiki / "digest").glob("*.md"))
     private_notes = sorted((wiki / "private/digest").glob("*.md"))
