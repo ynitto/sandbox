@@ -30,6 +30,7 @@ from pathlib import Path
 
 import event_cards
 import event_switch
+import internal_transport
 import layout
 
 import posts
@@ -345,17 +346,6 @@ def parse_answer(report: str, batch_id: str, ids: set[str], refs: dict | None = 
 
 # ---------------------------------------------------------------- 1 回の実行
 
-def _job_alive(box: Path, job_id: str) -> bool:
-    return any((box / state / f"{job_id}.md").exists() for state in ("pending", "running", "dispatched", "done"))
-
-
-def _result(box: Path, job_id: str):
-    path = box / "results" / f"{job_id}.md"
-    if not path.is_file() or path.is_symlink():
-        return None
-    return runner.parse_result(path.read_text(encoding="utf-8", errors="replace"))
-
-
 def _check(hub, event, snapshot):
     return posts.guard(hub, event["identities"], recorded=event["visibility"],
                         hashes=event["hashes"], snapshot=snapshot)
@@ -375,36 +365,20 @@ def collect(hub: Path, ledger: dict, now: dt.datetime) -> dict:
     pending = ledger.get("pending")
     if not pending:
         return {"state": "none"}
-    box = runner.box_of(hub)
-    if runner.posts_unsent(box, pending["job_id"]):
-        # 未送信なので失敗回数を増やさず、現在の投稿から作り直す。
-        ledger["pending"] = None
-        return {"state": "unsent", "batch_id": pending["batch_id"]}
-    if pending.get("sending"):
-        if _job_alive(box, pending["job_id"]) or (box / "results" / f"{pending['job_id']}.md").exists():
-            pending.pop("sending")
-        else:
-            ledger["pending"] = None
-            return {"state": "unsent", "batch_id": pending["batch_id"]}
-    parsed = _result(box, pending["job_id"])
-    if parsed is None:
-        job_id = pending["job_id"]
+
+    def overdue():
         submitted = _parse(pending["submitted_at"])
-        overdue = submitted is not None and now.timestamp() - submitted.timestamp() > PENDING_STALE
-        if overdue and (box / "pending" / f"{job_id}.md").is_file():
-            # 未送信のまま待った時間はモデルの失敗に数えない。再開中や退避失敗なら待つ。
-            import job_sweep
-            if job_sweep.withdraw_unsent(hub, box, job_id, LABEL):
-                ledger["pending"] = None
-                return {"state": "unsent", "batch_id": pending["batch_id"]}
-        elif not _job_alive(box, job_id):
-            _fail(hub, ledger, pending)
-            return {"state": "expired", "batch_id": pending["batch_id"]}
-        return {"state": "waiting", "batch_id": pending["batch_id"], "job_id": pending["job_id"]}
-    status, report = parsed
-    if status != "ok":
+        return submitted is not None and now.timestamp() - submitted.timestamp() > PENDING_STALE
+
+    state, report = internal_transport.collect(hub, pending, LABEL, overdue=overdue)
+    if state == "unsent":
+        ledger["pending"] = None
+        return {"state": state, "batch_id": pending["batch_id"]}
+    if state == "waiting":
+        return {"state": state, "batch_id": pending["batch_id"], "job_id": pending["job_id"]}
+    if state in ("expired", "failed"):
         _fail(hub, ledger, pending)
-        return {"state": "failed", "batch_id": pending["batch_id"]}
+        return {"state": state, "batch_id": pending["batch_id"]}
     try:
         answers = parse_answer(report, pending["batch_id"], {event["id"] for event in pending["events"]},
                                {event["id"]: event.get("refs", {}) for event in pending["events"]})
@@ -435,14 +409,12 @@ def submit(hub: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int,
     room = per_day - int(ledger["daily"].get(today, 0))
     if room <= 0:
         return {"state": "busy" if pending else "capped"}
-    items = None
-    if pending:
-        import job_sweep
-        items = job_sweep.replacement_inputs(hub, pending, LABEL)
-        if not items:
-            return {"state": "busy"}
-    events = candidates(hub, ledger, now, min(limit, room), items=items)
-    if pending and (not events or not job_sweep.withdraw_unsent(hub, runner.box_of(hub), pending["job_id"], LABEL)):
+
+    def select(items):
+        return candidates(hub, ledger, now, min(limit, room), items=items)
+
+    events = internal_transport.replacement(hub, pending, LABEL, select) if pending else select(None)
+    if pending and not events:
         return {"state": "busy"}
     if not events:
         return {"state": "empty"}
@@ -451,14 +423,16 @@ def submit(hub: Path, ledger: dict, now: dt.datetime, me: list[str], limit: int,
     prompt = build_prompt(batch_id, events, me, now.date(), secrets.token_hex(8))
     job_id = runner.new_job_id(LABEL)
     fields = ("id", "event", "pin", "input_digest", "visibility", "identities", "hashes", "refs")
-    ledger["pending"] = {"batch_id": batch_id, "job_id": job_id, "submitted_at": _stamp(now), "sending": True,
-                         "events": [{key: e[key] for key in fields} for e in events]}
-    save_ledger(hub, ledger)
-    hashes = {key: value for event in events
-              for key, value in {**event["context_hashes"], **event["hashes"]}.items()}
-    check = {"identities": list(hashes), "hashes": hashes, "visibility": posts.visibility(*events), "shared": False}
-    runner.submit(runner.box_of(hub), prompt, LABEL, stage=STAGE, job_id=job_id, intake_guard=check)
-    ledger["pending"].pop("sending")
+    pending = {"batch_id": batch_id, "job_id": job_id, "submitted_at": _stamp(now),
+               "events": [{key: e[key] for key in fields} for e in events]}
+
+    def intake_guard():
+        hashes = {key: value for event in events
+                  for key, value in {**event["context_hashes"], **event["hashes"]}.items()}
+        return {"identities": list(hashes), "hashes": hashes, "visibility": posts.visibility(*events), "shared": False}
+
+    internal_transport.submit(hub, ledger, pending, prompt, LABEL, STAGE,
+                              save_ledger=save_ledger, intake_guard=intake_guard)
     ledger["daily"][today] = int(ledger["daily"].get(today, 0)) + len(events)
     return {"state": "submitted", "batch_id": batch_id, "job_id": job_id, "events": len(events)}
 
