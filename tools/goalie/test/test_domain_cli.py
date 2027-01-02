@@ -62,7 +62,7 @@ class DomainCliTests(unittest.TestCase):
             for i, (example, place, expected) in enumerate(zip(examples, ["public", "private", "public"], [2, 1, 0])):
                 path = root / f"post-{i}.md"
                 path.write_text(example, encoding="utf-8")
-                reader = posts._FileReader({"teams": "public", "mail": "private"})
+                reader = posts._FileReader()
                 posts._read_file(path, root, place, reader)
                 self.assertFalse([op for op in reader.ops if op[0] == "warn"], reader.ops)
                 items = [op[2] for op in reader.ops if op[0] == "item"]

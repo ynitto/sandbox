@@ -58,7 +58,7 @@ class PostsNormalizeTest(unittest.TestCase):
         return code, screen.getvalue()
 
     def read_record(self):
-        reader = posts._FileReader({"teams": "public"})
+        reader = posts._FileReader()
         posts._read_file(self.path, self.root, "public", reader)
         return reader.record()
 
