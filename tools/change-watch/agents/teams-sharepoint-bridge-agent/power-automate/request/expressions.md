@@ -133,7 +133,7 @@ setProperty(
 string(outputs('RequestJson'))
 ~~~
 
-宛先を固定するときは、上のファイル コンテンツの式を次に差し替える。`TARGET_NAME` はエージェントの宛先表にある名前。
+宛先をフローで決めるときは、上のファイル コンテンツの式を次に差し替える。`TARGET_NAME` はエージェントの宛先表にある名前。ハブの Copilot に選ばせるときは `auto` を入れる。
 
 ~~~text
 string(setProperty(outputs('RequestJson'), 'target', 'TARGET_NAME'))

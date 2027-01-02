@@ -1,6 +1,6 @@
 # SharePoint の完了ファイルから Teams の親投稿に返信する
 
-固定マシン経路用。GitLab、Outlook、Graph 用の独自アプリは使いません。接続には Teams の対象チャンネルへの返信権限、SharePoint の元依頼・結果の読み取り、送信台帳の作成・更新権限が必要です。Teams 管理者が Workflows を許可していることを確認してください。[Microsoft Teams コネクタ](https://learn.microsoft.com/en-us/connectors/teams/)
+固定マシンの経路と、依頼 JSON の `target` で振り先を決めた経路（結果を GitLab に上げないもの）用。GitLab、Outlook、Graph 用の独自アプリは使いません。接続には Teams の対象チャンネルへの返信権限、SharePoint の元依頼・結果の読み取り、送信台帳の作成・更新権限が必要です。Teams 管理者が Workflows を許可していることを確認してください。[Microsoft Teams コネクタ](https://learn.microsoft.com/en-us/connectors/teams/)
 
 以下はフローの組み立て例です。テナントでの動作は未検証です。英字の名前をアクションの内部名に合わせ、テスト時は返信の直前で止めて実行履歴を確認してください。
 
@@ -9,7 +9,7 @@
 [依頼ファイル作成手順](../request/flow.md) と [作成式](../request/expressions.md) を使用します。Teams の **When a new channel message is added** は親投稿だけが対象です。対象チーム・チャンネルを固定し、投稿者は既定で運用者本人のユーザー ID と照合します。表示名や依頼 JSON の `author` では判定しません。`author` は表示用です。アプリからの投稿、送信者不明、投稿者 ID の欠落、空本文は終了し、依頼 JSON は作りません。許可する投稿者を本人以外へ広げるのは明示的な判断とし、既定にはしません。専用チャンネルを使い、無関係の投稿も届く場合は受付タグを必須にします。HTML からテキストに変換した本文は 20,000 字までです。
 
 - この例ではチャンネルごとに固有の短い英数字を割り当てます。開発用は `dev`。数字だけの MessageId は文字列のまま保持し、上限は 121 桁とします。RequestId の式を `concat('tm-dev-', outputs('MessageId'))` に変更します。複数の入口で同じ接頭辞を再利用しません。
-- SharePoint の専用ライブラリの `inbox` 直下に `<request_id>.json` を作成します。送信先を固定する場合の `target` には `teams_machines` のキーを入れます。原本は返信の照合に使うため上書きせず、再処理期間中は保持します。
+- SharePoint の専用ライブラリの `inbox` 直下に `<request_id>.json` を作成します。`target` には、固定マシンなら `teams_machines` のキー、それ以外は登録した振り先の名前か `auto` を入れます。原本は返信の照合に使うため上書きせず、再処理期間中は保持します。
 - 入口フローの接続だけに原本の書き込みを許可します。結果用の `outbox` は結果の転送元だけに書き込みを許可します。チャンネル参加者には JSON を直接編集させません。
 
 ## 2. 結果を受け取るフロー

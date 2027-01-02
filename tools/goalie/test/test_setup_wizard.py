@@ -845,7 +845,7 @@ class SetupWizardTests(unittest.TestCase):
         code, screen, _ = self.converse([""], *options)
         self.assertEqual(code, 0)
         self.assertNotIn("private_vault", self.today_config()[1])
-        self.assertIn("未設定（非共有の詳細は伏せる）", screen)
+        self.assertIn("本人だけ（非共有の問いも表示）", screen)
         code, screen, _ = self.converse(edit("today_vault", "") + [""], *options)
         self.assertEqual(code, 0)
         self.assertNotIn("private_vault", self.today_config()[1])

@@ -62,7 +62,7 @@ C:\work\ops      ← 宛先 ops
    - `description` は、規則で宛先が決まらない依頼をハブのセッションが選ぶときの材料。`keywords`・`channels` は
      [投稿の中身で宛先を振る](#投稿の中身で宛先を振る) を参照。`default` は、どれにも決まらないときの宛先名。
    - Dagu のワークフロー（`change-watch-teams-bridge.yaml`）の `--targets` を、このファイルのパスにする。
-   - `gitlab_project` も `mode` も無い宛先（Teams を通さずに振るために `goalie system targets add` で足したもの）は、Teams の振り分けには使わない。
+   - `gitlab_project` も `mode` も無い宛先（Teams を通さずに振るために `goalie system targets add` で足したもの）は、依頼 JSON の `target` があるときだけ使い、結果を受け箱に返す（`mode: result` と同じ）。
 5. ハブを用意する（[goalie](../../../goalie/README.md) の「ほかのフォルダのセッションに振る」）。
    1. ハブのフォルダと、各宛先のフォルダを、Copilot アプリでそれぞれ一度プロジェクトとして開く。
    2. ハブのフォルダに、Copilot アプリの自動実行を 1 つ作る。貼るプロンプトは次のコマンドが出す。ローカル Automation のカスタム CRON でまず 15 分間隔（`*/15 * * * *`）を試す。分単位の指定は実機未確認。通らなければ 1 時間間隔にし、下のコマンドに `--stay 50` を付ける。
@@ -113,7 +113,7 @@ schtasks /Create /TN "teams-bridge-fetcher" /TR "\"C:\Python\python.exe\" \"C:\s
 | 順 | 決め方 | 書くところ |
 |---|---|---|
 | 1 | 投稿の最初の行が `#名前` か `【名前】` で始まる | 投稿する人が書く。知らない名前なら無視して次へ |
-| 2 | 依頼 JSON の `target`（往路のフローで固定した宛先） | Power Automate |
+| 2 | 依頼 JSON の `target`。登録した宛先の名前か `auto`（ハブの Copilot が登録済みの宛先すべてから `description` で選ぶ） | Power Automate |
 | 3 | 投稿したチャンネルを受け持つ宛先が 1 つだけ | `targets.json` の宛先ごとの `channels`（チャンネル ID の並び） |
 | 4 | キーワードがいちばん多く当たった宛先が 1 つだけ | `targets.json` の宛先ごとの `keywords`（大文字小文字は区別しない） |
 | 5 | ハブのセッションに選ばせる（ハブがあるときだけ） | 宛先ごとの `description` |
@@ -157,7 +157,7 @@ schtasks /Create /TN "teams-bridge-fetcher" /TR "\"C:\Python\python.exe\" \"C:\s
 
 依頼は UTF-8 の JSON で、`request_id` とファイル名 `<request_id>.json` をそろえる。
 `team_id`、`channel_id`、`message_id`、`author`、`posted_at`（ISO 8601）、`text`（2 万文字まで）は必須。
-`target` は省略できる。返信先を引けるよう、Teams への返信が済むまで SharePoint の依頼ファイルを残す。
+`target`（登録した宛先の名前か `auto`）は省略できる。返信先を引けるよう、Teams への返信が済むまで SharePoint の依頼ファイルを残す。
 
 ## 失敗したとき
 

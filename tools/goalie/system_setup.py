@@ -468,13 +468,11 @@ def today_label(mode: str, block) -> str:
 
 
 def today_vault_label(block) -> str:
-    """確認画面の「今日のノートを見る範囲」。厳密な true 以外は伏せる側。"""
-    value = block.get("private_vault") if isinstance(block, dict) else None
-    if value is True:
-        return "本人だけ（非共有の問いも表示）"
-    if value is False:
-        return "共有または不明（非共有の詳細は伏せる）"
-    return "未設定（非共有の詳細は伏せる）"
+    """確認画面の「今日のノートを見る範囲」。未設定は本人だけとして扱い、true・未設定以外は伏せる。"""
+    if not isinstance(block, dict):
+        return "未設定（「今日」の設定がありません）"
+    value = block.get("private_vault", True)
+    return "本人だけ（非共有の問いも表示）" if value is True else "共有または不明（非共有の詳細は伏せる）"
 
 
 HARVEST_SCHEDULE = {"at": ["06:00", "13:00", "20:00"], "grace_hours": 6}
@@ -1611,7 +1609,7 @@ class Wizard:
 
     def pick_today_vault(self) -> None:
         print("「今日」ノートのある Vault は、あなた本人だけが見るものですか？")
-        print("共有している、または分からない場合は、非共有の問いなどを伏せたままにします。")
+        print("共有している、または分からない場合は 0 を選ぶと、非共有の問いなどを伏せます（未設定なら表示します）。")
         answer = input("（1: 本人だけ、0: 共有している・分からない、Enter: 変更しない） > ").strip()
         if answer in ("1", "0"):
             self.picked_private_vault = answer == "1"
@@ -2064,7 +2062,7 @@ class Wizard:
         self.note(f"探索ルート {', '.join(self.roots) or 'なし'}。自動振り先のモード {config.get('mode', 'result')}。")
         store = machine_store(config, self.statemachines)
         self.note(f"共通のステートマシン定義フォルダ {store}。")
-        self.note(f"Copilot は共通フォルダの親 {store.parent} でフォルダセッションを開き、作業対象を絶対パスで入力に渡します。")
+        self.note("振られたフォルダのセッションが、そのフォルダの .statemachine と共通フォルダから説明を見て選びます。")
         if self.read_only:
             self.note("targets.json の不足キーを補い、goalie system targets sync で振り先とマシン索引を更新します。")
 

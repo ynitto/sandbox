@@ -129,7 +129,7 @@ def _machine_route(config, request, hub):
 
 
 def _resolve_target(request, path, *, require_machines=False):
-    """宛先を決める。決まる順: 投稿の 1 行目の #名前・【名前】 → フローの target → チャンネル → キーワード
+    """宛先を決める。決まる順: 投稿の 1 行目の #名前・【名前】 → フローの target（auto ならハブの Copilot が選ぶ）→ チャンネル → キーワード
     → （ハブがあれば）ハブのセッションに選ばせる → 既定。返すのは {name, reason, target} か {auto, choices, default}。
 
     宛先表は goalie の振り先の表と同じファイル。gitlab_project・mode の無い宛先（Teams 以外から振るために
@@ -140,11 +140,18 @@ def _resolve_target(request, path, *, require_machines=False):
     targets = {n: t for n, t in config["targets"].items() if _for_teams(t)}
     hub = _hub_of(config, path)
     if "teams_machines" in config:
-        return _machine_route(config, request, hub)
-    if require_machines:
+        routes = config["teams_machines"]
+        # 固定表は、フローの target が無いか、固定表の名前のときに使う。
+        if "target" not in request or not isinstance(routes, dict) or not routes or request["target"] in routes:
+            return _machine_route(config, request, hub)
+    elif require_machines:
         raise ValueError("宛先表に teams_machines がありません")
     text = request.get("text") if isinstance(request.get("text"), str) else ""
     first = next((line for line in text.splitlines() if line.strip()), "")
+
+    if "target" in request:
+        # フローが振り先を決める依頼では、登録済みの振り先をすべて使える。mode が無ければ結果を受け箱に返す。
+        targets = {n: t if _for_teams(t) else {**t, "mode": "result"} for n, t in config["targets"].items()}
 
     def one(name, reason):
         return {"name": name, "reason": reason, "target": _check_target(targets.get(name)), "hub": hub}
@@ -154,7 +161,16 @@ def _resolve_target(request, path, *, require_machines=False):
         name = tag.group(1) or tag.group(2)
         return one(name, f"投稿で指定（{tag.group(0).strip()}）")
     if "target" in request:
-        return one(request["target"], "フローで指定")
+        if request["target"] != "auto":
+            return one(request["target"], "フローで指定")
+        if not hub:
+            raise ValueError("target の auto にはハブが必要です")
+        for name, target in targets.items():
+            try:
+                _check_target(target)
+            except ValueError as error:
+                raise ValueError(f"{name}: {error}") from None
+        return {"auto": True, "registered": True, "choices": targets, "hub": hub, "reason": "ハブの Copilot が選ぶ"}
     pool = list(targets)
     channel = request.get("channel_id")
     by_channel = [n for n in pool if isinstance(targets[n], dict) and channel in (targets[n].get("channels") or [])]
@@ -293,7 +309,7 @@ def _escape_marker(value):
 
 def _publish(request, target, name, reason):
     if target["mode"] == "result":
-        return "作業結果を受け箱に返してください。最後に finish の報告へ結果の要約を書いてください。\n"
+        return "作業結果を受け箱に返してください。最後の報告に、投稿への返信としてそのまま読める結果を 2,000 文字以内で書いてください。\n"
     project = target["gitlab_project"]
     if target["mode"] == "issue":
         publish = f"結果を自分で GitLab のプロジェクト `{project}` に issue として上げてください"
@@ -342,6 +358,10 @@ def _prompt(request, resolved):
 
 
 def _choices(request, resolved):
+    if resolved.get("registered"):   # 候補と既定は goalie がハブの登録から決める
+        return {"registered": True, "append": {
+            name: _publish(request, target, name, "ハブのセッションが選んだ")
+            for name, target in resolved["choices"].items()}}
     return {"default": resolved["default"], "choices": {
         name: {"dir": target["dir"], "description": str(target.get("description") or ""),
                "append": _publish(request, target, name, "ハブのセッションが選んだ")}
@@ -467,8 +487,11 @@ def _submit(args, request, target, ledger_path):
         "message_id": request["message_id"], "submitted_at": _now(), "dir": _box_dir(target), "job": job,
         "target": "auto" if target.get("auto") else target["name"], "reason": target["reason"],
     }
-    if target.get("machine"):
+    # GitLab に上げる宛先は通知メールから返信する。それ以外でフローが振り先を決めた依頼は、元の投稿に返す。
+    routed = "target" in request and (target.get("auto") or target["target"]["mode"] == "result")
+    if target.get("machine") or routed:
         ledger[request_id]["teams"] = {key: request[key] for key in ("team_id", "channel_id", "message_id")}
+    if target.get("machine"):
         ledger[request_id].update(machine=target["machine"], route=target["route"])
     _write_ledger(ledger_path, ledger)
     return _emit(status="submitted", request_id=request_id, job=job,

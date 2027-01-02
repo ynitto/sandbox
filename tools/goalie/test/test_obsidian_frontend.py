@@ -555,6 +555,39 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(sorted(p.stem for p in (self.box / "pending").glob("*.md")),
                          ["ob-fixed", "ob-kind", "ob-twin", "th-fixed-t1"])
 
+    def test_auto_target_is_chosen_by_hub_and_kept_for_the_thread(self):
+        self.install()
+        path = self.base / "threads" / "auto.md"
+        ob.create(path, dict(note_type="goalie-thread", thread_id="th-auto", submit_seq=1, target="auto"),
+                  "### 人 now\nREADME を直して")
+        self.sync()
+        name = "th-auto-t1"
+        meta = runner.job_meta(self.box, "pending", name)
+        self.assertEqual((meta["to"], list(meta["choices"])), ("auto", ["dev"]))
+        self.assertIn("自動選択", path.read_text(encoding="utf-8"))
+        (self.box / "pending" / f"{name}.md").rename(self.box / "running" / f"{name}.md")
+        self.assertEqual(runner.route(self.box, name, "dev", "説明に合う"), "")
+        self.assertEqual(runner.norm(runner.job_meta(self.box, "pending", name)["to"]), runner.norm(self.sources))
+        (self.box / "pending" / f"{name}.md").rename(self.box / "running" / f"{name}.md")
+        runner._write_result(self.box, name, "ok", "直しました")
+        self.sync()
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("直しました", text)
+        self.assertIn("（dev）", text)
+        path.write_text(text.rstrip() + "\n\n### 人 later\n続けて\n", encoding="utf-8")
+        ob.Note(path).update({"submit_seq": 2})
+        self.sync()
+        self.assertEqual(runner.norm(runner.job_meta(self.box, "pending", "th-auto-t2")["to"]), runner.norm(self.sources))
+
+    def test_auto_target_waits_when_it_cannot_be_chosen(self):
+        self.install()
+        path = self.base / "requests" / "auto.md"
+        ob.create(path, dict(note_type="goalie-request", request_id="ob-auto", submit=True, target="auto"),
+                  "## 依頼\nuse: wiki\n\n## 結果\n\n## 経過\n")
+        self.sync()
+        self.assertIn("振り先を登録名で指定", path.read_text(encoding="utf-8"))
+        self.assertFalse(list((self.box / "pending").glob("ob-auto*")))
+
     def test_without_targets_runs_in_hub(self):
         self.install()
         runner.save_targets(self.box, {"targets": {}})

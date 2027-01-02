@@ -3074,6 +3074,9 @@ def defaults_doctor_line(hub: Path) -> str:
     days = retention.get("days") if isinstance(retention.get("days"), int) else 90
     line = (f"既定の移行：非共有のCopilot渡しは{copilot}、{days}日削除は{prune}。"
             f"#1543後の実績：渡し={_passed_private(hub)}、共有化={_shared_by_kind(hub)}、削除={_deleted_records(hub)}")
+    today = data.get("today_pilot")
+    if not allow_private(block) and isinstance(today, dict) and today.get("enabled") is True:
+        line += "。非共有を渡さないため、「今日」に非共有の問い・おすすめは作られません"
     return ("警告 " + line) if unset else line
 
 

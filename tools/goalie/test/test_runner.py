@@ -717,9 +717,10 @@ class CliTest(unittest.TestCase):
                     routing, prompt = prompt.split("--- 渡す依頼 ---", 1)
                     self.assertNotIn("statemachine-use", routing)
                 for instruction in (
-                    "auto_routing.statemachines", "の machines で共通フォルダ",
+                    "auto_routing.statemachines", "の machines に説明の一覧",
                     "--context に JSON", "--inputs", "作業対象のフォルダは絶対パスで inputs",
-                    "auto_routing.statemachines の親（業務係ワークスペース）でフォルダセッションを開き",
+                    "名前で指定していれば、それを使います", "title と description を見て", "このフォルダの .statemachine",
+                    "別のセッションを開かず、このセッションで",
                     "不足している引数を報告して利用者に確認",
                     "statemachine-use の実行モード", "routing-index.json",
                     "qualified_name（マシン名）、入力、結果を報告に",

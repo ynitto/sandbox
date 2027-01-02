@@ -188,6 +188,44 @@ class RoutingTest(unittest.TestCase):
         self.config["teams_machines"] = {}
         rejected("#docs 確認")
 
+    def test_flow_target_overrides_machine_table(self):
+        self.use_hub_file()
+        self.config["teams_machines"] = {"audit": {"target": "app", "machine": "review", "team_id": "t",
+                                                    "channel_id": "ch-general"}}
+        self.write("資料を直して", target="scratch")
+        out = self.dry()
+        self.assertEqual(out["route"], {"target": "scratch", "reason": "フローで指定"})
+        self.assertNotIn("--machine", out["command"])
+        self.write("障害の資料を直して", target="auto")
+        self.assertEqual(self.dry()["route"]["choices"], ["app", "docs", "ops", "scratch"])
+        self.write("#docs 直して", target="auto")
+        self.assertEqual(self.route()[0], "docs")
+
+        self.write("資料を直して", target="auto")
+        code, out, err = call(bridge, "submit", "--path", str(self.path), "--targets", str(self.targets),
+                              "--ledger", str(self.ledger), "--jobs-py", str(JOBS_PY), "--python", sys.executable)
+        self.assertEqual(code, 0, err)
+        box, job_id = self.targets.parent, json.loads(out)["job"]
+        meta = jobs.job_meta(box, "pending", job_id)
+        self.assertEqual((meta["to"], meta["default"], meta["configured_route"]), ("auto", "app", True))
+        self.assertIn("g/app", meta["choices"]["app"]["append"])
+        self.assertEqual(json.loads(self.ledger.read_text(encoding="utf-8"))[REQUEST_ID]["teams"],
+                         {"team_id": "t", "channel_id": "ch-general", "message_id": "m-1"})
+        (box / "pending" / f"{job_id}.md").rename(box / "running" / f"{job_id}.md")
+        jobs._write_result(box, job_id, "ok", "結果の要約\n\n## 作業の記録\n- 検索: 内部")
+        outbox = self.root / "outbox"
+        outbox.mkdir()
+        code, _, err = call(goalie, "system", "jobs", "export", "--dir", str(self.hub), "--ledger",
+                            str(self.ledger), "--outbox", str(outbox))
+        self.assertEqual(code, 0, err)
+        result = json.loads((outbox / f"{REQUEST_ID}.result.json").read_text(encoding="utf-8"))
+        self.assertEqual(result["report"], "結果の要約")
+
+    def test_flow_auto_needs_hub(self):
+        self.write("x", target="auto")
+        self.assertEqual(call(bridge, "check-file", "--path", str(self.path), "--targets", str(self.targets),
+                              "--ledger", str(self.ledger))[1].strip(), "invalid")
+
     def test_machine_recovery_matches_original_route_and_request(self):
         self.use_hub_file()
         self.config["targets"]["app"] = {"dir": str(self.app), "mode": "result"}

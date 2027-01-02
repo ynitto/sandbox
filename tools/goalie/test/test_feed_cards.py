@@ -390,6 +390,7 @@ class CardTests(unittest.TestCase):
 
     def test_private_card_can_be_read_in_its_note(self):
         self.prepare()
+        self.set_private_vault(False)
         private = self.open_private()
         fixtures.post_file(private, "plan.md", id="plan", body="山田さん、B 案で進めてよいですか",
                            author="田中", posted_at=self.at(-30), thread_id="t", title="plan")
@@ -594,6 +595,7 @@ class CardTests(unittest.TestCase):
 
     def test_private_card_hides_all_source_text_on_today(self):
         self.prepare()
+        self.set_private_vault(False)
         private = self.open_private()
         fixtures.post_file(private, "PRIVATE-FILENAME-MARKER.md", id="plan", body="山田さん、B 案で進めてよいですか",
                            author="PRIVATE-AUTHOR-MARKER", posted_at=self.at(-30), thread_id="t",
@@ -649,8 +651,10 @@ class CardTests(unittest.TestCase):
         self.judge({"PRIVATE-TITLE-MARKER": (card, 4)})
         return card
 
-    def test_private_vault_true_shows_private_cards_on_today(self):
+    def test_private_cards_are_shown_by_default(self):
         card = self.private_today_scene()
+        self.set_private_vault(None)
+        self.assertIn(card["ask"], self.today())
         self.set_private_vault(True)
         page = self.today()
         self.assertIn(card["ask"], page)
@@ -668,7 +672,7 @@ class CardTests(unittest.TestCase):
         self.assertIn("提案を開いて判定する", page)
         self.assertNotIn("非共有のため詳細は提案ノートで確認", page)
         proposal = ob.read(path)
-        for value in (False, None, 1, "true"):
+        for value in (False, 1, "true"):
             with self.subTest(value=value):
                 self.set_private_vault(value)
                 page = self.today(5)
@@ -740,6 +744,7 @@ class CardTests(unittest.TestCase):
 
     def test_missing_visibility_hides_card_details_on_today(self):
         self.scene()
+        self.set_private_vault(False)
         self.judge({"plan": ({**CARD, "draft": ""}, 4)})
         path = layout.at(self.ws, fc.CARDS)
         data = ob.read(path)
@@ -753,6 +758,7 @@ class CardTests(unittest.TestCase):
 
     def test_held_keeps_strong_without_due_when_model_is_blocked(self):
         self.prepare()
+        self.set_private_vault(False)
         private = self.open_private(allow=False)
         fixtures.post_file(private, "mine.md", id="mine", body="山田さん、確認をお願いします",
                            author="田中", posted_at=self.at(-30), thread_id="a", title="mine")
@@ -804,6 +810,7 @@ class CardTests(unittest.TestCase):
         self.assertIn(CARD["ask"], self.today())
         fixtures.configure(self.ws, [], [self.inbox])
         # フィードの控えはまだ公開のまま。今日の描画は最新の出典区分を使う。
+        self.set_private_vault(False)
         page = self.today(3)
         self.assertEqual(self.cards()[0]["visibility"], "public")
         self.assertIn("非共有の出来事を確認", page)

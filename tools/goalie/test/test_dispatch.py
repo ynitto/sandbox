@@ -491,8 +491,10 @@ class AutoRouteTest(Base):
         code, _, err = call("run", "--dir", str(self.hub), "--to", "auto", "--choices-file", str(path), "--prompt", "x")
         self.assertEqual(code, job.EXIT_USAGE)
         self.assertIn("登録されていません", err)
+        job.save_targets(self.box, {"targets": {}})
         code, _, err = call("run", "--dir", str(self.hub), "--to", "auto", "--prompt", "x")
-        self.assertIn("--choices-file", err)
+        self.assertEqual(code, job.EXIT_USAGE)
+        self.assertIn("振り先が登録されていません", err)
 
     def test_unregistered_after_choice_fails(self):
         j = self.submit_auto("x")
@@ -559,6 +561,28 @@ class HubRoutingTest(Base):
         self.assertEqual(call("run", "--dir", str(self.hub), "--to", "other", "--prompt", "マニュアル",
                               "--no-wait")[0], 0)
         self.assertEqual(learning.load(self.hub), [])
+
+    def test_registered_targets_are_candidates_without_routing(self):
+        data = self.write_config()
+        data.pop("routing", None)
+        data["targets"]["gone"] = {"dir": str(self.hub / "missing")}
+        data["default"] = "gone"
+        path = self.box / job.TARGETS
+        path.write_text(json.dumps(data), encoding="utf-8")
+        found = job.load_hub_choices(self.box)
+        self.assertEqual((set(found["choices"]), found["default"]), ({"other", "sandbox"}, ""))
+        data["default"] = "other"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(job.load_hub_choices(self.box)["default"], "other")
+        extra = self.hub / "choices.json"
+        extra.write_text(json.dumps({"registered": True, "append": {"other": "返し方の指示"}}), encoding="utf-8")
+        code, ident, err = call("run", "--dir", str(self.hub), "--to", "auto", "--choices-file", str(extra),
+                                "--prompt", "マニュアル", "--no-wait")
+        self.assertEqual(code, 0, err)
+        self.next()
+        self.assertEqual(call("route", "--dir", str(self.hub), "--id", ident.strip(), "--to", "other")[0], 0)
+        text = (self.box / "running" / f"{ident.strip()}.md").read_text(encoding="utf-8")   # 続けて次の指示を受け取る
+        self.assertTrue(text.rstrip().endswith("返し方の指示"))
 
     def test_keyword_order_ignores_shadow_and_unknown_targets(self):
         import learning

@@ -831,6 +831,11 @@ def enqueue(box, state, path):
         state["progress"] = "高速レーンが使えないため通常レーンで受けた"
         save(path, state)
     if "answer" not in state:
+        if state["target"] == runner.AUTO:
+            runner.submit(box, state["prompt"], to=runner.AUTO, choices=runner.load_hub_choices(box), job_id=job)
+            state["submitted"] = job
+            save(path, state)
+            return
         if state["target"] and runner.targets(box).get(state["target"]) != state["folder"]:
             raise ValueError("受付後に振り先が変更されました")
         runner.submit(box, state["prompt"], to=state["folder"], target_name=state["target"],
@@ -916,6 +921,12 @@ def receive(box, config, base, note, state, path, seq, chat, changed):
         project(note, state, chat)
         return
     status, report = result
+    if state.get("target") == runner.AUTO:
+        for place in ("done", "running", "dispatched"):
+            routed = runner.job_meta(box, place, job).get("routed")
+            if isinstance(routed, str):
+                state["routed"] = routed   # 続きの発言・回答も同じ振り先に渡す
+                break
     stamp = state.setdefault("reply_stamp", now())
     save(path, state)
     report = report.split("\n## 作業の記録")[0].strip()
@@ -933,6 +944,7 @@ def receive(box, config, base, note, state, path, seq, chat, changed):
     state.update(status=status, progress="返信した" if chat and status == "完了" else status,
                  active=False, replied_at=stamp)
     append = summary = ""
+    shown_target = state.get("routed", runner.AUTO) if state["target"] == runner.AUTO else state["target"]
     if chat:
         state["turn"] = state.get("turn", 0) + 1
         state["followup"] = state["engine"] == "Copilot" and text.endswith(("?", "？"))
@@ -941,7 +953,7 @@ def receive(box, config, base, note, state, path, seq, chat, changed):
             text = re.sub(r"(?m)^### ", "#### ", text)
             append = (f"\n\n### エージェント {stamp[:16].replace('T',' ')} [goalie]\n{text}\n\n"
                       f"> [!info]- 経過\n> - {state['accepted']}\n{warning}"
-                      f"> - {status} · job {job} · {state['engine']}（{state['target']}）\n")
+                      f"> - {status} · job {job} · {state['engine']}（{shown_target}）\n")
     else:
         summary = f"{text[:180]}\n\n結果 `{result_path}`"
         for artifact in read(runner.artifact_manifest(box, job)).get("artifacts", []):
@@ -1047,9 +1059,23 @@ def process(hub, config, base, note, answers, chat):
     else:
         # No target and no default: a folder session in the hub (always registered in the app) runs it.
         target = f.get("target") or runner.load_targets(box).get("default") or ""
+        if target == runner.AUTO and state.get("routed") in runner.targets(box):
+            target = state["routed"]
         folder = runner.targets(box).get(target) if target else str(hub.resolve())
-        items, hint = validated_tools(hub, note, state, seq, target, folder, text, ident)
-        if target and (not folder or not Path(folder).is_dir()):
+        if target == runner.AUTO:
+            # ハブの Copilot が登録済みの振り先から選ぶ。ツールの確認は振り先ごとなので、ここではできない。
+            items, hint, folder = [], "", ""
+            state.pop("approval", None)
+            if any(source == "explicit" for *_, source, _ in tools.extract(text, [])):
+                hint = "use: や prefer: を使うときは、振り先を登録名で指定してください"
+            else:
+                try:
+                    runner.load_hub_choices(box)
+                except (OSError, ValueError) as error:
+                    hint = f"振り先を自動で選べません。{error}"
+        else:
+            items, hint = validated_tools(hub, note, state, seq, target, folder, text, ident)
+        if target and target != runner.AUTO and (not folder or not Path(folder).is_dir()):
             hint = "登録済みの振り先を指定してください"
         if not state.get("approval"):
             hashes.update({k: sha(v) for k, v in new.items()})
@@ -1080,7 +1106,7 @@ def process(hub, config, base, note, answers, chat):
                 snapshot += "\n## 回答\n" + response
             if f.get("parent"):
                 snapshot += "\n親の参照 " + f["parent"]
-            progress = f"受け付けた（振り先 {target or 'ハブ'}）"
+            progress = f"受け付けた（振り先 {'自動選択' if target == runner.AUTO else target or 'ハブ'}）"
             if items:
                 for item in items:
                     item["text"] = safe(item["text"])
@@ -1110,7 +1136,7 @@ def process(hub, config, base, note, answers, chat):
             state.update(milestones=0, last_state="", active=True, status="送信待ち" if chat else "受付", engine="Copilot",
                          target=target, folder=folder, job=job, directives=items, accepted=progress, progress=progress,
                          prompt=guidance + "\n" + safe(snapshot))
-            if (chat and not items and f.get("lane") != "通常" and len(text) <= 400 and not state.get("followup")
+            if (chat and target != runner.AUTO and not items and f.get("lane") != "通常" and len(text) <= 400 and not state.get("followup")
                     and not re.search(r"\[\[|\]\(|添付|https?://|書き込|作成|編集|更新", text)
                     and not any(i["kind"] == "statemachine" and target in i["targets"]
                                 and i.get("title") and i["title"] in text for i in tools.entries(box))):
