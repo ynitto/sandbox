@@ -794,6 +794,29 @@ def runs_setup(command: str) -> bool:
     return any(SETUP_MODULE.search(segment) for segment in split_segments(command))
 
 
+def runs_confirm_release(command: str) -> bool:
+    """goalie posts check の --confirm-release 適用を起こすコマンドか。引数や文に名前が出ただけのものは数えない。"""
+    for segment, start, _ in programs(command):
+        words = [value.lower() for value, _, _ in tokens(segment[start:])]
+        name = basename(words[0]) if words else ""
+        if name not in ("goalie", "goalie.py", "goalie.cmd"):
+            continue
+        rest, i = [], 0
+        raw = words[1:]
+        while i < len(raw):
+            if raw[i] == "--dir" and i + 1 < len(raw):
+                i += 2
+            elif raw[i].startswith("--dir="):
+                i += 1
+            else:
+                rest.append(raw[i])
+                i += 1
+        # argparse は一意に決まる省略形（--confirm-rel 以降）も受け付ける。--confirm-rec…（再受理）は対象外。
+        if rest[:2] == ["posts", "check"] and any(word.startswith("--confirm-rel") for word in rest):
+            return True
+    return False
+
+
 # ---------------------------------------------------------------- G0
 # 台帳・job 印・設定を、ツールで書き換えさせない。ここは作法の「うっかり」を止める柵で、
 # 任意のコードを実行できる相手への防壁ではない。それでも、よくある迂回（~・環境変数・相対パス・cd・
@@ -869,6 +892,9 @@ def g0(state: Path, cwd: Path, name: str, args: dict) -> str | None:
             return "初期設定ウィザードは人が実行します（自動更新の出所の記録をツールで書き換えないため）。"
         if runs_goalie_install(command, cwd):
             return "goalie の導入・更新（install.py）は人が実行します（動いている goalie とスキルをツールで入れ替えないため）。"
+        # 確認番号は候補集合の同一性を束縛するだけで、人の承認ではない。共有に戻す適用は人が実行する。
+        if runs_confirm_release(command):
+            return "共有に戻す適用は人が実行します。確認番号は候補の同一性を確かめるもので、人の承認の代わりにはなりません。"
         text = flat(command)
         if (any(root in text for root in roots) or G0_MARKERS.search(command) or inside(cwd, roots)
                 or any(inside(target, roots) or G0_MARKERS.search(str(target))
