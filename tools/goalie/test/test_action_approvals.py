@@ -51,6 +51,11 @@ class Base(unittest.TestCase):
 
     def hook(self, tool, args, *, cwd=None, sid="s1"):
         payload = {"cwd": str(cwd or self.ws), "toolName": tool, "sessionId": sid, "toolArgs": args}
+        found = aa.discipline.find_marks(self.state, Path(payload["cwd"]))
+        for mark in reversed(found[1] if found else []):    # いま動いている依頼のセッションとして控える
+            if aa._live(self.box, mark["job_id"]) and mark["job_id"] not in aa.released_jobs(self.box):
+                aa.discipline.claim_session(self.state, mark["job_id"], mark.get("attempt", 1), sid)
+                break
         output = io.StringIO()
         with patch("sys.stdin", io.StringIO(json.dumps(payload))), contextlib.redirect_stdout(output):
             self.assertEqual(goalie.main(["policy", "hook", "--state", str(self.state)]), 0)

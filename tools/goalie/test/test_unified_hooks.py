@@ -38,6 +38,7 @@ class UnifiedHooks(unittest.TestCase):
         self.dest.mkdir()
         self.job = "20261210-000000000000-abcdef-goalie"
         runner.write_job_mark(self.box, self.ws, self.job, {"to": str(self.dest)})
+        discipline.claim_session(self.state, self.job, 1, "session-abc")
 
     def payload(self, **kwargs):
         return {"cwd": str(self.dest), "sessionId": "session-abc", **kwargs}
@@ -82,8 +83,10 @@ class UnifiedHooks(unittest.TestCase):
                 with self.subTest(text=text, bom=data != raw):
                     result = subprocess.run(hook, input=data, capture_output=True, check=True, env=env)
                     self.assertEqual(result.stdout.decode("utf-8"), "")
-        # 読めない入力は、これまでどおり止める。
-        broken = subprocess.run(hook, input=b'{"toolName": "\xff"}', capture_output=True, check=True, env=env)
+        # 読めない入力は、依頼が動いているフォルダでは止める。ほかのフォルダでは止めない。
+        elsewhere = subprocess.run(hook, input=b'{"toolName": "\xff"}', capture_output=True, check=True, env=env, cwd=self.root)
+        self.assertEqual(elsewhere.stdout, b"")
+        broken = subprocess.run(hook, input=b'{"toolName": "\xff"}', capture_output=True, check=True, env=env, cwd=self.dest)
         self.assertEqual(json.loads(broken.stdout.decode("utf-8"))["permissionDecision"], "deny")
 
     def test_standalone_discipline_reads_utf8_input(self):

@@ -31,7 +31,7 @@ from discovery import WORK
 HERE = Path(__file__).resolve().parent
 WATCH = HERE.parent / "change-watch"
 STUCK_STATES = ("pending", "running", "dispatched")
-HOOK_EVENTS = ("sessionStart", "preToolUse", "postToolUse")
+HOOK_EVENTS = ("sessionStart", "userPromptSubmitted", "preToolUse", "postToolUse", "agentStop", "errorOccurred", "sessionEnd")
 HIDDEN_SCAN_MAX_ENTRIES = 500
 HIDDEN_SCAN_MAX_BYTES = 256 * 1024
 HIDDEN_SCAN_MAX_FINDINGS = 50
@@ -373,7 +373,7 @@ def discipline_hook_commands(hooks, state):
     for event in HOOK_EVENTS:
         handlers = hooks.get(event)
         require(isinstance(handlers, list) and len(handlers) == 1 and isinstance(handlers[0], dict),
-                f"goalie フック {event} は1つだけ登録してください")
+                f"goalie フック {event} は1つだけ登録してください。無いときは goalie system setup を再実行すると足します")
         handler = handlers[0]
         command = handler.get("bash")
         try:
@@ -513,6 +513,9 @@ def dag_check(dag, hub, box, sync, artifacts, goalie):
     threshold = run.get("stuck_threshold_sec", 3600)
     require(isinstance(threshold, (int, float)) and math.isfinite(threshold) and threshold > 0,
             "goalie の設定の run.stuck_threshold_sec を確認してください")
+    idle = run.get("idle_threshold_sec", 1800)
+    require(isinstance(idle, (int, float)) and math.isfinite(idle) and idle > 0,
+            "goalie の設定の run.idle_threshold_sec を確認してください")
     folder_access(ledger.parent, write=True)
     access(ledger, os.R_OK | os.W_OK)
     ledger_check(ledger)
@@ -1787,7 +1790,30 @@ def clear_resolved(outbox, source, active):
     return cleared
 
 
+STUCK_NEXT = ("作業セッションが動いていないことを確かめてから、goalie system jobs close --dir <ハブ> で一覧し、"
+              "--id と確認番号を付けて閉じてください")
+
+
+def session_silence(box, job_id, meta, since):
+    """振った依頼のセッションの（最後の動き, 原因の候補）。フックを使っていなければ None。"""
+    rows = runner.worker_sessions(box, job_id, meta)
+    if rows is None:
+        return None
+    if not rows:
+        return since, ["作業セッションの開始の記録がない（起動の失敗、またはフックの未稼働）"]
+    last = max(rows, key=lambda row: row["last"])
+    cause = ("作業セッションが報告しないまま終わった" if last.get("ended")
+             else "作業の手番が報告しないまま終わった（利用者の返答待ちを含む）" if last.get("nudged")
+             else "作業セッションの動きがない（時間のかかる処理の途中、または中断）")
+    return max(since, last["last"]), [cause]
+
+
 def detect_stuck(args):
+    idle_sec = getattr(args, "idle_sec", None)
+    idle_sec = 1800 if idle_sec is None else idle_sec
+    if not math.isfinite(idle_sec) or idle_sec <= 0:
+        print("詰まり検知の --idle-sec は正の有限値にしてください。", file=sys.stderr)
+        return 2
     if not math.isfinite(args.threshold_sec) or args.threshold_sec <= 0:
         print("詰まり検知の --threshold-sec は正の有限値にしてください。", file=sys.stderr)
         return 2
@@ -1801,6 +1827,10 @@ def detect_stuck(args):
     active = set()
     try:
         folder_access(outbox, write=True)
+        try:
+            runner.settle_ended(box, now)           # 終わったセッションの依頼は、知らせる前に失敗にして作業先を空ける
+        except (OSError, TimeoutError, runner.ClaimLockBusy, runner.FinishLockError) as error:
+            print(f"終わったセッションの依頼を閉じられません。次の回にやり直します: {error}", file=sys.stderr)
         busy = runner.busy_targets(box, runner.norm(hub))
         import action_approvals
         approvals = action_approvals.held_jobs(box)     # 承認待ちは別の通知で知らせる
@@ -1818,11 +1848,20 @@ def detect_stuck(args):
                     # 集約投稿の確認待ちは claim 側でまとめて知らせる。欠落だけなら通知しない。
                     if path.stem in approvals or path.stem.endswith(runner.INTAKE_LABELS) or (box / "held" / "unknown" / name).exists():
                         continue
-                    if age < args.threshold_sec or (box / "results" / name).exists():
+                    if (box / "results" / name).exists():
                         continue
                     meta = runner.job_meta(box, state, path.stem)
-                    causes = stuck_causes(box, hub, state, path, meta, busy)
-                    if path.stat().st_mtime != since or (box / "results" / name).exists():
+                    modified, threshold, idle = since, args.threshold_sec, None
+                    if state == "dispatched":
+                        idle = session_silence(box, path.stem, meta, since)
+                        if idle and now - idle[0] >= idle_sec:
+                            since, age, threshold = idle[0], now - idle[0], idle_sec
+                        else:
+                            idle = None
+                    if age < threshold:
+                        continue
+                    causes = (idle[1] if idle else []) + stuck_causes(box, hub, state, path, meta, busy)
+                    if path.stat().st_mtime != modified or (box / "results" / name).exists():
                         continue
                 except FileNotFoundError:
                     continue
@@ -1838,8 +1877,10 @@ def detect_stuck(args):
                     "job_ref": job.group(1) if job else None, "state": state,
                     "since": datetime.fromtimestamp(since, timezone.utc).isoformat(),
                     "detected_at": datetime.fromtimestamp(now, timezone.utc).isoformat(),
-                    "elapsed_sec": int(age), "threshold_sec": args.threshold_sec, "possible_causes": causes,
+                    "elapsed_sec": int(age), "threshold_sec": threshold, "possible_causes": causes,
                 }
+                if state != "pending":
+                    payload["next_step"] = STUCK_NEXT
                 if layout.place(hub, "obsidian.json").is_file():
                     import obsidian_frontend
                     note = obsidian_frontend.feed_link(hub, ident, "通知", "受け箱で依頼が滞留しています")

@@ -59,6 +59,8 @@ def jobs_parser() -> argparse.ArgumentParser:
     _box(stuck)
     stuck.add_argument("--outbox", required=True, help="同期 outbox")
     stuck.add_argument("--threshold-sec", type=float, default=3600, help="同じ状態に留まる秒数（既定 3600）")
+    stuck.add_argument("--idle-sec", type=float, default=1800,
+                       help="振った依頼のセッションに動きが無い秒数（既定 1800。フックを使うとき）")
 
     export = sub.add_parser("export", help="提出台帳に対応する結果を outbox に出力する（goalie run が呼ぶ）")
     _box(export)

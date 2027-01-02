@@ -585,13 +585,13 @@ Copilot アプリの自動実行の登録・有効化・実行履歴、Dagu の�
 
 ### 詰まり検知の運用通知
 
-毎分の `goalie run` の jobs の段が `system jobs notify-stuck` で、`pending`、`running`、`dispatched` に同じ状態で 1 時間以上残る依頼を点検する。時間の起点はキューファイルの更新時刻。しきい値は `.goalie/config/goalie.json` の `run.stuck_threshold_sec` で変更できる。
+毎分の `goalie run` の jobs の段が `system jobs notify-stuck` で、`pending`、`running`、`dispatched` に同じ状態で 1 時間以上残る依頼を点検する。時間の起点はキューファイルの更新時刻。しきい値は `.goalie/config/goalie.json` の `run.stuck_threshold_sec` で変更できる。フックを置いた振り先では、作業セッションに 30 分動きが無いか開始の記録が無い `dispatched` の依頼も知らせる（`run.idle_threshold_sec`）。長い処理の途中でも届くので、止まっているかを確かめてから閉じる。
 
 ```sh
 python -B tools/goalie/goalie.py system jobs notify-stuck --dir "<ハブ>" --outbox "<同期先>/outbox" --threshold-sec 3600
 ```
 
-同期 outbox に `<notification_id>.stuck.json` を出力する。通知 JSON は `type: goalie-queue-stuck`、`version: 1`、`notification_id`、ラベルを除いた `job_ref`（旧形式の依頼では null）、`state`、`since`、`detected_at`、`elapsed_sec`、`threshold_sec`、`possible_causes` に加え、出力元のハブを区別する `source` を含む。同じ状態のまま続く詰まりは一度だけ出力する。依頼が進む・完了するなどで詰まりが解消すると、そのハブが出した通知ファイルを outbox から削除し、のちに再び詰まった場合は新しい `notification_id` で出力する。
+同期 outbox に `<notification_id>.stuck.json` を出力する。通知 JSON は `type: goalie-queue-stuck`、`version: 1`、`notification_id`、ラベルを除いた `job_ref`（旧形式の依頼では null）、`state`、`since`、`detected_at`、`elapsed_sec`、`threshold_sec`、`possible_causes`、次に行うこと（`next_step`。`running`・`dispatched` のみ）に加え、出力元のハブを区別する `source` を含む。同じ状態のまま続く詰まりは一度だけ出力する。依頼が進む・完了するなどで詰まりが解消すると、そのハブが出した通知ファイルを outbox から削除し、のちに再び詰まった場合は新しい `notification_id` で出力する。
 
 Power Automate では同期 outbox のファイル作成をトリガーに、末尾が `.stuck.json` で種別と版が一致するファイルを処理する。`notification_id` を一意キーに投稿済みを管理し、指定の運用チャンネルへ `job_ref`、滞留状態・時間、原因候補を投稿する。
 

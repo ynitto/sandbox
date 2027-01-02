@@ -3,7 +3,7 @@
 
 設計: docs/plans/2026-12-10-hooks-knowledge-statemachine-design.md
 
-    python discipline.py <start|pre|post> --client copilot --state <状態フォルダ>
+    python discipline.py <start|prompt|pre|post|stop|error|end> --client copilot --state <状態フォルダ>
         標準入力にフックの JSON を受け、要るときだけ出力する（Copilot の形）。
     python goalie.py policy ack <種類> --reason "理由"
         作法を省く理由を残す。記録は preToolUse のフックが行い、このコマンド自体は何もしない。
@@ -14,6 +14,9 @@
 - ③ 終了時検証（preToolUse の goalie job finish / done / report の終わりの報告）: 台帳と報告を突き合わせる（E1〜E5）。
   quiet では止めずに台帳へ残すだけ、active では足りないものを deny で返す（同じ規則は 3 回まで）
 - G0: 台帳・job 印・本パックの設定へのツールによる書き込みは、モードにかかわらず止める
+
+対象は、goalie のハブ・目標のフォルダの中と、goalie が渡した依頼のセッションだけ（note_session が見分ける）。
+同じフォルダで人が開いたセッションには、止めることも案内も記録もしない。
 
 どんな失敗でも、何も出さずに終了コード 0 で終える（fail-open）。ネットワークには出ない。LLM も呼ばない。
 """
@@ -133,6 +136,93 @@ def find_marks(state: Path, cwd: Path) -> tuple[str, list[dict]] | None:
             marks.sort(key=lambda m: (str(m.get("at") or ""), m["job_id"]))
             return key, marks
     return None
+
+
+# ---------------------------------------------------------------- このセッションが goalie の依頼のものか
+# フォルダのフックは、そこで開いたすべての Copilot セッションで動く。goalie が渡した依頼文の見出しで始まった
+# セッションだけを控え、控えの無いセッションには何もしない（同じフォルダで人が開いたセッションを巻き込まない）。
+
+MARKER = re.compile(r"^\[goalie 依頼 ([A-Za-z0-9_-]{1,160})/([1-9][0-9]{0,5})\][ \t]*\r?$", re.M)
+MARKER_HEAD = 1000       # 見出しを探す範囲。依頼の本文や、貼り付けた長い文の途中にあるものは数えない
+STEP_COMMAND = re.compile(r"(?:goalie|runner)\.py[\"']?\s+(?:job\s+)?step\b")
+FATAL_CONTEXTS = ("model_call", "system")
+
+
+def marker(job_id: str, attempt: int = 1) -> str:
+    return f"[goalie 依頼 {job_id}/{attempt}]"
+
+
+def claim_path(state: Path, job_id: str, sid: str) -> Path:
+    return area(state) / "sessions" / job_id / f"{sid}.json"
+
+
+def claim_session(state: Path, job_id: str, attempt: int, sid: str) -> None:
+    path = claim_path(state, job_id, sid)
+    data = read_json(path)
+    if not isinstance(data, dict) or data.get("attempt") != attempt or data.get("ended"):
+        write_json(path, {"job_id": job_id, "attempt": attempt, "session": sid, "at": time.time()})
+
+
+def claimed(state: Path, mark: dict, sid: str) -> dict | None:
+    """このセッションが、この印の依頼（いまの試行）として始まっていれば、その控え。"""
+    data = read_json(claim_path(state, mark["job_id"], sid)) if sid else None
+    return data if isinstance(data, dict) and data.get("attempt") == mark.get("attempt", 1) else None
+
+
+def claimed_marks(state: Path, cwd: Path, sid: str) -> tuple[str, list[dict]] | None:
+    found = find_marks(state, cwd) if sid else None
+    marks = [mark for mark in found[1] if claimed(state, mark, sid)] if found else []
+    return (found[0], marks) if marks else None
+
+
+def note_session(event: str, state: Path, payload: dict) -> None:
+    """依頼のセッションの開始・動き・終わりを控える。依頼文の中身は残さない。"""
+    sid = explicit_session_id(payload)
+    if not sid or load_profile(state) is None:
+        return
+    text = payload.get("initialPrompt") if event == "start" else payload.get("prompt") if event == "prompt" else None
+    hit = MARKER.search(text[:MARKER_HEAD]) if isinstance(text, str) else None
+    if hit:
+        claim_session(state, hit[1], int(hit[2]), sid)
+    ended = ""
+    if event in ("end", "error") and payload.get("agentId"):
+        return                                   # 子エージェントの終わりは、依頼のセッションの終わりではない
+    if event == "end":
+        ended = str(payload.get("reason") or "unknown")[:40]
+    elif event == "error":
+        if payload.get("recoverable") is not False or payload.get("errorContext") not in FATAL_CONTEXTS:
+            return
+        ended = "error"
+    for path in (area(state) / "sessions").glob(f"*/{sid}.json"):
+        data = read_json(path)
+        if not isinstance(data, dict):
+            continue
+        if ended:
+            write_json(path, {**data, "ended": ended, "ended_at": time.time()})
+        elif event != "stop" and data.pop("ended", None):   # 終わった後に続きが動いた（再開した）
+            data.pop("ended_at", None)
+            write_json(path, data)
+        else:
+            os.utime(path)
+
+
+def stop_text(state: Path, payload: dict) -> str:
+    """報告しないまま手番が終わるとき、1 回だけ報告を促す。返答待ちと承認待ちは妨げない。"""
+    sid = explicit_session_id(payload)
+    found = claimed_marks(state, Path(str(payload.get("cwd") or os.getcwd())), sid)
+    if not found or payload.get("agentId") or payload.get("stop_hook_active") is True:
+        return ""
+    import action_approvals
+    mark = found[1][-1]
+    data = claimed(state, mark, sid)
+    if (data is None or data.get("nudged") or action_approvals.stopped(state, sid)
+            or action_approvals._live(Path(mark["box"]), mark["job_id"]) is None):
+        return ""
+    write_json(claim_path(state, mark["job_id"], sid), {**data, "nudged": True})
+    return json.dumps({"decision": "block", "reason":
+                       f"goalie の依頼 {mark['job_id']} の報告がまだです。残りの作業があれば続け、終わったら渡された手順で報告します。"
+                       "操作を止められたなどで続けられないときも、FAILED と理由を書いて報告します。"
+                       "利用者の返答や確認を待つときだけ、何もせずに終えます。"}, ensure_ascii=False)
 
 
 def raw_session_id(payload: dict) -> str:
@@ -423,10 +513,13 @@ def save_ledger(state: Path, key: str, ledger: dict) -> None:
 
 def cleanup(state: Path) -> None:
     ttl = float(pack().get("ledger_ttl_days", 7)) * 86400
-    for path in [*(area(state) / "ledgers").glob("*/*.json"), *(area(state) / "bindings").glob("*/*.json")]:
+    for path in [*(area(state) / "ledgers").glob("*/*.json"), *(area(state) / "bindings").glob("*/*.json"),
+                 *(area(state) / "sessions").glob("*/*.json")]:
         try:
             if time.time() - path.stat().st_mtime > ttl:
                 path.unlink()
+                if path.parent.parent.name == "sessions":
+                    path.parent.rmdir()          # ほかの控えが残っていれば消えない
         except OSError:
             pass
 
@@ -1173,6 +1266,15 @@ def deny(reason: str) -> str:
     return json.dumps({"permissionDecision": "deny", "permissionDecisionReason": reason}, ensure_ascii=False)
 
 
+def guided(state: Path, mark: dict, sid: str) -> bool:
+    """このセッションへの作法の案内を済みにする。まだだったなら真。"""
+    data = claimed(state, mark, sid)
+    if data is None or data.get("guided"):
+        return False
+    write_json(claim_path(state, mark["job_id"], sid), {**data, "guided": True})
+    return True
+
+
 def managed_hub(state: Path, cwd: Path) -> bool:
     """Scheduler starts in the same hub; the worker prompt supplies skill guidance."""
     import runner
@@ -1180,19 +1282,26 @@ def managed_hub(state: Path, cwd: Path) -> bool:
     return configured is not None and configured.resolve() == state.resolve()
 
 
-def run_hook(event: str, client: str, state: Path, payload: dict) -> str:
+def run_hook(event: str, client: str, state: Path, payload: dict, managed: bool = False) -> str:
+    """managed は goalie のハブ・目標のフォルダの中か。その外では、goalie の依頼のセッションだけを扱う。"""
     profile = load_profile(state)
     if profile is None:
         return ""
+    note_session(event, state, payload)
+    if event == "stop":
+        return stop_text(state, payload)
+    if event in ("prompt", "end", "error"):
+        return ""
     cwd = Path(str(payload.get("cwd") or os.getcwd()))
     name, args = tool_name(payload), tool_args(payload)
-    if event == "pre":
+    candidates = find_marks(state, cwd)
+    session = explicit_session_id(payload)
+    if event == "pre" and (managed or (candidates and any(claimed(state, m, session) for m in candidates[1]))):
         why = g0(state, cwd, name, args)
         if why:
             return deny(why)
     if event == "start":
         cleanup(state)
-    candidates = find_marks(state, cwd)
     command = command_of(args) if event == "pre" and is_shell(name, args) else ""
     ack_hit = invoked(command, rules()["ack"]) if command else None
     finish_hit = invoked(command, rules()["finish"]) if command and not ack_hit else None
@@ -1203,12 +1312,18 @@ def run_hook(event: str, client: str, state: Path, payload: dict) -> str:
         if ticketed is None:
             finish_hit = None
     named = ticketed["job_id"] if ticketed else (option(finish_hit[1], "--id") if finish_hit else None)
+    worked = named or (option(command, "--id") if STEP_COMMAND.search(command) else None)
+    if event == "pre" and candidates and session and worked:
+        # 見出しを読めなかったセッションでも、依頼を名指しした goalie のコマンドで見分ける。
+        for m in candidates[1]:
+            if m["job_id"] == worked and not m.get("explicit_bind"):
+                claim_session(state, worked, m.get("attempt", 1), session)
     sid = raw_session_id(payload)
     found = mark = None
     if candidates:
         key, marks = candidates
         explicit = [m for m in marks if m.get("explicit_bind")]
-        legacy = [m for m in marks if not m.get("explicit_bind")]
+        legacy = [m for m in marks if not m.get("explicit_bind") and claimed(state, m, session)]
         bound_sid = explicit_session_id(payload)
         if event == "pre" and explicit:
             confirm = start_options(command, cwd, confirm=True)
@@ -1233,13 +1348,13 @@ def run_hook(event: str, client: str, state: Path, payload: dict) -> str:
         elif legacy and not any(named == m["job_id"] for m in explicit):
             mark = pick_mark(state, key, legacy, sid, named)
             found = key, mark
-            sid = sid or f"job-{mark['job_id']}"
     if event == "start":
-        if not found and managed_hub(state, cwd):
-            return ""                       # dispatch-only scheduler must not receive skill guidance
+        if not found and (not managed or managed_hub(state, cwd)):
+            return ""                       # goalie 外のセッションと、振るだけのハブのセッションには案内しない
         text = start_text(state, profile, cwd, found, sid or "unknown")
         if found:   # このセッションを、ここで選んだ job に結び付けておく
             save_ledger(state, found[0], load_ledger(state, found[0], sid, mark, cwd, client))
+            guided(state, mark, sid)
         return json.dumps({"additionalContext": text}, ensure_ascii=False) if text else ""
     if not found:
         return ""
@@ -1248,6 +1363,9 @@ def run_hook(event: str, client: str, state: Path, payload: dict) -> str:
     out = ""
     if event == "post":
         hint = on_post(ledger, payload, cwd, mark, profile["mode"])
+        if not mark.get("explicit_bind") and guided(state, mark, sid):
+            # 開始時には印がまだ無いことが多い（ハブは起動の後に記録する）。最初の操作の後に 1 回だけ案内する。
+            hint = "\n".join(filter(None, (start_text(state, profile, cwd, found, sid), hint)))
         if hint:
             out = json.dumps({"additionalContext": hint}, ensure_ascii=False)
     elif (event == "pre" and not ack_hit and not finish_hit and is_write(name, args)
@@ -1300,7 +1418,7 @@ def main(argv=None) -> int:
         a = ap.parse_args(argv[1:])
         return cmd_ack(a.kind, a.reason)
     ap = argparse.ArgumentParser(description="goalie のフック（作法ガード）")
-    ap.add_argument("event", choices=["start", "pre", "post"])
+    ap.add_argument("event", choices=["start", "prompt", "pre", "post", "stop", "error", "end"])
     ap.add_argument("--client", choices=CLIENTS, default="copilot")
     ap.add_argument("--state", help="状態フォルダ（既定は GOALIE_HOOK_HOME、HOOKPACK_HOME の順、または OS ごとの場所）")
     try:

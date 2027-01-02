@@ -620,12 +620,12 @@ def hub_job(box: Path, hub: Path, sid: str, work: "Path | None") -> str:
     return ""
 
 
-def folder_job(state: "Path | None", cwd: Path) -> "tuple[Path, Path, str, Path] | None":
-    """振り先のフォルダのセッションの依頼（ハブ・受け箱・依頼 ID・作業フォルダ）。印が無ければ None。
+def folder_job(state: "Path | None", cwd: Path, sid: str) -> "tuple[Path, Path, str, Path] | None":
+    """振り先のフォルダのセッションの依頼（ハブ・受け箱・依頼 ID・作業フォルダ）。依頼のセッションでなければ None。
 
     フォルダを空けて待つ依頼は、次の依頼のセッションと取り違えないよう数えない（止めたセッションは stopped で見る）。
     """
-    found = discipline.find_marks(Path(state), cwd) if state else None
+    found = discipline.claimed_marks(Path(state), cwd, sid) if state else None
     for mark in reversed(found[1] if found else []):
         try:
             hub, box, folder = Path(mark["hub"]), Path(mark["box"]), Path(mark["dir"])

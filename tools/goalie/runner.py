@@ -930,13 +930,13 @@ def busy_targets(box: Path, hub: str | None, *, ignore: "set[str] | None" = None
     """取りかかり中か、振ったまま終わっていない依頼の振り先。保留が読めないときは None。"""
     import action_approvals
 
-    hub = norm(hub or box.parent)
+    hub, now = norm(hub or box.parent), time.time()
     ignore = (ignore or set()) | action_approvals.released_jobs(box)   # 承認を待つ間、フォルダを空けた依頼
     out = set()
     for state in ("running", "dispatched"):
         for path in (box / state).glob("*.md"):
-            if path.stem in ignore:
-                continue
+            if path.stem in ignore or (state == "dispatched" and session_ended(box, path.stem, now)):
+                continue                        # 自動では閉じない依頼も、セッションが終わっていれば作業先は空いている
             destination = _holder_destination(box, state, path, hub)
             if destination is not None:
                 out.add(destination)
@@ -965,7 +965,7 @@ def queue_blockers(box: Path, hub: str | None = None, now: "float | None" = None
                 continue
             try:
                 age = max(now - path.stat().st_mtime, 0)
-                destination = None if path.stem in released else _holder_destination(box, state, path, hub)
+                destination = None if (path.stem in released or state == "dispatched" and session_ended(box, path.stem, now)) else _holder_destination(box, state, path, hub)
             except OSError:
                 continue
             holders.append({"id": path.stem, "state": state, "destination": destination, "age": age,
@@ -1134,6 +1134,39 @@ def reject(box: Path, path: Path, why: str) -> None:
     _write_result(box, path.stem, "failed", why, state="running")
 
 
+SESSION_END_GRACE = 60    # 終わりの知らせの後、再開していないことを確かめるまでの秒数
+
+
+def worker_sessions(box: Path, job_id: str, meta: dict) -> "list[dict] | None":
+    """この依頼の、いまの試行のセッションの控え。フックを使っていない・印が無いときは None。"""
+    found = own_mark(box, job_id, meta)
+    if found is None:
+        return None
+    rows = []
+    for path in (found[0].parent.parent.parent / "sessions" / job_id).glob("*.json"):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            if isinstance(data, dict) and data.get("attempt") == meta.get("attempt", 1):
+                rows.append({**data, "last": path.stat().st_mtime})
+        except (OSError, ValueError):
+            continue
+    return rows
+
+
+def session_ended(box: Path, job_id: str, now: float) -> str:
+    """報告しないまま、依頼のセッションがすべて終わっていれば、その理由。言い切れないときは空。"""
+    rows = worker_sessions(box, job_id, job_meta(box, "dispatched", job_id))
+    if not rows or any(not row.get("ended") or now - float(row.get("ended_at") or now) < SESSION_END_GRACE for row in rows):
+        return ""
+    return str(max(rows, key=lambda row: float(row["ended_at"]))["ended"])
+
+
+def settle_ended(box: Path, now: float) -> None:
+    """終わったセッションの依頼だけを失敗にする。時間切れは見ない。"""
+    with claim_lock(box):
+        expire_dispatched(box, now, float("inf"))
+
+
 def expire_dispatched(box: Path, now: float, stale: float) -> None:
     """振ったまま finish の来ない依頼を、止まったものとして失敗にする（振り先を空ける。二重にならないよう振り直さない）。"""
     import action_approvals
@@ -1151,7 +1184,7 @@ def expire_dispatched(box: Path, now: float, stale: float) -> None:
                     print(error, file=sys.stderr)
             continue  # 結果不明なら、失敗結果を作って自動再試行させない。
         try:
-            if now - path.stat().st_mtime < stale:
+            if now - path.stat().st_mtime < stale and not session_ended(box, path.stem, now):
                 continue
         except FileNotFoundError:
             continue
@@ -1171,7 +1204,8 @@ def expire_dispatched(box: Path, now: float, stale: float) -> None:
 
 def _expire_one(box: Path, path: Path, now: float, stale: float) -> None:
     try:   # ロックを取った後に読み直す（その間に報告が来て、終わったり時計が進んだりしている）
-        if now - path.stat().st_mtime < stale:
+        ended = session_ended(box, path.stem, now)
+        if now - path.stat().st_mtime < stale and not ended:
             return
     except FileNotFoundError:
         return
@@ -1183,7 +1217,9 @@ def _expire_one(box: Path, path: Path, now: float, stale: float) -> None:
         record = (f"1 手ずつ渡す依頼で、{min(steps['at'], total + 1) - 1}/{total} 手目まで終えていました。"
                   "セッションが残っていれば、続きを頼むと同じ step から再開できます。" + (f"\n\n{record}" if record else ""))
     _write_result(box, path.stem, "failed",
-           f"振り先のセッションから終わりの知らせが来ないまま {int(stale // 60)} 分たちました。"
+           (("作業セッションがエラーで止まり、報告がありませんでした。" if ended == "error"
+             else "作業セッションが報告しないまま終わりました。") if ended
+            else f"振り先のセッションから終わりの知らせが来ないまま {int(stale // 60)} 分たちました。") +
            "セッションの様子と、MR・issue を確かめてください。" + (f"\n\n{record}" if record else ""),
            state="dispatched")
     clear_job_mark(box, path.stem, meta)
@@ -1457,7 +1493,8 @@ def _review_intake(box: Path, now: float, stale_sec: float, dispatch_stale: floa
                         continue
                     if reason not in ("unguarded", "invalid"):
                         continue
-                elif now - path.stat().st_mtime >= limit and _uncertain(box, path):
+                elif ((now - path.stat().st_mtime >= limit or state == "dispatched" and session_ended(box, path.stem, now))
+                      and _uncertain(box, path)):
                     reason = "unknown"
                 else:
                     continue
@@ -2188,6 +2225,9 @@ def dispatch_text(box: Path, job_id: str, base: str, body: str, to: str, until: 
                           "出なかったら作業せず、このセッションを終了します。\n"
                           f"  {start} --confirm{token_arg}\n")
         handed_body = handshake + handed_body
+    # フックは、この見出しで始まったセッションだけを依頼のセッションとして扱う。
+    import discipline
+    handed_body = f"{discipline.marker(job_id, attempt)}\n{handed_body}"
     shown = handed_job_body(base, job_id, body, token_arg, python)
     return (
         f"依頼 {job_id} は、このセッションでは実行しません。ローカルフォルダ {to} のセッションに振ります。\n"
@@ -3988,7 +4028,7 @@ def write_job_mark(box: Path, work_dir: Path, job_id: str, meta: dict) -> None:
     state, to = target
     mark = {"version": 1, "job_id": job_id, "hub": str(work_dir.resolve()), "box": str(box.resolve()),
             "dir": to, "machine": meta.get("machine") or "", "knowledge": True,
-            "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            "attempt": meta.get("attempt", 1), "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     if meta.get("hub_worker") is True:
         mark.update(hub_worker=True, explicit_bind=True, attempt=meta.get("attempt", 1))
     if meta.get("tool_directives"):

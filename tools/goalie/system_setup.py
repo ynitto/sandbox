@@ -3064,7 +3064,7 @@ class Wizard:
                     statuses.append("要確認")
                     continue
                 if any(legacy):
-                    self.note(f"権限判定だけだった {path} を作法フックも含む内容に更新しました。")
+                    self.note(f"以前の形の {path} を、いまの権限・作法フックに更新しました。")
                 if actual == path.absolute():
                     self.generated[str(path)] = content_digest(content)
                     statuses.append("済")
