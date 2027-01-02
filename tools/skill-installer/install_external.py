@@ -1282,6 +1282,19 @@ _SCRIPT_CANDIDATE = re.compile(
 )
 
 
+# 画面に見えない指示の目印。タグ文字と、表示順だけを入れ替える向きの制御文字
+# （LRE/RLE/PDF/LRO/RLO と LRI/RLI/FSI/PDI）を数える。
+_HIDDEN_KINDS = (
+    ("タグ文字", lambda code: 0xE0000 <= code <= 0xE007F),
+    ("向きの制御文字", lambda code: 0x202A <= code <= 0x202E or 0x2066 <= code <= 0x2069),
+)
+
+
+def _hidden_chars(line: str) -> str:
+    counts = [(name, sum(1 for ch in line if test(ord(ch)))) for name, test in _HIDDEN_KINDS]
+    return "、".join(f"{name} {count} 文字" for name, count in counts if count)
+
+
 def _skill_entries(folder: Path, errors: list):
     try:
         for path in sorted(folder.iterdir()):
@@ -1314,23 +1327,27 @@ def _skill_findings(skill: Path, errors: list):
             elif path.suffix.lower() in _EXEC_SUFFIXES:
                 has_scripts = True
                 yield "bundled-exec", str(rel)
-            elif path == skill / "SKILL.md" and stat.S_ISREG(mode):
+            elif path.suffix.lower() == ".md" and stat.S_ISREG(mode):
+                # 指示の語は SKILL.md だけ、隠し文字はスキル内のどの .md でも点検する。
+                is_skill = path == skill / "SKILL.md"
                 try:
                     with path.open("rb") as source:
                         data = source.read(_MAX_SKILL_BYTES + 1)
                     if len(data) > _MAX_SKILL_BYTES:
-                        raise ValueError("SKILL.md が 8 MiB を超えています")
-                    with io.TextIOWrapper(io.BytesIO(data), encoding="utf-8") as lines:
+                        raise ValueError(f"{path.name} が 8 MiB を超えています")
+                    with io.TextIOWrapper(io.BytesIO(data), encoding="utf-8",
+                                          errors="strict" if is_skill else "replace") as lines:
                         for number, line in enumerate(lines, 1):
-                            for kind, pattern in _SKILL_PATTERNS.items():
-                                if pattern.search(line):
-                                    yield kind, f"{rel}:{number}"
-                            if candidate is None and _SCRIPT_CANDIDATE.search(line):
-                                candidate = f"{rel}:{number}"
+                            if is_skill:
+                                for kind, pattern in _SKILL_PATTERNS.items():
+                                    if pattern.search(line):
+                                        yield kind, f"{rel}:{number}"
+                                if candidate is None and _SCRIPT_CANDIDATE.search(line):
+                                    candidate = f"{rel}:{number}"
                             if hidden is None:
-                                tags = sum(1 for ch in line if 0xE0000 <= ord(ch) <= 0xE007F)
-                                if tags:
-                                    hidden = f"{rel}:{number}（タグ文字 {tags} 文字）"
+                                found = _hidden_chars(line)
+                                if found:
+                                    hidden = f"{rel}:{number}（{found}）"
                 except (OSError, ValueError) as exc:
                     errors.append(path)
                     print(f"警告: {path} を読み取れません: {exc}", file=sys.stderr)

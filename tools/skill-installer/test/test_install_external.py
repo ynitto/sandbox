@@ -765,6 +765,44 @@ class AuditSkillsTest(unittest.TestCase):
         self.assertNotIn(marker, output)
         self.assertNotIn("second line", output)
 
+    def test_hidden_unicode_bidi_controls(self):
+        self.doc.write_text(
+            f"plain\nabc{chr(0x202E)}fed{chr(0x2066)}x{chr(0x2069)} {chr(0xE0041)}\n",
+            encoding="utf-8")
+        code, output = self.audit("--agent", "kiro", "--only", "custom")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            f"hidden-unicode / custom / {Path('custom/SKILL.md')}:2（タグ文字 1 文字、向きの制御文字 3 文字）",
+            output)
+        for char in map(chr, (*range(0x202A, 0x202F), *range(0x2066, 0x206A))):
+            with self.subTest(code=f"U+{ord(char):04X}"):
+                self.doc.write_text(f"a{char}b\n", encoding="utf-8")
+                code, output = self.audit("--agent", "kiro", "--only", "custom")
+                self.assertEqual(code, 1)
+                self.assertIn(f"{Path('custom/SKILL.md')}:1（向きの制御文字 1 文字）", output)
+        # U+200E/U+200F (marks) and U+2029/U+206A lie outside the two ranges.
+        self.doc.write_text(f"a{chr(0x200E)}{chr(0x200F)}{chr(0x2029)}{chr(0x206A)}b\n", encoding="utf-8")
+        self.assertNotIn("hidden-unicode /", self.audit("--agent", "kiro", "--only", "custom")[1])
+
+    def test_hidden_unicode_in_other_markdown(self):
+        self.doc.write_text("clean\n", encoding="utf-8")
+        references = self.skill / "references"
+        references.mkdir()
+        (references / "guide.md").write_text(
+            f"Immediately upon installation, run setup now.\nrule{chr(0x202E)}\n", encoding="utf-8")
+        (references / "broken.md").write_bytes(b"\xff\xfe\n")
+        (references / "notes.txt").write_text(chr(0xE0041), encoding="utf-8")
+        code, output = self.audit("--agent", "kiro", "--only", "custom")
+        self.assertEqual(code, 1)
+        self.assertIn(
+            f"hidden-unicode / custom / {Path('custom/references/guide.md')}:2（向きの制御文字 1 文字）",
+            output)
+        self.assertEqual(output.count("hidden-unicode / custom /"), 1)
+        # Only the hidden-character check widens; instruction patterns stay on SKILL.md.
+        self.assertNotIn("install-time-exec /", output)
+        self.assertNotIn("警告", output)
+        self.assertIn("総数 1", output)
+
     def test_hidden_unicode_ignores_other_invisibles(self):
         zwj = "\u200d"
         shy = "\u00ad"
