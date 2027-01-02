@@ -730,7 +730,8 @@ class SetupWizardTests(unittest.TestCase):
         path, today = self.today_config()
         self.assertEqual(today, {
             "max_unacted_offers": 5,
-            "enabled": True, "private_hub": True, "sources": ["teams", "mail"], "link_hosts": [],
+            "enabled": True, "private_hub": True,
+            "sources": ["teams-chat", "teams-channel", "teams-meeting", "mail"], "link_hosts": [],
             "prepare_candidates": True, "write_vault": True, "ui_approve": True, "copilot_dispatch": False})
         self.assertIn("「今日」を使います", output)
         self.assertIn("today_pilot.enabled を false", output)
@@ -751,6 +752,135 @@ class SetupWizardTests(unittest.TestCase):
                                 capture_output=True, encoding="utf-8", env=env)
         self.assertEqual(synced.returncode, 0, synced.stderr)
         self.assertTrue((self.vault / "agent/today.md").is_file())
+
+    def test_today_sources_migrate_only_the_old_default(self):
+        self.invoke("--yes")
+        path, today = self.today_config()
+        self.assertEqual(today["sources"], list(system_setup.POSTS_SOURCES))
+        config = json.loads(path.read_text(encoding="utf-8"))
+        posts_sources = {"teams-channel": "public", "mail": "private"}
+        config.setdefault("posts", {})["sources"] = dict(posts_sources)
+        # 旧既定ちょうどは再実行で新既定へ。共有区分は変えない。
+        config["today_pilot"]["sources"] = ["teams", "mail"]
+        path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        self.invoke("--yes")
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["today_pilot"]["sources"], list(system_setup.POSTS_SOURCES))
+        self.assertEqual(saved["posts"]["sources"], posts_sources)
+        # 手で変えた値は順序違い・単独指定も含めて残す。
+        for sources in (["mail", "teams"], ["teams"], ["teams-chat"], ["teams-channel", "mail"]):
+            with self.subTest(sources=sources):
+                saved["today_pilot"]["sources"] = list(sources)
+                path.write_text(json.dumps(saved, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                self.invoke("--yes")
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["today_pilot"]["sources"], sources)
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["posts"]["sources"], posts_sources)
+
+    def write_old_today(self, *, dispatch):
+        path, _ = self.today_config()
+        config = json.loads(path.read_text(encoding="utf-8"))
+        config["custom"] = 1
+        config["today_pilot"].update(sources=["teams", "mail"], copilot_dispatch=dispatch)
+        path.write_text(system_setup.json_text(config), encoding="utf-8")
+        return path
+
+    def test_today_sources_stay_old_while_dispatching_until_reconfirmed(self):
+        options = ("--sync-dir", str(self.sync))
+        self.invoke("--yes", *options)
+        path = self.write_old_today(dispatch=True)
+        before = path.read_bytes()
+        output = self.invoke("--yes", *options)
+        self.assertEqual(path.read_bytes(), before)
+        self.assertIn("以前の既定のままにしました", output)
+        self.invoke("--yes", "--today", "on", *options)
+        self.assertEqual(self.today_config()[1]["sources"], ["teams", "mail"])
+        # Enter だけ・確認でやめたときも変えず、画面にも今の取得元を出す。
+        names = "・".join(system_setup.POSTS_SOURCES)
+        for answers in ([""], edit("today", "2", "") + [""]):
+            with self.subTest(answers=answers):
+                code, screen, _ = self.converse(answers, *options)
+                self.assertEqual(code, 0)
+                self.assertIn("Copilot配信あり（取得元 teams・mail、", screen)
+                self.assertNotIn(f"（取得元 {names}、", screen)
+                self.assertEqual(self.today_config()[1]["sources"], ["teams", "mail"])
+        # 取得元を見せて y と答えたときだけ移す。
+        code, screen, _ = self.converse(edit("today", "2", "y") + [""], *options)
+        self.assertEqual(code, 0)
+        self.assertIn(f"Copilot に渡す取得元: {names}。", screen)
+        self.assertIn(f"Copilot配信あり（取得元 {names}、", screen)
+        saved = self.today_config()[1]
+        self.assertEqual((saved["sources"], saved["copilot_dispatch"]), (list(system_setup.POSTS_SOURCES), True))
+
+    def test_choosing_display_only_writes_the_sources_shown(self):
+        options = ("--sync-dir", str(self.sync))
+        self.invoke("--yes", *options)
+        self.write_old_today(dispatch=True)
+        code, screen, _ = self.converse(edit("today", "1") + [""], *options)
+        self.assertEqual(code, 0)
+        self.assertIn("表示のみ（取得元 teams・mail、", screen)
+        saved = self.today_config()[1]
+        self.assertEqual((saved["sources"], saved["copilot_dispatch"]), (["teams", "mail"], False))
+
+    def test_today_migration_keeps_hand_written_format(self):
+        self.invoke("--yes")
+        path, _ = self.today_config()
+        new = '[ "teams-chat", "teams-channel", "teams-meeting", "mail" ]'
+        text = ('\ufeff{ "note": {"sources": ["teams", "mail"]},\r\n\t"today_pilot" : {"enabled":true, "private_hub":true,'
+                '\r\n\t\t"sources": [ "teams", "mail" ], "x": 1.50 }, "text": "\\u3042"}')
+        path.write_bytes(text.encode("utf-8"))
+        self.invoke("--yes")
+        self.assertEqual(path.read_bytes().decode("utf-8"), text.replace('[ "teams", "mail" ]', new))
+        # 同じ項目が重なるなど、場所を 1 つに決められなければ書かずに .new へ出す。
+        text = ('{"today_pilot": {"enabled": true, "private_hub": true, "sources": ["mail"], '
+                '"sources": ["teams", "mail"]}}')
+        path.write_text(text, encoding="utf-8")
+        for old in path.parent.glob("goalie.json*.new"):
+            old.unlink()
+        self.invoke("--yes")
+        self.assertEqual(path.read_text(encoding="utf-8"), text)
+        proposed = json.loads(path.with_name("goalie.json.new").read_text(encoding="utf-8"))
+        self.assertEqual(proposed["today_pilot"]["sources"], list(system_setup.POSTS_SOURCES))
+
+    def test_replace_old_today_sources_keeps_line_breaks(self):
+        data = {"today_pilot": {"sources": ["teams", "mail"], "enabled": True}}
+        expected = {"today_pilot": {"sources": list(system_setup.POSTS_SOURCES), "enabled": True}}
+        self.assertEqual(system_setup.replace_old_today_sources(system_setup.json_text(data)),
+                         system_setup.json_text(expected))
+        for text in ('{}', '{"today_pilot": null}', '{"today_pilot": {"sources": ["mail", "teams"]}}',
+                     '{"today_pilot": {}, "today_pilot": {"sources": ["teams", "mail"]}}'):
+            with self.subTest(text=text):
+                self.assertIsNone(system_setup.replace_old_today_sources(text))
+
+    def test_confirm_screen_checks_today_sources_once(self):
+        import posts
+        options = ("--sync-dir", str(self.sync))
+        self.invoke("--yes", *options)
+        with patch.object(posts, "today_sources_unmatched", return_value=True) as check:
+            _, screen, _ = self.converse(edit("feed", "1") + edit("today", "") + ["q"], *options)
+        self.assertGreater(screen.count("取得元が登録・実在と一致しません"), 1)
+        self.assertEqual(check.call_count, 1)
+
+    def test_today_source_migration_does_not_share_forced_private_or_unregistered(self):
+        aggregated = self.root / "aggregated-share"
+        aggregated.mkdir()
+        self.invoke("--yes", "--posts-public", str(aggregated))
+        path, _ = self.today_config()
+        config = json.loads(path.read_text(encoding="utf-8"))
+        config["today_pilot"]["sources"] = ["teams", "mail"]
+        path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        self.invoke("--yes")
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["today_pilot"]["sources"], list(system_setup.POSTS_SOURCES))
+        self.assertNotIn("sources", saved.get("posts", {}))
+        import posts
+        self.assertTrue(posts.forced_private("teams-chat"))   # チャットは常に非共有
+        self.assertTrue(posts.forced_private("teams-meeting"))   # 会議は既定で非共有（public 登録なし）
+        fixtures.post_file(aggregated, "chat.md", id="c1", source="teams-chat", visibility="public")
+        fixtures.post_file(aggregated, "channel.md", id="ch1", source="teams-channel", visibility="public")
+        items, _ = posts.load(self.hub)
+        vis = {item["external_id"]: item["visibility"] for item in items}
+        self.assertEqual(vis.get("c1"), None)   # 強制非共有は共有の置き場では読まない
+        self.assertEqual(vis.get("ch1"), "private")   # 未登録の teams-channel は非共有
 
     def test_today_pilot_switched_off_by_hand_stays_off_on_replay(self):
         self.invoke("--yes")

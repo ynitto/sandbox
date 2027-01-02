@@ -162,6 +162,37 @@ class PersonalOpsTest(unittest.TestCase):
         self.assertIn("警告 共有する取得元 — 設定を読めません", output)
         self.assertEqual(path.read_text(encoding="utf-8"), "{")
 
+    def test_doctor_warns_when_today_sources_match_nothing(self):
+        public = self.root / "today-posts"
+        public.mkdir()
+        path = self.hub / ".goalie/config/goalie.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "posts": {"public": [str(public)], "private": [], "sources": {}},
+            "today_pilot": {"enabled": True, "private_hub": True, "sources": ["teams"]},
+        }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        hidden = public / "note.md"
+        hidden.write_text(
+            "---\nschema_version: 1\nsource: secret-src\nscope: general\nvisibility: public\n"
+            "id: s1\nposted_at: 2026-12-19T09:00:00+09:00\nauthor: a\n---\n本文\n", encoding="utf-8")
+        os.utime(hidden, (time.time() - 60,) * 2)
+        before = path.read_bytes()
+        _, output = self.cli("system", "doctor", "--dir", self.hub)
+        self.assertIn("「今日」の取得元が、共有区分の登録および実在する取得元と一致しません", output)
+        self.assertIn("追加しても共有の許可にはなりません", output)
+        self.assertNotIn("secret-src", output)
+        self.assertEqual(path.read_bytes(), before)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["today_pilot"]["sources"] = ["mail"]
+        mail = public / "mail.md"
+        mail.write_text(
+            "---\nschema_version: 1\nsource: mail\nscope: inbox\nvisibility: public\n"
+            "id: m1\nposted_at: 2026-12-19T09:00:00+09:00\nauthor: a\n---\n本文\n", encoding="utf-8")
+        os.utime(mail, (time.time() - 60,) * 2)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        _, matched = self.cli("system", "doctor", "--dir", self.hub)
+        self.assertNotIn("「今日」の取得元が、共有区分の登録および実在する取得元と一致しません", matched)
+
     def test_doctor_shows_unknown_keys_inventory_and_curate_hold_without_changing_result(self):
         import knowledge_curate as kc
         public, private = self.root / "aggregated", self.root / "aggregated-private"

@@ -2104,6 +2104,12 @@ body
         report = posts.inventory(self.hub)
         # 未登録の source は識別子の形（mail.v2 など）でも名前を出さない。teams の 1 件は heartbeat。
         self.assertEqual(report["sources"], {"(未登録)": 3, "teams": 2})
+        post_file(self.private, "channel.md", id="ch1", source="teams-channel")
+        post_file(self.private, "chat.md", id="c1", source="teams-chat")
+        named = posts.inventory(self.hub)
+        self.assertEqual(named["sources"]["teams-channel"], 1)
+        self.assertEqual(named["sources"]["teams-chat"], 1)
+        self.assertNotIn("秘密の取得元", named["sources"])
         self.assertEqual(report["schema"], {"(その他)": 1, "1": 4})
         text = "\n".join(posts.inventory_lines(report) + [posts.inventory_summary(report)])
         for secret in ("秘密", "版", "whiteboard", "secret", "x" * 41, "mail.v2"):

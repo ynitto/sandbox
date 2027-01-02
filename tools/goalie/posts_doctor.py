@@ -14,8 +14,9 @@ import posts
 import runner
 
 
-# 設定や非共有ファイルから任意の取得元名を出さない。
-SOURCES = ("teams-chat", "teams", "teams-dm", "teams-meeting", "meeting", "mail")
+# 設定や非共有ファイルから任意の取得元名を出さない。既知の汎用名だけを並べ、ほかは「その他」。
+# 旧名 "teams" は既存の集約・台帳互換のため残す。
+SOURCES = ("teams-chat", "teams-channel", "teams", "teams-dm", "teams-meeting", "meeting", "mail")
 
 
 def _group(name):
@@ -218,6 +219,9 @@ def run(hub: Path) -> int:
                 all_private_declared=posts.sources_state(block) == "empty",
                 file_scopes=scopes, compare_record=cache.compare)
             print(cache.summary())
+        unmatched = posts.today_sources_doctor_line(hub, known=posts.item_sources(items))
+        if unmatched:
+            print(unmatched)
         _report(hub, ledger, items, warnings, seen, held, scopes, cache)
         after = path.stat()
         if (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):

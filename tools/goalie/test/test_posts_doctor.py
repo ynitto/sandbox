@@ -115,6 +115,52 @@ class PostsDoctorTests(unittest.TestCase):
                 goalie.main([*argv, "--reconcile-source", "teams"])
         self.assertEqual(cache.read_bytes(), before)
 
+    def test_channel_source_is_named_and_today_mismatch_hides_custom_names(self):
+        self.write("teams-channel")
+        posts.load(self.hub)
+        output = self.diagnose()
+        self.assertIn("teams-channel　台帳 1 / 記録済み競合 0 / 直接読取 1 / 台帳と同一版競合 0", output)
+        path = self.hub / ".goalie/config/goalie.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["today_pilot"] = {"enabled": True, "private_hub": True, "sources": ["teams"]}
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        warned = self.diagnose()
+        self.assertIn("「今日」の取得元が、共有区分の登録および実在する取得元と一致しません", warned)
+        self.assertNotIn("custom-source", warned)
+
+    def test_today_check_reuses_the_direct_scan(self):
+        self.write("teams-channel")
+        posts.load(self.hub)
+        path = self.hub / ".goalie/config/goalie.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["today_pilot"] = {"enabled": True, "private_hub": True, "sources": ["teams", "mail"]}
+        path.write_text(json.dumps(data), encoding="utf-8")
+        with patch.object(posts, "read_places", wraps=posts.read_places) as scan:
+            output = self.diagnose()
+        self.assertEqual(scan.call_count, 1)
+        self.assertEqual(output.count("「今日」の取得元が"), 1)
+
+    def test_today_sources_scan_only_when_registration_cannot_decide(self):
+        def check(wanted, registered, present=()):
+            configure(self.hub, private=[self.private], sources=dict.fromkeys(registered, "private"))
+            today = {"enabled": True, "sources": wanted}
+            items = [{"source": name} for name in present]
+            with patch.object(posts, "read_places", return_value=(items, [])) as scan:
+                result = posts.today_sources_unmatched(self.hub, today)
+                self.assertEqual(posts.today_sources_unmatched(self.hub, today, known=set(present)), result)
+            return result, scan.call_count
+
+        self.assertEqual(check(["teams-chat", "mail"], ["mail"]), (False, 0))
+        self.assertEqual(check(["teams", "mail"], ["teams"], ["teams-chat"]), (False, 0))
+        self.assertEqual(check(["teams-chat"], ["mail"], ["teams-chat"]), (False, 1))
+        # 旧名が残り実名しか無ければ、mail が一致していても不一致。旧名の投稿が実在すれば一致。
+        for name in ("teams-chat", "teams-channel", "teams-meeting"):
+            with self.subTest(name=name):
+                self.assertEqual(check(["teams", "mail"], ["mail", name], ["mail"]), (True, 1))
+                self.assertEqual(check(["teams", "mail"], ["mail"], ["mail", name]), (True, 1))
+                self.assertEqual(check(["teams", "mail"], ["mail", name], ["teams"]), (False, 1))
+        self.assertEqual(check(["teams", "mail"], ["mail"], ["mail"]), (False, 1))
+
     def test_no_ledger_or_unreadable_ledger(self):
         self.assertIn("版台帳がありません", self.diagnose(1))
         path = posts._scope_ledger_path(self.hub)
