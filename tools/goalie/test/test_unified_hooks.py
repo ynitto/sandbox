@@ -199,6 +199,34 @@ class UnifiedHooks(unittest.TestCase):
         self.assertIsNone(g0("edit", path="docs/goalie.json"))
         self.assertIsNone(g0("bash", command="cat goalie.json"))
 
+    def test_confirm_release_apply_is_human_only(self):
+        def g0(command):
+            return discipline.g0(self.state, self.ws, "bash", {"command": command})
+
+        for command in (
+            "python tools/goalie/goalie.py posts check --dir hub --release-meetings --confirm-release tok",
+            "goalie posts check --dir hub --release-source teams --confirm-release tok",
+            'python "C:\\work\\tools\\goalie\\goalie.py" posts check --dir hub --release-meetings --confirm-release=tok',
+            "python tools/goalie/goalie.py posts --dir hub check --release-meetings --confirm-release tok",
+            """bash -c 'python tools/goalie/goalie.py posts check --dir hub --release-meetings --confirm-release tok'""",
+            'powershell -Command "python tools/goalie/goalie.py posts check --dir hub --release-source teams --confirm-release=tok"',
+            "python tools/goalie/goalie.py posts check --dir hub --release-meetings --confirm-rel tok",
+            "python tools/goalie/goalie.py posts check --dir hub --release-meetings --confirm-rel=tok",
+        ):
+            with self.subTest(denied=command):
+                self.assertIn("人が実行", g0(command) or "")
+        for command in (
+            "python tools/goalie/goalie.py posts check --dir hub --release-meetings",
+            "python tools/goalie/goalie.py posts check --dir hub --release-source teams",
+            "python tools/goalie/goalie.py posts check --dir hub --reconcile-source teams --confirm-reconcile tok",
+            "python tools/goalie/goalie.py posts check --dir hub --reconcile-source teams --confirm-rec tok",
+            "echo goalie posts check --confirm-release tok",
+            'grep --confirm-release tools/goalie/README.md',
+            'python tools/goalie/goalie.py work add --dir hub "posts check --confirm-release"',
+        ):
+            with self.subTest(allowed=command):
+                self.assertIsNone(g0(command))
+
     def test_goalie_install_is_denied_by_working_folder(self):
         folder = self.ws / "tools/goalie"
         self.assertIn("人が実行", discipline.g0(self.state, folder, "bash", {"command": "python install.py"}) or "")
