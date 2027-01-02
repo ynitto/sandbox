@@ -539,7 +539,7 @@ def render_goalie_config(hub: Path, sync: Path, artifacts: Path, *, posts_public
         # ソースごとの共有の上限と非共有の Copilot 利用は本人が書く設定。やり直しても消さない。
         kept = saved.get("posts")
         if isinstance(kept, dict):
-            for key in ("sources", "allow_private_copilot"):
+            for key in ("sources", "kinds", "allow_private_copilot"):
                 if key in kept:
                     places[key] = kept[key]
     # 前回の位置のまま置き換える（再実行で並びが変わると差分として扱われる）。
@@ -694,7 +694,7 @@ FIELDS = {
     "posts_public": ("共有の書き出しフォルダ", "共有用の集約文書を読みます。置くだけでは共有になりません。"),
     "posts_private": ("非共有の書き出しフォルダ", "非共有の原文は vault・同期・検索索引の外に置きます。"),
     "posts_me": ("自分の呼び名", "自分宛ての投稿に印を付けます。未設定なら印を付けません。"),
-    "posts_sources": ("取得元ごとの共有区分", "未登録は非共有です。チャット・DM・会議は共有できません。"),
+    "posts_sources": ("取得元ごとの共有区分", "未登録は非共有です。チャット・DM は共有できません。"),
     "posts_copilot": ("非共有をCopilotに渡す", "未設定は渡しません。渡すと非共有の投稿も要約・提案・ナレッジの対象です。"),
     "retention": ("古い記録の片付け", "未設定は消しません。有効にするときは対象の件数と最古日を確認します。"),
     "feed": ("出来事の一覧", "既定は使います。止めると一覧への追加と振り分けが止まります。"),
@@ -1344,13 +1344,13 @@ class Wizard:
                 print("取得元名を重複なく指定し、値は public か private にしてください。")
                 return
             sources[name] = value
-        forced = any(value == "public" and posts.forced_private_source(name) for name, value in sources.items())
+        forced = any(value == "public" and posts.private_class(name) == "fixed" for name, value in sources.items())
         try:
             if forced:
                 raise ValueError
             posts.read_sources({"sources": sources})
         except ValueError:
-            print("チャット・DM・会議には個人の会話が含まれるため非共有に固定されています。")
+            print("チャット・DM には個人の会話が含まれるため非共有に固定されています。")
             return
         self.posts_changes["sources"] = sources
 
@@ -2505,7 +2505,7 @@ class Wizard:
             self.note("集約マークダウン: フィード・「今日」・印付けが、共有と非共有の置き場所の集約マークダウンを読みます"
                       "（書き換えません）。非共有の投稿は posts.allow_private_copilot が true のときだけ Copilot に渡します。")
             self.note("共有として扱うのは posts.sources に public で登録したソースだけです（未登録は非共有。"
-                      "Teams のチャット・会議は登録にかかわらず非共有）。")
+                      "チャット・DM は登録にかかわらず非共有。会議の種類は posts.kinds の meeting を public にしたときだけ共有）。")
         if private:
             self.note("非共有投稿の本文は出来事ノートに、題名・パスはハブの索引や収穫結果に残ります。"
                       "本人専用の Vault とハブを使い、Git の送信先や同期先のアクセス権を確認してください。")

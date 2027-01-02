@@ -53,6 +53,7 @@ goalie      集約マークダウン を読む ─→ 差分検出（ID＋本文
 - 非共有の置き場所から読んだ投稿は、書き方にかかわらず非共有。共有の置き場所で `visibility: private` のファイル・投稿は読まずに警告する。
 - `sources` はソースごとの共有の上限（2026-12-26 レビュー対応で追加）。`public` で登録したソースだけが共有になりうる。`posts.sources` が未設定、または取得元が未登録なら非共有です。形式不正や強制非共有の取得元への `public` 指定は設定エラーです。未登録のソースは共有の置き場所にあっても非共有として読み、check に注意を 1 行出す（取り込みの完了判定は妨げない）。`private` で登録したソースが共有の置き場所にあれば読まずに警告する。ウィザードはやり直しても `sources` と `allow_private_copilot` を消さない。
 - 読み手の最低限の契約として、Teams のチャット・DM・会議は常に非共有（`posts.forced_private`）。`source` が `teams-chat`・`teams-dm`・`teams-meeting`・`meeting`、または `source: teams` で `channel`・`scope`・置き場所内のフォルダの先頭（`teams/` の次）が `chat`・`chats`・`dm`・`meeting`・`meetings` のもの。宣言が `public` でも非共有の Copilot 利用には明示的な許可が必要。共有の置き場所にあれば集約側の振り分けの誤りとして読まずに警告する。設定は対象を厳しくする方にだけ働き、非共有に固定されたソース名を `public` で登録した `sources` は読み込みで拒否する。
+- 会議の固定は 2027-01-02 に廃止した（利用者の判断）。既定は非共有のまま、会議の取得元は `posts.sources`、`kind: meeting` と Teams の会議の位置は `posts.kinds` の `meeting` を `public` にしたときだけ共有になりうる。チャット・DM は固定のまま。過去の非共有の記録は戻さない。上と下の会議の記述より、この項を優先する。
 
 ### 書式
 

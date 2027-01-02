@@ -76,10 +76,10 @@ python goalie.py posts check --dir C:/work/hub
 
 ## 非共有の振り分け
 
-次のものは、書き方や設定にかかわらず goalie が常に非共有として扱う最低限の契約です。`visibility: public` と書き誤っても、作られた要約や提案は共有側に出ません。
+次のものは、goalie が非共有として扱う最低限の契約です。チャット・DM は設定でも共有にできません。会議は既定で非共有で、利用者が設定したときだけ共有になります。`visibility: public` と書き誤っても、作られた要約や提案は共有側に出ません。
 
-- `source` が `teams-chat`・`teams-dm`・`teams-meeting`・`meeting` のもの。
-- `source: teams` で、`channel`・`scope`・置き場所の中のフォルダのいずれかが、チャット・DM・会議の位置（先頭が `chat`・`chats`・`dm`・`meeting`・`meetings`。`teams/` で始まる場合はその次）にあるもの。例: `channel: teams/chat/田中`。
+- `source` が `teams-chat`・`teams-dm` のもの（常に）。`teams-meeting`・`meeting` のもの（`posts.sources` に `public` で登録していない場合）。
+- `source: teams` で、`channel`・`scope`・置き場所の中のフォルダのいずれかの途中に、`chat`・`chats`・`dm` があるもの（常に）。`meeting`・`meetings` があるもの（`posts.kinds` の `meeting` を `public` にしていない場合）。例: `channel: teams/chat/田中`。
 
 これらが共有側のフォルダにあると、goalie は読まずに警告します（共有側のフォルダは同期・索引の対象なので、置いた時点で漏れています）。外の集約側は次を守ります。
 
@@ -89,9 +89,11 @@ python goalie.py posts check --dir C:/work/hub
 
 同じ投稿 ID の版が共有側と非共有側で同じ版の日時のまま食い違うと、goalie は保留して警告します。このとき関わった版のうち最も厳しい区分を記録するので、後で非共有側のファイルが一時的に欠けても、共有側の古い版がモデルの対象に戻ることはありません。
 
-### 種類（kind）は見ない
+### 種類（kind）
 
-`kind` の行は書いてあっても読み飛ばします。区分にも棚卸しにも使わないので、会議・チャット・DM は非共有側のフォルダに置くか、`visibility: private` で示します。同じ `visibility` を 2 回書いても、大文字小文字を変えて重ねても、ファイルと投稿の両方に書いても、最も厳しい値（`private`）が効きます。
+`kind` は非共有に狭める目印として読みます。`dm` と未知の種類は常に非共有です。`meeting` は既定で非共有で、`goalie.json` の `posts` に `"kinds": {"meeting": "public"}` を書くと、取得元の登録・置き場所・`visibility` に従います。既知の種類も、種類だけでは共有になりません。過去に非共有と記録した投稿は、設定を変えても自動で共有に戻りません。
+
+同じ `visibility` を 2 回書いても、大文字小文字を変えて重ねても、ファイルと投稿の両方に書いても、最も厳しい値（`private`）が効きます。
 
 ## 運用の要求
 
