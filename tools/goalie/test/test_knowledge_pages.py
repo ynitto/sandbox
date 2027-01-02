@@ -492,6 +492,62 @@ class PagesTests(unittest.TestCase):
         self.assertEqual((row["title"], row["status"]), ("Wiki「契約」を直す", "pending"))
         self.assertEqual(goalie.proposal_sources(self.ws, row), ("public", "ok"))
 
+    def test_stopped_while_sending_checks_the_box_before_sending_again(self):
+        self.post("a", "障害の原因はログの肥大化でした", day=1)
+        with patch.object(runner, "submit", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_pages()
+        self.assertTrue(self.ledger()["pending"]["sending"])
+        result = self.run_pages()
+        self.assertEqual(result["collected"], "unsent")
+        self.assertEqual(result["submitted"], "submitted")
+        self.assertEqual(len(list((self.box / "pending").glob("*-knowledge-pages.md"))), 1)
+        self.assertNotIn("sending", self.ledger()["pending"])
+        ledger = self.ledger()
+        ledger["pending"]["sending"] = True
+        kp.save_ledger(self.ws, ledger)
+        result = self.run_pages()
+        self.assertEqual(result["collected"], "waiting")
+        self.assertEqual(len(list((self.box / "pending").glob("*-knowledge-pages.md"))), 1)
+        self.assertTrue(self.ledger()["pending"]["sending"])   # 再編は待ちのあいだ sending を残す
+
+    def test_unknown_execution_is_not_resent(self):
+        self.post("a", "障害の原因はログの肥大化でした", day=1)
+        self.run_pages()
+        job = self.ledger()["pending"]["job_id"]
+        self.assertEqual(runner.claim_next(self.box), job)
+        self.assertIsNone(runner.claim_next(self.box, stale_sec=0))
+        self.assertTrue((self.box / "held" / "unknown" / f"{job}.md").exists())
+        self.assertEqual(self.run_pages()["collected"], "waiting")
+        self.assertEqual(self.ledger()["pending"]["job_id"], job)
+        self.assertEqual([p.stem for p in (self.box / "pending").glob("*.md")], [])
+        self.assertTrue((self.box / "running" / f"{job}.md").exists())
+
+    def test_changed_post_is_not_applied(self):
+        from posts_fixtures import revise
+        path = self.post("a", "障害の原因はログの肥大化でした", day=1)
+        self.run_pages()
+        pending = self.ledger()["pending"]
+        self.assertEqual(runner.claim_next(self.box), pending["job_id"])
+        runner.finish(self.box, pending["job_id"], "ok", json.dumps({
+            "batch_id": pending["batch_id"],
+            "bundles": [{"id": pending["bundles"][0]["id"], "actions": [
+                {"op": "new", "type": "対処", "title": "障害", "question": "原因は？",
+                 "lines": [self.line("原因", "ログの肥大化", "m1")]}]}]}, ensure_ascii=False))
+        revise(path, path.read_text(encoding="utf-8").replace("ログの肥大化", "設定の誤り"))
+        self.run_pages(NOW + dt.timedelta(minutes=15))
+        self.assertEqual(self.ledger()["pages"], {})
+        self.assertEqual(self.ledger()["failures"], {})
+
+    def test_private_before_claim(self):
+        self.post("a", "障害の原因はログの肥大化でした", day=1)
+        self.run_pages()
+        job_id = self.ledger()["pending"]["job_id"]
+        fixtures.configure(self.ws, private=[self.shared])
+        self.assertIsNone(runner.claim_next(self.box))
+        self.assertTrue((self.box / "tmp" / f"{job_id}.withdrawn.md").exists())
+        self.assertEqual(self.ledger()["pages"], {})
+
 
 if __name__ == "__main__":
     unittest.main()
