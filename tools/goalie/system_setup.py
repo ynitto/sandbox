@@ -50,6 +50,8 @@ SYNC_DIRS = ("inbox", "proposal-inbox", "outbox")
 # install.py がいつも入れるスキル。ltm-use と skill-selector は git-skill-manager の registry.py を読む。
 STANDARD_SKILLS = ("persona-use", "ltm-use", "wiki-use", "statemachine-use", "gitlab-idd", "obsidian-use",
                    "git-skill-manager", "skill-selector")
+# 導入対象から外したスキル。前回の選択に残っていても、未導入とは扱わない。
+RETIRED_SKILLS = frozenset({"codd-gate"})
 WIKI_DIRS = ("memory", "atom", "topic", "memo", "shared", "meta")
 INSTALL_HINT = "リポジトリの clone で python tools/goalie/install.py を実行してください"
 REPORT_HEADING = "# パーソナルエージェント初期設定レポート\n"
@@ -951,7 +953,7 @@ class Wizard:
         # install.py で選んだスキル。記録が無ければ前回の設定を保つ。
         for names in (self.installed.get("local_skills"), self.settings.get("local_skills")):
             if isinstance(names, list) and all(isinstance(name, str) for name in names):
-                self.local_skills = list(names)
+                self.local_skills = [name for name in names if name not in RETIRED_SKILLS]
                 break
         self.select_tools()
 

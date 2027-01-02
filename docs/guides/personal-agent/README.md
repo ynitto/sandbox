@@ -12,7 +12,7 @@
 導入・更新する内容
   1. 基準フォルダ: C:/work（前回）
   2. 外部スキル: drawio、playwright-cli、defuddle、graphify、obsidian-markdown、obsidian-bases、json-canvas、obsidian-cli、obsidian-headless、knap、yomiyasu、caveman
-  3. リポジトリ内スキル: 自動 8個、追加 agentic-search、grill-with-docs、commit-pr-writer、doc-drift-detector、codd-gate、tacit-knowledge
+  3. リポジトリ内スキル: 自動 8個、追加 agentic-search、grill-with-docs、commit-pr-writer、doc-drift-detector、tacit-knowledge
   スキルの導入・更新先　C:\Users\you\.copilot\skills（配布ファイルは置き換え、設定値は保持）
   playwright-cli、graphify は CLI も導入・更新します（npm / PyPI）。
 Enter: この内容で導入 / 番号: 変更 / c: 変わる内容を見る（変更なし） / q: 中止 >
@@ -23,19 +23,19 @@ goalie と change-watch は、基準フォルダの配下（`tools/goalie/`、`t
 - **初回と、リポジトリや基準フォルダを変えたとき**は、続けて[初期設定ウィザード](#初期設定ウィザード)を開きます。
 - **更新のとき**は、前回の設定のまま、定期実行の設定やプロンプトを新しい版に合わせて作り直します。結果は `setup-report.md` に残ります。手編集したファイルは残し、新しい内容を `.new` などの別ファイルに出します。
 
-**既定で26個のスキルを導入し、再実行時に更新します。** Copilot は `~/.copilot/skills/` に入れます。`KIRO_HOME` が設定されている場合はその配下の `skills/`、それ以外で `~/.kiro/` または PATH 上の `kiro-cli`・`kiro` を検出した場合は `~/.kiro/skills/` にも同じものを入れます。
+**既定で25個のスキルを導入し、再実行時に更新します。** Copilot は `~/.copilot/skills/` に入れます。`KIRO_HOME` が設定されている場合はその配下の `skills/`、それ以外で `~/.kiro/` または PATH 上の `kiro-cli`・`kiro` を検出した場合は `~/.kiro/skills/` にも同じものを入れます。
 
 | 取得元 | 対象 |
 |---|---|
 | リポジトリ内の標準8個 | `persona-use`、`ltm-use`、`wiki-use`、`statemachine-use`、`gitlab-idd`、`obsidian-use`、`git-skill-manager`、`skill-selector` |
-| リポジトリ内の補助6個 | `agentic-search`、`grill-with-docs`、`commit-pr-writer`、`doc-drift-detector`、`codd-gate`、`tacit-knowledge` |
+| リポジトリ内の補助5個 | `agentic-search`、`grill-with-docs`、`commit-pr-writer`、`doc-drift-detector`、`tacit-knowledge` |
 | 外部の5個 | `drawio`、`yomiyasu`、`caveman`、`playwright-cli`、`graphify` |
 | Obsidian 公式7個 | `obsidian-markdown`、`obsidian-bases`、`json-canvas`、`obsidian-cli`、`obsidian-headless`、`defuddle`、`knap` |
 
 「外部スキル」と「リポジトリ内スキル」では番号をカンマで区切って複数選べます。選択は次回も使います。外しても導入済みのスキルは削除しません。
 
 - `obsidian-use` などリポジトリ内のスキルは手元の `.github/skills/` に合わせます。最新のリポジトリを取得してから実行してください。
-- [外部スキルのインストーラー](../../../tools/skill-installer/README.md)は配布元の版と照合します。`playwright-cli` は npm、`graphify` は PyPI から CLI も導入・更新します。`codd-gate` の CLI や draw.io Desktop は別途導入してください。
+- [外部スキルのインストーラー](../../../tools/skill-installer/README.md)は配布元の版と照合します。`playwright-cli` は npm、`graphify` は PyPI から CLI も導入・更新します。draw.io Desktop は別途導入してください。
 - Obsidian 公式7個は「外部スキル」でのみ扱い、公式の [obsidianmd/obsidian-skills](https://github.com/obsidianmd/obsidian-skills) から取得します。オフラインでは「外部スキル」で `0` を入力すると、公式7個を含む外部スキルの導入・更新をスキップします。
 - 配布ファイル（`SKILL.md` やスクリプトなど）は手編集したものも更新対象です。旧版と確認できない内容は `skill-backups/` に控えてから置き換えます。手元だけにある設定ファイルは削除しません。
 

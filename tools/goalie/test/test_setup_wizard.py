@@ -1366,7 +1366,7 @@ class SetupWizardTests(unittest.TestCase):
                     self.assertTrue((skills / "tacit-knowledge" / resource).is_file(), resource)
                 expected_names = {*names, "obsidian-use", "git-skill-manager", "skill-selector",
                                   "agentic-search", "grill-with-docs",
-                                  "commit-pr-writer", "doc-drift-detector", "codd-gate", "tacit-knowledge"}
+                                  "commit-pr-writer", "doc-drift-detector", "tacit-knowledge"}
                 self.assertEqual({path.name for path in skills.iterdir()}, expected_names)
                 for name in expected_names:
                     original = system_setup.REPO / ".github/skills" / name
@@ -1415,6 +1415,15 @@ class SetupWizardTests(unittest.TestCase):
         for registry, modified in registries:
             self.assertEqual(registry.read_bytes(), json.dumps(expected).encode("utf-8"))
             self.assertEqual(registry.stat().st_mtime_ns, modified)
+
+    def test_retired_skill_in_previous_choice_is_not_reported_missing(self):
+        self.install_files("--root-dir", self.root)
+        home = system_setup.setup_home()
+        system_setup.remember(home, install={"source": str(system_setup.REPO),
+                                             "local_skills": ["agentic-search", "codd-gate"]})
+        output = self.invoke("--check")
+        self.assertNotIn("スキルが入っていません", output)
+        self.assertNotIn("codd-gate", output)
 
     def test_unreadable_registries_are_preserved_and_reported(self):
         for agent, content in ((".copilot", b"\xffbroken"), (".kiro", b'{"skill_configs": []}')):

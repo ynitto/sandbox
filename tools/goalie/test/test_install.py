@@ -172,9 +172,9 @@ class InstallTests(unittest.TestCase):
     # ---- 画面
 
     def test_first_run_confirms_then_opens_setup_and_remembers_choices(self):
-        codd = str(install.LOCAL_SKILLS.index("codd-gate") + 1)
+        drift = str(install.LOCAL_SKILLS.index("doc-drift-detector") + 1)
         code, screen, regenerate, setup = self.start(
-            "1", str(self.root), "2", "99", "0", "1", "", "3", codd, "", "")
+            "1", str(self.root), "2", "99", "0", "1", "", "3", drift, "", "")
         self.assertEqual(code, 0, screen)
         self.assertIn("2. 外部スキル: " + install.EXTERNAL_SKILLS[0] + "\n", screen)
         self.assertIn("表示された番号を入力してください", screen)
@@ -184,8 +184,8 @@ class InstallTests(unittest.TestCase):
         record = system_setup.install_record(self.home)
         self.assertEqual(record["source"], str(install.REPO))
         self.assertEqual(record["external_skills"], [install.EXTERNAL_SKILLS[0]])
-        self.assertNotIn("codd-gate", record["local_skills"])
-        self.assertFalse((self.skills / "codd-gate").exists())
+        self.assertNotIn("doc-drift-detector", record["local_skills"])
+        self.assertFalse((self.skills / "doc-drift-detector").exists())
         _, screen, _, _ = self.start("q")   # 次の回も同じ選択から始める
         self.assertIn("2. 外部スキル: " + install.EXTERNAL_SKILLS[0] + "\n", screen)
 
