@@ -771,16 +771,18 @@ goalie は、外の収集の仕組みが書いた**集約マークダウン**を
 - チャット・DM は設定や共有の宣言にかかわらず常に非共有です。共有の置き場所では読まずに警告します。対象は `source` の名前にチャット・DM を含むもの（`teams-chat`・`teams-dm` など）と、Teams・会議の `source` で `channel`・`scope`・置き場所からのフォルダの途中に `chat`・`chats`・`dm` があるものです。
 - 会議は既定で非共有です。共有するときは次を書きます（共有の置き場所に置くことと、取得元の `public` 登録も必要です）。取得元と種類の両方に当てはまる投稿は両方の設定が要ります。
   - 会議の取得元（`teams-meeting`・`meeting` など）: `"sources": {"teams-meeting": "public"}`
-  - 種類が会議の投稿（`kind: meeting`）と、`source: teams` で `channel`・`scope`・フォルダの途中に `meeting`・`meetings` があるもの: `"kinds": {"meeting": "public"}`（`kinds` に書けるのは `meeting` だけです）
-- 種類（`kind`）は非共有に狭める目印として読みます。`dm`、共有にしていない `meeting`、未知の種類は、置き場所・`visibility`・取得元の登録にかかわらず非共有です。既知の共有の種類（`channel`・`mail` など）と `chat` は、種類だけでは共有にしません。過去に非共有と記録した投稿は、設定を変えても自動で共有に戻しません。会議だけは、次の操作で確認してから戻せます。
+  - 種類が会議の投稿（`kind: meeting`）と、`source: teams` で `channel`・`scope`・フォルダの途中に `meeting`・`meetings` があるもの: `"kinds": {"meeting": "public"}`
+- goalie が知らない種類（例: `kind: whiteboard`）も既定で非共有です。共有するときは `"kinds": {"whiteboard": "public"}` のように種類の名前ごとに登録します（大文字小文字・全角半角・`_` と `-` の違いは同じ名前とみなします）。会議は表記によらず `meeting` と書きます。DM などの固定の種類と既知の種類（`mail` など）は `kinds` に書けません。1 つの投稿に違う種類を重ねて書いたときは、全部が共有できる種類のときだけ共有になります。
+- 種類（`kind`）は非共有に狭める目印として読みます。`dm`、共有にしていない `meeting` と未知の種類は、置き場所・`visibility`・取得元の登録にかかわらず非共有です。既知の共有の種類（`channel`・`mail` など）と `chat` は、種類だけでは共有にしません。過去に非共有と記録した投稿は、設定を変えても自動で共有に戻しません。次の操作で確認してから戻せます。
 
   ```powershell
-  python goalie.py posts check --dir C:/work/hub --release-meetings
-  # 表示されたファイルを確かめ、取得・集約・goalie の定期処理を停止してから確認番号を指定する
+  python goalie.py posts check --dir C:/work/hub --release-meetings        # 会議の投稿
+  python goalie.py posts check --dir C:/work/hub --release-source teams     # 取得元の投稿すべて（--release-scope <scope> で絞れます）
+  # 表示されたファイルを確かめ、取得・集約・goalie の定期処理を停止してから、同じ指定に確認番号を付ける
   python goalie.py posts check --dir C:/work/hub --release-meetings --confirm-release <確認番号>
   ```
 
-  候補は、今の設定で共有になる会議の投稿だけです。非共有の置き場所にも写しがある投稿、`visibility: private` の投稿、チャット・DM は戻しません。競合や読み取りの異常がある投稿・取得範囲は保留します。作成済みの出来事・提案・非共有側のまとめは非共有のまま残ります。会議以外の理由で非共有にしていた会議も候補に出るので、ファイルを確かめてから確定してください。
+  候補は、今の設定と置き場所で共有になる投稿だけです。非共有の置き場所にも写しがある投稿、`visibility: private` の投稿、チャット・DM は戻しません。競合や読み取りの異常がある投稿・取得範囲は保留します。作成済みの出来事・提案・非共有側のまとめは非共有のまま残ります。意図して非共有にしていた投稿も候補に出るので、ファイルを確かめてから確定してください。
 - 非共有の置き場所から読んだ投稿は、ファイルの書き方にかかわらず非共有として扱います。共有の置き場所に `visibility: private` のファイル・投稿があれば、読まずに警告します。
 - 非共有の置き場所は Vault・同期フォルダ・Git の外に置きます。ウィザードは非共有の置き場所に、全件を Git から外す `.gitignore` を置きます。
 - `me` は本人の呼び名です。印付けと、フィードの本人宛ての判定に使います。
