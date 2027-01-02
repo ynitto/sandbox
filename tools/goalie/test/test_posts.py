@@ -2420,6 +2420,81 @@ body
         self._set_kinds({"meeting": "private"})
         self.assertEqual(shared(fresh=False), {"source"})
 
+    def release(self, *args):
+        out = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(out):
+            code = posts.main(["check", "--dir", str(self.hub), "--release-meetings", *args])
+        return code, out.getvalue()
+
+    def _visibilities(self):
+        return {row["external_id"]: row["visibility"] for row in self.load()[0]}
+
+    def test_release_meetings_returns_only_meetings_after_confirmation(self):
+        import posts_mark
+        both = {"teams": "public", "teams-meeting": "public"}
+        post_file(self.public, "source.md", id="source", source="teams-meeting")
+        post_file(self.public, "kind.md", id="kind", kind="meeting")
+        post_file(self.public, "dm.md", id="dm", kind="dm")
+        moved = post_file(self.private, "a.md", id="moved", kind="meeting")
+        both_sides = post_file(self.private, "b.md", id="both", kind="meeting")
+        plain = post_file(self.private, "c.md", id="plain")
+        post_file(self.private, "keep.md", id="keep")   # 非共有側の取得範囲を残す
+        items = {row["external_id"]: row for row in self.load()[0]}
+        self.assertEqual(self.release()[0], 0)
+        self.assertIn("戻せる会議の投稿: 0 件", self.release()[1])   # 設定する前は候補にしない
+        ledger = posts_mark.load_ledger(self.hub)
+        ledger["marks"]["teams:general:moved"] = {"body_hash": items["moved"]["body_hash"], "visibility": "private",
+                                                  "assignee": "田中"}
+        posts_mark.save_ledger(self.hub, ledger)
+        configure(self.hub, [self.public], [self.private], sources=both)
+        self._set_kinds({"meeting": "public"})
+        for file in (moved, plain):   # 共有側へ移した
+            file.rename(self.public / file.name)
+        (self.public / "b.md").write_bytes(both_sides.read_bytes())
+        before = self._visibilities()
+        self.assertEqual({before[key] for key in ("source", "kind", "moved", "both", "plain", "keep")}, {"private"})
+        path = self.hub / ".goalie/discovery/intake-versions.json"
+        raw = path.read_bytes()
+        code, output = self.release()
+        self.assertEqual(code, 0, output)
+        self.assertIn("戻せる会議の投稿: 3 件", output)
+        self.assertIn("kind.md: 1 件", output)
+        for name in ("dm.md", "b.md", "c.md"):
+            self.assertNotIn(name, output)
+        self.assertEqual(path.read_bytes(), raw)   # 確認だけでは変えない
+        token = output.split("確認番号: ")[1].splitlines()[0]
+        self.assertEqual(self.release("--confirm-release", "bad")[0], 1)
+        self.assertEqual(path.read_bytes(), raw)
+        self.assertEqual(self.release("--confirm-release", token)[0], 0)
+        after = self._visibilities()
+        self.assertEqual({key for key, value in after.items() if value == "public"}, {"source", "kind", "moved"})
+        self.assertEqual(after["plain"], "private")
+        self.assertEqual(posts_mark.load_ledger(self.hub)["marks"]["teams:general:moved"]["assignee"], "田中")
+        self.assertIn("戻せる会議の投稿: 0 件", self.release()[1])
+        self.assertEqual(len(json.loads(path.read_text(encoding="utf-8"))["releases"][0]["identities"]), 3)
+        self._set_kinds({"meeting": "private"})   # 設定を戻せばまた非共有になる
+        self.assertNotIn("kind", self._visibilities())
+
+    def test_release_meetings_holds_changed_or_unreadable_posts(self):
+        stamp = "2026-12-19T09:00:00Z"
+        file = post_file(self.public, "kind.md", id="kind", kind="meeting", observed_at=stamp)
+        self.load()
+        self._set_kinds({"meeting": "public"})
+        self.load()   # 版も非共有として記録される
+        token = self.release()[1].split("確認番号: ")[1].splitlines()[0]
+        post_file(self.public, "kind.md", id="kind", kind="meeting", observed_at=stamp, body="同じ版で差し替え")
+        code, output = self.release()
+        self.assertEqual(code, 1)
+        self.assertIn("保留: 1 件", output)
+        self.assertEqual(self.release("--confirm-release", token)[0], 1)
+        file.unlink()
+        post_file(self.public, "kind.md", id="kind", kind="meeting", observed_at=stamp)
+        (self.private / "broken.md").write_bytes(b"\xff\xfe\x00")   # 非共有の写しかもしれない
+        code, output = self.release()
+        self.assertEqual(code, 1)
+        self.assertNotIn("確認番号", output)
+        self.assertEqual(self._visibilities(), {"kind": "private"})
+
     def test_invalid_kinds_are_rejected_and_old_settings_do_not_widen(self):
         for kinds in ({"dm": "public"}, {"meeting": "maybe"}, {"mail": "public"}, ["meeting"], {"meeting": ["public"]}):
             with self.subTest(kinds=kinds):

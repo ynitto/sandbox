@@ -2464,6 +2464,116 @@ def reconcile_versions(hub: Path, source: str, scope: str | None = None, confirm
     return 0
 
 
+def _without_meetings(sources: Ceilings) -> Ceilings:
+    """会議の共有設定だけを外した上限。今の設定で共有になる投稿のうち、会議の設定によるものを見分けるために使う。"""
+    return Ceilings({name: value for name, value in sources.items() if private_class(name) != "meeting"})
+
+
+def release_meetings(hub: Path, confirm: str | None = None) -> int:
+    """会議を共有にする設定の前に非共有と記録された会議の投稿を、人が確認した場合だけ共有に戻す。
+
+    候補は、今の集約と設定では共有になり、会議の設定を外すと共有にならず、版か印の台帳にだけ非共有の記録が残る投稿。
+    今も非共有の写し・宣言がある投稿と、読み取りに異常がある取得範囲は戻さない。作成済みの出来事・提案は変えない。"""
+    import posts_mark
+    import runner
+    hub = Path(hub)
+    path = _scope_ledger_path(hub)
+    _check_scope_path(path)
+    with posts_mark.LedgerLock(hub), runner.result_export_lock(path.with_suffix(".lock"), blocking=True):
+        ledger = runner.read_export_json(path)
+        if (not isinstance(ledger, dict) or ledger.get("hash_version") != HASH_VERSION
+                or not all(isinstance(ledger.get(k), dict) for k in ("sources", "versions"))):
+            raise ValueError("現行の版台帳を確認できません。通常の posts check を先に実行してください")
+        places = read_roots(hub)
+        if places is None:
+            raise ValueError("集約の置き場所が未設定です")
+        block = read_config(hub)
+        if "intake" in _read_settings(hub) or block.keys() - CONFIG_KEYS:
+            raise ValueError("旧設定または未知の posts 設定があります。先に通常の posts check で確認してください")
+        sources = read_sources(block)
+        marks = posts_mark.load_ledger(hub)   # 新旧の印台帳が併存していれば止まる
+        seen, held, file_scopes = {}, {}, {}
+        # 控えではなく、今ある集約を直接走査する。
+        items, warnings = read_places(places, seen_scopes=seen, held=held, sources=sources, file_scopes=file_scopes)
+        strict, _ = read_places(places, sources=_without_meetings(sources))
+        closed = {item["identity"] for item in strict if item["visibility"] == "public"}
+        # ID まで分かった誤配置は held で除外済み。ほかの投稿は止めない。
+        warnings = [w for w in warnings if not (w["kind"] == "misplaced" and w["identity"])]
+        versions = ledger["versions"]
+        meetings, problems, blocked = [], {}, 0
+        for item in items:
+            if item["visibility"] == "public" and not item["deleted"] and item["identity"] not in closed:
+                meetings.append(item)
+        blockers = {}
+        for source in sorted({item["source"] for item in meetings}):
+            ids, scopes, unknown, found = _reconcile_blockers(source, None, ledger, seen, held, warnings, file_scopes)
+            problems.update({(w["kind"], w["path"], w["reason"]): w for w in found})
+            if unknown:
+                _print_reconcile_problems(list(problems.values()), ids, scopes, True)
+                return 1
+            blockers[source] = ids, scopes
+        candidates, files = {}, Counter()
+        for item in meetings:
+            key = item["identity"]
+            prior, mark = versions.get(key), marks["marks"].get(key)
+            recorded = isinstance(prior, dict) and prior.get("visibility") == "private"
+            marked = isinstance(mark, dict) and mark.get("visibility") == "private"
+            if not recorded and not marked:
+                continue
+            ids, scopes = blockers[item["source"]]
+            rank = [_moment(item["observed_at"]).timestamp(), item["deleted"]]
+            # 競合・古い版は先に再受理で解消する。版の記録が無いもの（誤配置で読まなかった分）は新しく受理される。
+            readable = not recorded or prior == {"visibility": "private"} or (
+                _valid_rank(prior.get("rank")) and _valid_reaccepted_rank(prior)
+                and (rank > prior["rank"] or (rank == _accepted_rank(prior)
+                                              and prior.get("hash") == item["content_hash"])))
+            if key in ids or (item["source"], item["scope"]) in scopes or not readable:
+                blocked += 1
+                continue
+            candidates[key] = {"rank": rank, "hash": item["content_hash"], "path": item["path"],
+                               "version": prior if recorded else None, "mark": mark if marked else None}
+            files[item["path"]] += 1
+        if problems:
+            _print_reconcile_problems(list(problems.values()), set().union(*(b[0] for b in blockers.values())),
+                                      set().union(*(b[1] for b in blockers.values())), False)
+        token = _hash(json.dumps([str(hub.resolve()), "release-meetings", block, candidates],
+                                 ensure_ascii=False, sort_keys=True))
+        print(f"共有に戻せる会議の投稿: {len(candidates)} 件 / 競合・読み取りの異常で保留: {blocked} 件")
+        if not confirm:
+            for name, count in sorted(files.items()):
+                print(f"  {name}: {count} 件")
+            if candidates:
+                print("以前に別の理由で非共有にした会議が含まれることがあります。上のファイルを確かめてください。")
+                print(f"確認番号: {token}")
+                print("共有してよければ、取得・集約・goalie の定期処理を停止してから"
+                      " --confirm-release に確認番号を指定してください。")
+            elif not meetings:
+                print("今の設定で共有になる会議の投稿はありません。posts.sources と posts.kinds を確認してください。")
+            return int(bool(blocked))
+        if confirm != token or not candidates:
+            raise ValueError("確認番号が一致しないか対象が変わりました。再度確認してください")
+        audit = ledger.setdefault("releases", [])
+        if not isinstance(audit, list):
+            raise ValueError("共有に戻した記録が不正です")
+        # 印 → 版の順。途中で止まっても版の台帳が非共有のまま残り、同じ操作でやり直せる。
+        if any(row["mark"] for row in candidates.values()):
+            for key, row in candidates.items():
+                if row["mark"]:
+                    marks["marks"][key] = dict(row["mark"], visibility="public")
+            posts_mark.save_ledger(hub, marks)
+        for key, row in candidates.items():
+            if row["version"] == {"visibility": "private"}:
+                del versions[key]
+            elif row["version"]:
+                versions[key] = dict(row["version"], visibility="public")
+        audit.append({"at": dt.datetime.now(dt.timezone.utc).isoformat(), "digest": token,
+                      "identities": sorted(candidates)})
+        _atomic_write(path, json.dumps(ledger, ensure_ascii=False).encode())
+    print(f"共有に戻しました: {len(candidates)} 件。次の読み込みから共有として扱います。"
+          "作成済みの出来事・提案・非共有側のまとめは変更していません。")
+    return 0
+
+
 def _restricted(hub: Path, identities: set[str], rows: list[dict], warnings: list[dict], private_ids: set[str]) -> None:
     """共有→非共有・削除・版違いになった投稿の派生物を逆引きして止める（derivatives.on_restricted）。
 
@@ -3138,10 +3248,21 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--reconcile-older", action="store_true", help="外で再生成した現在の古い版も確認候補に含める（最高到達版は維持）")
     check.add_argument("--reconcile-deletion", action="store_true", help="例外: 削除状態の変更も再受理候補に含める（--reconcile-older 必須）")
     check.add_argument("--confirm-reconcile", help="再受理候補の確認番号を指定して適用する")
+    check.add_argument("--release-meetings", action="store_true",
+                       help="会議を共有にする設定の前に非共有と記録した会議の投稿を、共有に戻す候補を確認する（既定は確認のみ）")
+    check.add_argument("--confirm-release", help="共有に戻す候補の確認番号を指定して適用する（--release-meetings と併用）")
     for command in (listing, check):
         command.add_argument("--dir", required=True, help="ハブのフォルダ")
     args = parser.parse_args(argv)
     try:
+        if args.command == "check" and (args.release_meetings or args.confirm_release is not None):
+            if not args.release_meetings:
+                parser.error("--release-meetings が必要です")
+            if (args.refresh_cache or args.summary or args.reconcile_source is not None
+                    or args.reconcile_scope is not None or args.confirm_reconcile is not None
+                    or args.reconcile_older or args.reconcile_deletion):
+                parser.error("--release-meetings は再受理・--summary・--refresh-cache と併用できません")
+            return release_meetings(Path(args.dir), args.confirm_release)
         if args.command == "check" and (args.reconcile_source is not None or args.reconcile_scope is not None
                                         or args.confirm_reconcile is not None or args.reconcile_older or args.reconcile_deletion):
             if args.refresh_cache:
