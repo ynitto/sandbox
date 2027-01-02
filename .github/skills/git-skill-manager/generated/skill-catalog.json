@@ -1,6 +1,6 @@
 {
   "generated_by": "generate_skill_catalog.py",
-  "total_skills": 102,
+  "total_skills": 103,
   "categories": {
     "integration": 8,
     "orchestration": 9,
@@ -17,7 +17,7 @@
     "documentation": 3,
     "document": 8,
     "git": 1,
-    "unknown": 8,
+    "unknown": 9,
     "research": 6,
     "data": 1,
     "analytics": 1,
@@ -36,7 +36,7 @@
     "experimental": 59,
     "stable": 21,
     "core": 11,
-    "unknown": 9,
+    "unknown": 10,
     "domain": 1,
     "deprecated": 1
   },
@@ -813,6 +813,17 @@
       ],
       "triggers": [],
       "has_scripts": true,
+      "has_references": false
+    },
+    {
+      "name": "functional-domain-modeling",
+      "description": "Python・TypeScript の業務仕様を型と純粋関数で表す。関数型ドメインモデリング（Functional Domain Modeling）、DDD の状態遷移や不変条件の設計・実装・レビュー、フラグや nullable が絡む業務ロジックのリファクタリング、ID の取り違え防止、Result と副作用の分離に使う。",
+      "version": "unknown",
+      "tier": "unknown",
+      "category": "unknown",
+      "tags": [],
+      "triggers": [],
+      "has_scripts": false,
       "has_references": false
     },
     {

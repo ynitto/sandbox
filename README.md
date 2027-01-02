@@ -3,7 +3,7 @@
 AIエージェント（GitHub Copilot / Claude Code）の能力を拡張するスキル集。
 スキルは `.github/skills/` に配置された SKILL.md で定義され、エージェントが読み込むことで特定のタスクを高品質に実行できるようになる。
 
-## スキル一覧（全 102 スキル）
+## スキル一覧（全 103 スキル）
 
 ### 基盤スキル（常時ロード）— 11
 
@@ -55,12 +55,13 @@ AIエージェント（GitHub Copilot / Claude Code）の能力を拡張する�
 | **sincerity** | 事実性、十分な出典、透明性を重視し、検証可能な正確さを最優先する回答を作成するスキル |
 | **kpt** | セッションを振り返り Keep・Problem・Try を洗い出す。Try は次のセッションで効いたかを確かめられる形で記録し、次の振り返りで前回の Try を検証する。「振り返って」「KPT して」などで発動する |
 
-### 設計・モデリング — 5
+### 設計・モデリング — 6
 
 | スキル | 概要 |
 |--------|------|
 | **api-designer** | REST / GraphQL API の設計・ドキュメント生成・バリデーション方針を支援する |
 | **domain-modeler** | DDD に基づくドメインモデルを設計し Mermaid classDiagram として出力する。既存コードからの DDD モデル抽出（逆引きモード）も持つ |
+| **functional-domain-modeling** | Python・TypeScript の業務ルールや状態遷移を型と純粋関数で表現し、不正な状態を防ぐ |
 | **dynamodb-designer** | DynamoDB テーブル設計・インデックス戦略・クエリ最適化を支援する |
 | **ui-designer** | デザインシステムに基づいた UI 実装ガイドラインを提供する |
 | **grill-with-docs** | 計画・設計をラウンド制の反復質問で徹底的に詰めながら、確定した用語を CONTEXT.md に、重い決定を docs/adr/ に即時記録するスキル |

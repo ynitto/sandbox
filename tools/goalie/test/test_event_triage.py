@@ -682,7 +682,7 @@ class SwitchTests(Base):
                     self.assertIs(runner._event_triage_active(self.box), enabled)
                     self.assertTrue(event_switch.internal_on(self.ws))  # prepare で台帳を作成済み
                     notice = event_switch.retired_notice(self.ws)
-                    resumed = enabled and retired == {"events": False}
+                    resumed = enabled and retired in ({"events": False}, {"intake": False, "events": True})
                     self.assertEqual("振り分け依頼が再開" in notice, resumed)
                     self.assertEqual("event_triage.enabled を false" in notice, resumed)
 

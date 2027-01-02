@@ -773,14 +773,15 @@ class SetupWizardTests(unittest.TestCase):
     def test_today_migration_keeps_hand_written_format(self):
         self.invoke("--yes")
         path, _ = self.today_config()
+        # 既定ONで不足項目を補う変更が起きないよう、振り分けと候補収集は設定済みにする。
         new = '[ "teams-chat", "teams-channel", "teams-meeting", "mail" ]'
-        text = ('\ufeff{ "note": {"sources": ["teams", "mail"]},\r\n\t"today_pilot" : {"enabled":true, "private_hub":true,'
+        text = ('\ufeff{ "event_triage": {}, "harvest": {}, "note": {"sources": ["teams", "mail"]},\r\n\t"today_pilot" : {"enabled":true, "private_hub":true,'
                 '\r\n\t\t"sources": [ "teams", "mail" ], "x": 1.50 }, "text": "\\u3042"}')
         path.write_bytes(text.encode("utf-8"))
         self.invoke("--yes")
         self.assertEqual(path.read_bytes().decode("utf-8"), text.replace('[ "teams", "mail" ]', new))
         # 同じ項目が重なるなど、場所を 1 つに決められなければ書かずに .new へ出す。
-        text = ('{"today_pilot": {"enabled": true, "private_hub": true, "sources": ["mail"], '
+        text = ('{"event_triage": {}, "harvest": {}, "today_pilot": {"enabled": true, "private_hub": true, "sources": ["mail"], '
                 '"sources": ["teams", "mail"]}}')
         path.write_text(text, encoding="utf-8")
         for old in path.parent.glob("goalie.json*.new"):
