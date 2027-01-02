@@ -2568,7 +2568,7 @@ def describe_warning(warning: dict) -> str:
 
 # ---------------------------------------------------------------- 書式の棚卸し（読むだけ・集計だけ）
 # 実物の集約マークダウンが想定の書式とどれだけ違うかを、件数・種別・キー名だけで見せる。
-# 題・投稿 ID・書き手・scope・パス・本文は出さない。source は登録済み（posts.sources）か teams・mail の名前だけ、
+# 題・投稿 ID・書き手・scope・パス・本文は出さない。source は登録済み（posts.sources）か既知の汎用名だけ、
 # schema_version は読める版だけ出す。未知のキー名と
 # .md 以外の拡張子は共有の置き場の分だけ名前を出し、非共有の置き場の分は区分の件数だけにする。投稿の属性の
 # 未知のキーは、投稿節の属性の並びを終わらせた 1 行だけを数える（空行・本文の行は数えない）。visibility の
@@ -2585,8 +2585,11 @@ SHAPES = {"single": "1ファイル1投稿", "multi": "複数投稿", "no_posts":
 INVENTORY_LINE_CHARS = 64 * 1024   # 1 回に読む行の長さの上限（超える行は先頭だけで判定し、残りは読み流す）
 META_KEYS = frozenset({"id", "schema_version", "source", "scope", "channel", "visibility", "kind"})
 # source の名前を出すのは posts.sources に public で登録済みか、この既知の取得元のときだけ。どちらも非共有で
-# 登録したものは除く（「(非共有の取得元)」の件数）。ほかは「(未登録)」の件数。
-KNOWN_SOURCES = frozenset({"teams", "mail"})
+# 登録したものは除く（「(非共有の取得元)」の件数）。ほかは「(未登録)」の件数。任意の未登録名は出さない。
+# 旧名 "teams" は既存の集約データ互換のため残す（「今日」の照合は完全一致なので既定には使わない）。
+KNOWN_SOURCES = frozenset({
+    "teams", "teams-chat", "teams-channel", "teams-dm", "teams-meeting", "meeting", "mail",
+})
 OTHER_VALUE = "(その他)"
 UNREGISTERED_VALUE = "(未登録)"
 PRIVATE_SOURCE_VALUE = "(非共有の取得元)"
@@ -2635,7 +2638,7 @@ def _schema_label(value) -> str:
 
 
 def _source_label(value, sources: dict[str, str]) -> str:
-    """棚卸しに出す source。共有可（posts.sources に public で登録）か既知の取得元（teams・mail）で、かつ
+    """棚卸しに出す source。共有可（posts.sources に public で登録）か既知の汎用取得元で、かつ
     非共有で登録していないものだけ正規化した名前を出す。非共有で登録した取得元は「(非共有の取得元)」、
     それ以外は「(未登録)」（無ければ「(なし)」）。識別子の形でも未登録の名前は出さない（秘密でない保証がない）。"""
     if not str(value or "").strip():
@@ -3078,6 +3081,60 @@ def defaults_doctor_line(hub: Path) -> str:
     if not allow_private(block) and isinstance(today, dict) and today.get("enabled") is True:
         line += "。非共有を渡さないため、「今日」に非共有の問い・おすすめは作られません"
     return ("警告 " + line) if unset else line
+
+
+# 「今日」の以前の既定にあった名前と、それに代わる実名。
+OLD_TEAMS_SOURCE = "teams"
+TEAMS_SOURCES = frozenset({"teams-chat", "teams-channel", "teams-meeting"})
+
+
+def item_sources(items: list[dict]) -> set[str]:
+    return {item["source"] for item in items if isinstance(item.get("source"), str) and item["source"]}
+
+
+def today_sources_unmatched(hub: Path, today=None, *, known: set[str] | None = None) -> bool:
+    """「今日」の取得元が、登録済み posts.sources とも実在の source とも一つも重ならない。
+
+    旧名 "teams" が残り、登録・実在には Teams の実名しか無いときも、ほかの取得元の一致にかかわらず不一致とする。
+    known は読み取り済みの実在の source。無ければ、登録だけで決まらないときに限り集約を全件読む。
+    名前は返さない。today_pilot.sources への追加は共有の許可ではない。
+    """
+    data = _read_settings(hub)
+    if today is None:
+        today = data.get("today_pilot") if isinstance(data, dict) else None
+    if not isinstance(today, dict) or today.get("enabled") is not True:
+        return False
+    allowed = today.get("sources")
+    if not isinstance(allowed, list) or not allowed or not all(isinstance(name, str) for name in allowed):
+        return False
+    wanted = set(allowed)
+    try:
+        block = config_block(data)
+        registered = read_sources(block)
+        # 旧名が登録に無ければ、実在するかを見るまで決められない。
+        old_name = OLD_TEAMS_SOURCE in wanted and OLD_TEAMS_SOURCE not in registered
+        if not old_name and not wanted.isdisjoint(registered):
+            return False
+        if known is None:
+            places = read_roots(hub)
+            items = read_places(places, sources=registered,
+                                all_private_declared=sources_state(block) == "empty")[0] if places else []
+            known = item_sources(items)
+    except (OSError, ValueError, TypeError, RecursionError):
+        return False
+    names = known | set(registered)
+    if old_name and OLD_TEAMS_SOURCE not in names and not TEAMS_SOURCES.isdisjoint(names):
+        return True
+    return bool(names) and wanted.isdisjoint(names)
+
+
+def today_sources_doctor_line(hub: Path, *, known: set[str] | None = None) -> str | None:
+    """不一致なら 1 行。取得元の名前は出さない。合否には数えない。"""
+    if today_sources_unmatched(hub, known=known):
+        return ("警告 「今日」の取得元が、共有区分の登録および実在する取得元と一致しません。"
+                "投稿が「今日」に載らないことがあります。today_pilot.sources を集約の source 名に合わせてください"
+                "（追加しても共有の許可にはなりません）")
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:

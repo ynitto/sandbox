@@ -426,13 +426,65 @@ OLD_DAGS = ("goalie-harvest.yaml", "intake-adapters.yaml", "intake-mark.yaml", "
 
 
 # 集約マークダウンの取得元（source）のうち、「今日」が既定で読むもの。
-POSTS_SOURCES = ("teams", "mail")
+# 実名は teams-chat / teams-channel / teams-meeting。旧既定の "teams" は完全一致しない。
+# today_pilot.sources への追加は共有の許可ではない（posts.sources と強制非共有は別）。
+POSTS_SOURCES = ("teams-chat", "teams-channel", "teams-meeting", "mail")
+# 前の版のウィザードが書いた「今日」の取得元。これちょうどのときだけ新既定へ置き換える。
+OLD_TODAY_SOURCES = ["teams", "mail"]
 # 「今日」（today_pilot）の既定。enabled だけを false にすれば全体が止まる。
 TODAY_DEFAULTS = {
     "enabled": True, "private_hub": True, "sources": list(POSTS_SOURCES), "link_hosts": [],
     "prepare_candidates": True, "write_vault": True, "ui_approve": True, "copilot_dispatch": False,
     "max_unacted_offers": 5,
 }
+
+
+def migrate_today_sources(block, *, confirmed: bool = False):
+    """保存済み today_pilot.sources が旧既定 ["teams", "mail"] ちょうどのときだけ新既定へ置き換える。
+
+    順序違い・単独の ["teams"] など、旧既定と異なる手書きの値は変えない。
+    Copilot へ配信中なら、配信する対象が広がるため、画面で配信を選び直して確認したとき（confirmed）だけ置き換える。
+    posts.sources は触らない。today_pilot.sources への追加は共有の許可ではない。
+    """
+    if (isinstance(block, dict) and block.get("sources") == OLD_TODAY_SOURCES
+            and (confirmed or block.get("copilot_dispatch") is not True)):
+        return {**block, "sources": list(POSTS_SOURCES)}
+    return block
+
+
+JSON_SPACE = re.compile(r"[ \t\r\n]*")
+
+
+def json_member(text: str, start: int, name: str) -> tuple[int, int] | None:
+    """正しい JSON の text[start] から始まるオブジェクトで、name の値がある範囲。1 つに決まらなければ None。"""
+    if text[start:start + 1] != "{":
+        return None
+    decoder = json.JSONDecoder()
+    spans = []
+    at = JSON_SPACE.match(text, start + 1).end()
+    while text[at:at + 1] == '"':
+        key, at = decoder.raw_decode(text, at)
+        at = JSON_SPACE.match(text, JSON_SPACE.match(text, at).end() + 1).end()   # コロンの次の値
+        _, end = decoder.raw_decode(text, at)
+        if key == name:
+            spans.append((at, end))
+        at = JSON_SPACE.match(text, end).end()
+        if text[at:at + 1] != ",":
+            break
+        at = JSON_SPACE.match(text, at + 1).end()
+    return spans[0] if len(spans) == 1 else None
+
+
+def replace_old_today_sources(text: str) -> str | None:
+    """goalie.json の本文のうち、旧既定の today_pilot.sources の配列だけを新既定にする。特定できなければ None。"""
+    start = JSON_SPACE.match(text, 1 if text.startswith("\ufeff") else 0).end()
+    today = json_member(text, start, "today_pilot")
+    span = json_member(text, today[0], "sources") if today else None
+    old = re.fullmatch(r'(\[\s*)"teams"(\s*,\s*)"mail"(\s*\])', text[slice(*span)]) if span else None
+    if old is None:
+        return None
+    names = old[2].join(json.dumps(name) for name in POSTS_SOURCES)   # 区切りの改行・字下げも元のまま使う
+    return text[:span[0]] + old[1] + names + old[3] + text[span[1]:]
 
 
 def saved_today(hub: Path) -> dict | None:
@@ -457,14 +509,17 @@ def today_active(block) -> bool:
     return isinstance(block, dict) and block.get("enabled") is True and block.get("private_hub") is True
 
 
-def today_label(mode: str, block) -> str:
+def today_label(mode: str, block, *, unmatched: bool = False) -> str:
     """確認画面の「今日のページ」。配信の有無と、読む取得元・本人専用ハブの宣言を 1 行で示す。"""
     if mode != "on" or not isinstance(block, dict):
         return "停止"
     sources = block.get("sources")
     names = "・".join(str(name) for name in sources) if isinstance(sources, list) and sources else "なし"
     hub = "本人専用ハブ" if block.get("private_hub") is True else "本人専用ハブの宣言なし"
-    return ("Copilot配信あり" if block.get("copilot_dispatch") is True else "表示のみ") + f"（取得元 {names}、{hub}）"
+    line = ("Copilot配信あり" if block.get("copilot_dispatch") is True else "表示のみ") + f"（取得元 {names}、{hub}）"
+    if unmatched:
+        line += "。取得元が登録・実在と一致しません"
+    return line
 
 
 def today_vault_label(block) -> str:
@@ -850,6 +905,7 @@ class Wizard:
         self.digest_choice = None
         self.picked_feed: str | None = None
         self.picked_today: str | None = None
+        self.today_match: tuple | None = None   # 「今日」の取得元の照合結果（条件, 不一致か）
         self.picked_dispatch: bool | None = None   # 「今日」の Copilot 配信を画面で選び直したときだけ
         self.picked_private_vault: bool | None = None   # 「今日」の Vault が本人専用かを画面で選んだときだけ
         self.picked_places: dict[str, list[str]] = {}
@@ -1101,7 +1157,8 @@ class Wizard:
         """
         saved = saved_today(self.hub)
         current = (saved or {}).get("today_pilot")
-        kept = current if isinstance(current, dict) else {}
+        confirmed = self.picked_today == "on" and self.picked_dispatch is True   # 取得元を見せて確認済み
+        kept = migrate_today_sources(current, confirmed=confirmed) if isinstance(current, dict) else {}
         for source, value in (("変更", self.picked_today), ("指定", self.args.today)):
             if value in TODAY_MODES:
                 self.sources["today"] = source
@@ -1116,7 +1173,8 @@ class Wizard:
             return "off", {}
         if saved:
             self.sources["today"] = "前回"
-            return self.with_private_vault("on" if today_active(current) else "off", saved)
+            kept_saved = {"today_pilot": kept} if isinstance(current, dict) else saved
+            return self.with_private_vault("on" if today_active(current) else "off", kept_saved)
         written = self.settings.get("today_pilot")
         if "today_pilot" in self.settings and not (isinstance(written, str) and written in TODAY_MODES):
             self.sources["today"] = "前回の設定が不正なため停止"
@@ -1128,6 +1186,24 @@ class Wizard:
             return self.with_private_vault(written, {"today_pilot": {**TODAY_DEFAULTS, "enabled": written == "on"}})
         self.sources["today"] = "既定"
         return self.with_private_vault("on", {"today_pilot": dict(TODAY_DEFAULTS)})
+
+    def today_sources_unmatched(self) -> bool:
+        """確認画面用。「今日」の取得元が登録・実在と一致しないか。名前は出さない。
+
+        集約の全件読みを伴うことがあるので、ハブ・設定ファイル・取得元が同じ間は前の結果を使う。
+        """
+        block = self.today_block.get("today_pilot") if isinstance(self.today_block, dict) else None
+        if not isinstance(block, dict):
+            return False
+        try:
+            info = path_stat(self.hub / GOALIE_CONFIG)
+            key = (self.hub, info and (info.st_mtime_ns, info.st_size),
+                   json.dumps([block.get("enabled"), block.get("sources")]))
+            if self.today_match is None or self.today_match[0] != key:
+                self.today_match = (key, posts.today_sources_unmatched(self.hub, block))
+            return self.today_match[1]
+        except (OSError, ValueError, TypeError, RecursionError):
+            return False
 
     def with_private_vault(self, mode: str, block: dict) -> tuple[str, dict]:
         """画面で明示したときだけ private_vault を載せる。未選択では書き足さない。"""
@@ -1226,7 +1302,8 @@ class Wizard:
             "retention": retention_label,
             "feed": "使う" if self.feed == "on" else "使わない",
             "digest": DIGEST_MODES[mode] + (("（ON）" if followed else "（OFF）") if mode == "1" else ""),
-            "today": today_label(self.today, self.today_block.get("today_pilot")),
+            "today": today_label(self.today, self.today_block.get("today_pilot"),
+                                 unmatched=self.today_sources_unmatched()),
             "today_vault": (
                 "未設定（選択を反映できません）"
                 if self.picked_private_vault is not None
@@ -1596,7 +1673,8 @@ class Wizard:
             self.picked_dispatch = False if answer == "1" else None
         elif answer == "2":
             current = (saved_today(self.hub) or {}).get("today_pilot")
-            block = {**TODAY_DEFAULTS, **(current if isinstance(current, dict) else {})}
+            kept = migrate_today_sources(current, confirmed=True) if isinstance(current, dict) else {}
+            block = {**TODAY_DEFAULTS, **kept}
             sources = block.get("sources")
             names = "・".join(str(name) for name in sources) if isinstance(sources, list) and sources else "なし"
             print(f"Copilot に渡す取得元: {names}。このハブを他人と共有していない（本人専用ハブ）として扱います。")
@@ -2245,6 +2323,36 @@ class Wizard:
             self.save_state()
         self.note(f"{path} の today_pilot を書き換えました（ほかの項目はそのまま）。")
 
+    def apply_migrated_today_sources(self) -> None:
+        """手編集の goalie.json でも、旧既定ちょうどの today_pilot.sources だけを新既定へ置き換える。
+
+        配列の部分だけを書き換え、ほかの内容と書式は保つ。場所を特定できなければ書かず、.new に任せる。
+        確認画面で移すと示していないとき（配信中で選び直していないときなど）も書かない。
+        共有区分（posts.sources）は変えない。today_pilot.sources への追加は共有の許可ではない。
+        """
+        path = self.hub / GOALIE_CONFIG
+        if self.read_only or not path.is_file() or path.is_symlink() or self.unedited(path):
+            return   # 手編集の無いファイルは generated_file が更新する
+        planned = self.today_block.get("today_pilot")
+        if not isinstance(planned, dict) or planned.get("sources") != list(POSTS_SOURCES):
+            return
+        if path.parent.resolve() != self.hub.resolve() / GOALIE_CONFIG.parent:
+            return
+        try:
+            text = path.read_bytes().decode("utf-8")   # BOM と改行も元のまま残す
+            data = json.loads(text.removeprefix("\ufeff"))
+            current = data.get("today_pilot") if isinstance(data, dict) else None
+            migrated = migrate_today_sources(current)
+            if migrated is current:
+                return
+            content = replace_old_today_sources(text)
+            if content is None or json.loads(content.removeprefix("\ufeff")) != {**data, "today_pilot": migrated}:
+                return
+        except (OSError, ValueError, RecursionError):
+            return
+        replace_file(path, content)
+        self.note(f"{path} の today_pilot.sources を実名の既定へ合わせました（共有区分は変えていません）。")
+
     def note_today(self) -> None:
         path = self.hub / GOALIE_CONFIG
         if self.today == "off":
@@ -2254,6 +2362,12 @@ class Wizard:
         self.note("既存環境ではウィザードを再実行し、更新後の DAG・プロンプト・設定を使います。手編集がある場合は元を残し、生成した .new と比較して必要な変更だけを反映します。")
         self.note("Copilot への自動受け渡しは別設定です。送ってよい取得元と Copilot の実行先を確認してから、"
                   "today_pilot.sources を絞り、today_pilot.copilot_dispatch を true にしてください。")
+        self.note("today_pilot.sources は「今日」が読む取得元です。ここに足しても posts.sources の共有区分は変わりません。"
+                  "Teams のチャット・会議は常に非共有のままです。")
+        block = self.today_block.get("today_pilot")
+        if isinstance(block, dict) and block.get("sources") == OLD_TODAY_SOURCES and block.get("copilot_dispatch") is True:
+            self.note("Copilot へ配信中のため、「今日」の取得元を以前の既定のままにしました。今の既定に合わせると配信する対象が広がります。"
+                      f"合わせるときは、確認画面の {item('today')} で 2 を選び、取得元を確認してください。")
         self.note("元の会話を確認したら、Meta Bind が有効なノートで確認を記録してから OK を押します。取り消しもノートでできます。送信・コミットは本人のみです。")
         self.note("private_hub はハブを他人と共有していないという宣言です。共有しているハブでは止めてください。")
         self.note(f"全体を止めるときは、確認画面の {item('today')} で 0 を選ぶか、{path} の today_pilot.enabled を false にします。"
@@ -2428,6 +2542,7 @@ class Wizard:
         def create():
             directory.mkdir(parents=True, exist_ok=True)
             settings.parent.mkdir(parents=True, exist_ok=True)
+            self.apply_migrated_today_sources()   # 先に合わせ、取得元だけの違いで .new を作らない
             statuses = [self.generated_file(path, content) for path, content in contents.items()]
             create_file(submitted, "{}\n")
             if saved_today(self.hub):

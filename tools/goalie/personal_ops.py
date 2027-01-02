@@ -714,6 +714,12 @@ def doctor(args):
             print(f"警告 {line}")
         else:
             print(line)
+        try:
+            unmatched = post_store.today_sources_doctor_line(hub)
+        except (OSError, ValueError, TypeError, RecursionError):
+            unmatched = None
+        if unmatched:
+            print(unmatched)
         # 未設定の既定と #1543 後の実績。合否には数えず、設定も書き換えない。
         try:
             line = post_store.defaults_doctor_line(hub)
