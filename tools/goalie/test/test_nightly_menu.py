@@ -32,7 +32,7 @@ class NightlyMenuTest(unittest.TestCase):
             "docs-followup": ("target_dir=資料",),
             "test-maintenance": ("lint_results=指摘.txt", "bindings=対応表.json"),
             "changelog-draft": ("period=先週から今日まで",),
-            "drift-scan": ("doc_drift_results=文書.md", "codd_gate_results=検査.txt"),
+            "drift-scan": ("doc_drift_results=文書.md",),
         }
         code, out, err = self.run_cli("list")
         self.assertEqual((code, err), (0, ""))
@@ -50,6 +50,12 @@ class NightlyMenuTest(unittest.TestCase):
                 for parameter in parameters:
                     self.assertIn(parameter.split("=", 1)[1], out)
                 self.assertNotIn("{{", out)
+
+    def test_drift_scan_still_accepts_codd_gate_results(self):
+        code, out, err = self.run_cli("generate", "--menu", "drift-scan", "--param", "doc_drift_results=文書.md",
+                                      "--param", "codd_gate_results=検査.txt")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("検査.txt", out)
 
     def test_missing_required_parameters_are_named(self):
         code, out, err = self.run_cli("generate", "--menu", "test-maintenance")

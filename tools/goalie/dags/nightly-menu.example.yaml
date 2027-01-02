@@ -21,7 +21,7 @@ steps:
         - "--param"
         - "target_dir=tools"
         - "--param"
-        - "check_results=nightly-inputs/doc-drift.md, nightly-inputs/codd-gate.txt"
+        - "check_results=nightly-inputs/doc-drift.md"
         - "--out"
         - "C:/work/prompts/docs-followup.md"
 
@@ -140,8 +140,6 @@ steps:
         - "drift-scan"
         - "--param"
         - "doc_drift_results=nightly-inputs/doc-drift.md"
-        - "--param"
-        - "codd_gate_results=nightly-inputs/codd-gate.txt"
         - "--out"
         - "C:/work/prompts/drift-scan.md"
 

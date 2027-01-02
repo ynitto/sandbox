@@ -13,6 +13,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 import feed_triage
+import internal_requests
 import knowledge_pages
 import layout
 import posts
@@ -21,9 +22,9 @@ import runner
 
 SUFFIX = runner.OPERATOR_WITHDRAWN_SUFFIX
 KINDS = {
-    "posts-mark": (posts_mark.load_ledger, posts_mark.LOCK, ("-posts-mark", "-intake-mark")),
-    "feed-triage": (feed_triage.load_ledger, feed_triage.LOCK, ("-feed-triage",)),
-    "knowledge-pages": (knowledge_pages.load_ledger, knowledge_pages.LOCK, ("-knowledge-pages",)),
+    "posts-mark": (posts_mark.load_ledger, posts_mark.LOCK, internal_requests.suffixes("posts_mark")),
+    "feed-triage": (feed_triage.load_ledger, feed_triage.LOCK, internal_requests.suffixes("feed_triage")),
+    "knowledge-pages": (knowledge_pages.load_ledger, knowledge_pages.LOCK, internal_requests.suffixes("knowledge_pages")),
 }
 
 
@@ -42,7 +43,9 @@ def _candidate(hub: Path, box: Path, kind: str):
     if not pending:
         return None, "台帳に現在の依頼なし"
     job_id = pending["job_id"]
-    if not runner.JOB_ID.fullmatch(job_id) or not job_id.endswith(suffixes):
+    purpose = internal_requests.SWEEP_KIND.get(kind)
+    if (not runner.JOB_ID.fullmatch(job_id) or purpose is None
+            or not internal_requests.matches(purpose, job_id) or not job_id.endswith(suffixes)):
         return None, "自動生成の依頼と確認できない"
     path = box / "pending" / f"{job_id}.md"
     target = box / "tmp" / f"{job_id}{SUFFIX}"
