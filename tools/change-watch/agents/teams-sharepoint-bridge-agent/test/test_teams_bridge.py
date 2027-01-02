@@ -115,7 +115,7 @@ class TeamsBridgeTests(unittest.TestCase):
         self.assert_route("submit")
         result = self.assert_submission("dry-run", "--dry-run")
         self.assertIn(BODY, result["prompt"])
-        self.assertIn("finish", result["prompt"])
+        self.assertIn("2,000 文字以内", result["prompt"])
         self.assertNotIn("GitLab", result["prompt"])
 
     def test_result_mode_recovers_queued_job_before_ledger_update(self):

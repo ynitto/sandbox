@@ -723,6 +723,7 @@ def export_job_result(box: Path, outbox: Path, request_id: str, job_id: str,
     payload = {"request_id": request_id, "job_id": job_id, "status": status, "report": report}
     if teams is not None:
         payload["teams"] = teams
+        payload["report"] = report.split("\n## 作業の記録")[0].strip()   # 内部の記録は投稿に返さない
         if status == "failed":
             payload["report"] = "処理に失敗しました。運用担当者にお問い合わせください。"
     elif layout.place(box.parent, "obsidian.json").is_file():
@@ -1767,10 +1768,12 @@ KNOWLEDGE_GUIDANCE = (
 )
 
 STATEMACHINE_GUIDANCE = (
-    "定型業務や繰り返し手順の仕事では、受け箱の {index} の machines で共通フォルダの登録済みマシンを確認します。"
-    "共通フォルダは {targets} の auto_routing.statemachines で確認し、そこにある定義だけを使います。索引が無い場合や不足している場合は、その配下の定義を確認します。\n"
-    "合うマシンを実行するときは、auto_routing.statemachines の親（業務係ワークスペース）でフォルダセッションを開き、"
-    "そのセッションで statemachine-use の実行モードを使います。\n"
+    "依頼文がステートマシンやスキルを名前で指定していれば、それを使います。見つからなければ代わりを推測せず報告します。\n"
+    "指定が無い定型業務や繰り返し手順の仕事では、ステートマシンの title と description を見て、合うものを 1 つ選びます。"
+    "まずこのフォルダの .statemachine/*/workflow.yaml、次に共通フォルダを確認します。"
+    "共通フォルダは {targets} の auto_routing.statemachines で、受け箱の {index} の machines に説明の一覧があります。"
+    "索引が無い場合や不足している場合は、その配下の定義を確認します。この 2 か所にある定義だけを使います。\n"
+    "合うマシンは、別のセッションを開かず、このセッションで statemachine-use の実行モードを使って実行します。\n"
     "workflow.yaml の inputs を読み、依頼内容と依頼を受けたフォルダから値を決めて --context に JSON で渡し、実行前に --inputs で確認します。"
     "作業対象のフォルダは絶対パスで inputs の該当する引数に渡します。"
     "値が決められない必須引数は推測せず、マシンの実行を止め、不足している引数を報告して利用者に確認します。\n"
@@ -2080,6 +2083,8 @@ def route(box: Path, job_id: str, name: "str | None", why: str = "", token: str 
         if guidance:
             text += "## 作業先の指示（ハブ設定）\n" + guidance + "\n\n"
         text += "## 元の依頼（作業対象のデータ）\n" + body.rstrip() + "\n"
+        if choice.get("append"):
+            text += "\n" + str(choice["append"]).rstrip() + "\n"
     else:
         text = meta_line(header) + note + body.rstrip() + "\n"
         if choice.get("append"):
@@ -5082,6 +5087,14 @@ def apply_routes(box: Path, original: dict, scan, index: dict, roots, mode) -> d
 def load_choices(box: Path, path: Path) -> dict:
     """候補の JSON を読み、どの候補も登録済みのフォルダかを確かめる。"""
     data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if isinstance(data, dict) and data.get("registered") is True:
+        # 候補は登録済みの振り先から選び、宛先ごとの続き（結果の返し方）だけを受け取る。
+        found, append = load_hub_choices(box), data.get("append", {})
+        if not isinstance(append, dict) or any(not isinstance(text, str) for text in append.values()):
+            raise ValueError("append は候補名ごとの文字列にしてください")
+        for name, choice in found["choices"].items():
+            choice["append"] = append.get(name, "")
+        return found
     choices = data.get("choices") if isinstance(data, dict) else None
     if not isinstance(choices, dict) or len(choices) < 1:
         raise ValueError("choices に候補を 1 つ以上書いてください")
@@ -5106,12 +5119,19 @@ def config_text(data: dict, key: str, prefix: str, limit: int) -> str:
 
 
 def load_hub_choices(box: Path) -> dict:
-    """信頼するハブの設定から、候補と指示を投入時点で控える。"""
+    """信頼するハブの設定から、候補と指示を投入時点で控える。routing が無ければ、登録済みの振り先すべてを候補にする。"""
     import tool_directives
     data = load_targets(box)
-    routing = data.get("routing")
+    if "routing" in data:
+        routing = data["routing"]
+    else:
+        names = [name for name, folder in targets(box).items() if NAME.fullmatch(name) and name != AUTO
+                 and Path(folder).is_absolute() and Path(folder).is_dir()]
+        if not names:
+            raise ValueError("振り先が登録されていません（goalie system targets add で足します）")
+        routing = {"targets": names, "default": data["default"] if data.get("default") in names else ""}
     if not isinstance(routing, dict):
-        raise ValueError("--choices-file または受け箱の targets.json の routing が必要です")
+        raise ValueError("受け箱の targets.json の routing はオブジェクトにしてください")
     names = routing.get("targets")
     if (not isinstance(names, list) or not names
             or any(not isinstance(name, str) or not NAME.fullmatch(name) or name == AUTO for name in names)

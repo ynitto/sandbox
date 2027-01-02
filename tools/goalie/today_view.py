@@ -162,7 +162,7 @@ def render(service, requests=None, *, note=None):
     cards, offers = deduplicate_decisions(cards, offers, now)
     proposals = waiting_proposals(service) if note else []
     decisions = len(cards) + len(offers) + len(proposals)
-    reveal_private = bool(note) and service.cfg.get("private_vault") is True
+    reveal_private = bool(note) and service.cfg.get("private_vault", True) is True
     if note and decisions:
         text += ["", f"**決めること {decisions}件**" + (f"（{shown}件ずつ表示）" if decisions > shown else "")]
     elif not note and len(offers) > shown:

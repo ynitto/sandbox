@@ -28,8 +28,9 @@ def configure(hub, sync, output):
     config = output / "change-watch.yaml"
     dags = output / "dags"
     table = json.loads(targets.read_text(encoding="utf-8-sig"))
-    if not table.get("teams_machines") or Path(table.get("hub", hub)).resolve() != hub:
-        raise ValueError("ハブと teams_machines を確認してください")
+    fixed = "teams_machines" in table
+    if not table.get("teams_machines" if fixed else "targets") or Path(table.get("hub", hub)).resolve() != hub:
+        raise ValueError("ハブと、teams_machines または targets を確認してください")
     if hub.is_relative_to(sync) or sync.is_relative_to(hub) or output.is_relative_to(sync):
         raise ValueError("同期フォルダとハブ・生成先を分けてください")
     for name in ("inbox", "outbox"):
@@ -65,7 +66,7 @@ def configure(hub, sync, output):
             }.items():
                 if option in args:
                     args[args.index(option) + 1] = value.as_posix()
-            if "--plugin" in args:
+            if fixed and "--plugin" in args:
                 args.append("--require-machines")
             if step["name"] == "submit":
                 args.extend(["--jobs-py", GOALIE.as_posix()])
